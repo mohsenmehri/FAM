@@ -1086,22 +1086,33 @@ def create_app(config=None):
         with transaction() as db:
             user,_=user_and_session(db)
             current=db.execute('SELECT payload,revision FROM academy_progress WHERE user_id=?', (user['id'],)).fetchone()
-            if not current or current['revision'] != body['expectedRevision']:
+            if not current:
+                # Disaster case: the live row is gone but backups survived.
+                # Recovery must still work — only revision 0 is acceptable.
+                if body['expectedRevision'] != 0:
+                    fail(409, 'پیشرفت تغییر کرده است؛ فهرست نسخه‌ها را دوباره دریافت کنید.')
+            elif current['revision'] != body['expectedRevision']:
                 fail(409, 'پیشرفت تغییر کرده است؛ فهرست نسخه‌ها را دوباره دریافت کنید.')
-            if current['revision'] >= 2**63-1:
+            elif current['revision'] >= 2**63-1:
                 fail(409, 'نسخه پیشرفت به سقف رسیده است؛ با مدیر سامانه تماس بگیرید.')
             saved=db.execute('SELECT payload FROM academy_progress_backups WHERE user_id=? AND revision=?',
                              (user['id'],body['backupRevision'])).fetchone()
             if not saved:
                 fail(404, 'نسخه پشتیبان این حساب یافت نشد.')
-            # Save even an unknown current payload verbatim before replacing it.
-            # A historical/unknown restored value remains locked by normal writes.
             now=int(time.time()*1000)
-            db.execute('INSERT INTO academy_progress_backups(user_id,revision,payload,saved_at) VALUES(?,?,?,?)',
-                       (user['id'],current['revision'],current['payload'],now))
-            new_revision=current['revision']+1
-            db.execute('UPDATE academy_progress SET payload=?,revision=?,updated_at=? WHERE user_id=?',
-                       (saved['payload'],new_revision,now,user['id']))
+            if current:
+                # Save even an unknown current payload verbatim before replacing it.
+                # A historical/unknown restored value remains locked by normal writes.
+                db.execute('INSERT INTO academy_progress_backups(user_id,revision,payload,saved_at) VALUES(?,?,?,?)',
+                           (user['id'],current['revision'],current['payload'],now))
+                new_revision=current['revision']+1
+            else:
+                # Recreate above every backed-up revision so future saves never
+                # collide with an existing backup's (user_id, revision) primary key.
+                new_revision=db.execute('SELECT MAX(revision)+1 FROM academy_progress_backups WHERE user_id=?',(user['id'],)).fetchone()[0]
+            db.execute('''INSERT INTO academy_progress(user_id,payload,updated_at,revision) VALUES(?,?,?,?)
+                          ON CONFLICT(user_id) DO UPDATE SET payload=excluded.payload,updated_at=excluded.updated_at,revision=excluded.revision''',
+                       (user['id'],saved['payload'],now,new_revision))
         return jsonify(ok=True, revision=new_revision)
 
     @app.get('/api/real/status')

@@ -510,6 +510,35 @@ class FamAppApiTests(unittest.TestCase):
             raw=db.execute('SELECT payload FROM academy_progress WHERE user_id=?',(uid,)).fetchone()[0]
             self.assertEqual(json.loads(raw)['fam4.learn.v1'],second)
 
+    def test_academy_restore_recreates_missing_progress_row_from_backup(self):
+        listing='/api/academy/progress/backups'; restore='/api/academy/progress/restore'
+        save='/api/academy/progress'
+        csrf=self._login_admin().json['csrf']; h={'Origin':self.ORIGIN,'X-FAM-CSRF':csrf}
+        first=json.dumps({'completed':['one'],'labs':{}}); second=json.dumps({'completed':['two'],'labs':{}})
+        for rev,value in enumerate((first,second)):
+            r=self.client.post(save,json={'expectedRevision':rev,'changes':{'fam4.learn.v1':value}},headers=h,environ_base=self.https_env)
+            self.assertEqual(r.status_code,200)
+        with sqlite3.connect(self.db_path) as db:
+            uid=db.execute("SELECT id FROM users WHERE username='admin'").fetchone()[0]
+            db.execute('DELETE FROM academy_progress WHERE user_id=?',(uid,))
+        listed=self.client.get(listing,headers=h,environ_base=self.https_env)
+        self.assertEqual(listed.status_code,200); self.assertEqual(listed.json['currentRevision'],0)
+        self.assertEqual([x['revision'] for x in listed.json['backups']],[1])
+        # Wrong declared revision still rejected while the row is missing.
+        self.assertEqual(self.client.post(restore,json={'backupRevision':1,'expectedRevision':1},headers=h,environ_base=self.https_env).status_code,409)
+        # Recovery from a surviving backup must succeed even without a live row.
+        restored=self.client.post(restore,json={'backupRevision':1,'expectedRevision':0},headers=h,environ_base=self.https_env)
+        self.assertEqual(restored.status_code,200)
+        new_rev=restored.json['revision']; self.assertGreater(new_rev,1)
+        with sqlite3.connect(self.db_path) as db:
+            row=db.execute('SELECT payload,revision FROM academy_progress WHERE user_id=?',(uid,)).fetchone()
+            self.assertIsNotNone(row); self.assertEqual(row[1],new_rev)
+            self.assertEqual(json.loads(row[0])['fam4.learn.v1'],first)
+        # The recreated row must not collide with existing backup primary keys on later saves.
+        bumped=json.dumps({'completed':['three'],'labs':{}})
+        r=self.client.post(save,json={'expectedRevision':new_rev,'changes':{'fam4.learn.v1':bumped}},headers=h,environ_base=self.https_env)
+        self.assertEqual(r.status_code,200)
+
     def test_academy_restore_race_against_save(self):
         clients=[]
         for _ in range(2):
