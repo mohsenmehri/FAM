@@ -1,0 +1,1622 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="description" content="FAM Academy — پلتفرم آموزش مهندسی شبکه و سیسکو">
+  <title>FAM Academy — درس‌های شبکه و سیسکو</title>
+  <script id="fam-academy-fam-bridge" nonce="__FAM_CSP_NONCE__">
+    window.FAM_ACADEMY_BOOTSTRAP = __FAM_ACADEMY_BOOTSTRAP__;
+    try {
+      const savedTheme = localStorage.getItem('fam.academy.theme');
+      if (savedTheme === 'light' || savedTheme === 'dark') document.documentElement.dataset.theme = savedTheme;
+      const savedStyle = localStorage.getItem('fam.academy.style.v1');
+      if (['islands', 'neon-lab', 'cinematic-noc', 'aurora-depth', 'hardware-pro', 'noc-studio', 'quest-map', 'deep-library', 'split-workbench', 'coach-session'].includes(savedStyle)) {
+        document.documentElement.dataset.style = savedStyle;
+      }
+    } catch (_) {}
+    (() => {
+      'use strict';
+      const boot = window.FAM_ACADEMY_BOOTSTRAP || {};
+      const csrf = boot.csrf || '';
+      const stored = boot.progress || {};
+      // The historic academy used this same server key for a different schema.
+      // Never overwrite a legacy, mixed, malformed, or unrecognized value.
+      function unsafeSharedProgress() {
+        // Offline uses its own isolated storage key and has no server write.
+        if (boot.offline === true) return false;
+        if (!Object.prototype.hasOwnProperty.call(stored, 'fam4.learn.v1')) return false;
+        try {
+          const value = stored['fam4.learn.v1'];
+          const parsed = typeof value === 'string' ? JSON.parse(value) : null;
+          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return true;
+          const legacyKeys = ['completedLessons', 'quizScores', 'notes', 'missions', 'examScore', 'activeLesson'];
+          return legacyKeys.some(key => Object.prototype.hasOwnProperty.call(parsed, key)) || !Array.isArray(parsed.completed);
+        } catch (_) { return true; }
+      }
+      const sharedProgressLocked = unsafeSharedProgress();
+      function readProgress() {
+        if (Array.isArray(stored.completed)) return stored;
+        for (const key of ['fam4.learn.v1', 'fam3.progress.v1']) {
+          if (typeof stored[key] !== 'string') continue;
+          try {
+            const parsed = JSON.parse(stored[key]);
+            if (parsed && typeof parsed === 'object' && Array.isArray(parsed.completed)) return parsed;
+          } catch (_) {}
+        }
+        return { completed: [], labs: {} };
+      }
+      // Serialize writes so a slow earlier request cannot overwrite a newer state.
+      let saveQueue = Promise.resolve();
+      let saveSequence = 0;
+      let progressRevision = Number.isSafeInteger(boot.progressRevision) && boot.progressRevision >= 0 ? boot.progressRevision : null;
+      let revisionConflict = false;
+      function saveStatus(message) {
+        const node = document.getElementById('academy-save-status');
+        if (node) node.textContent = message;
+      }
+      const lockedMessage = 'پیشرفت قدیمی یا ناشناخته شناسایی شد؛ برای جلوگیری از بازنویسی، ذخیره غیرفعال است. مهاجرت هنوز انجام نشده است.';
+      if (sharedProgressLocked) document.addEventListener('DOMContentLoaded', () => saveStatus(lockedMessage));
+      document.addEventListener('DOMContentLoaded', () => {
+        const preview = document.getElementById('academy-legacy-preview');
+        const migrate = document.getElementById('academy-legacy-migrate');
+        const archiveUnlock = document.getElementById('academy-legacy-archive-unlock');
+        const reloadBtn = document.getElementById('academy-legacy-reload');
+        if (!preview || !migrate || !sharedProgressLocked || !csrf) return;
+        preview.hidden = false;
+        if (reloadBtn) reloadBtn.addEventListener('click', () => window.location.reload());
+        let plan = null;
+        let archiveRevision = progressRevision;
+        preview.addEventListener('click', async () => {
+          preview.disabled = true; migrate.hidden = true; plan = null;
+          if (archiveUnlock) archiveUnlock.hidden = true;
+          try {
+            const response = await fetch('/api/academy/progress/legacy-preview', {credentials:'same-origin', headers:{'X-FAM-CSRF':csrf}});
+            if (!response.ok) {
+              if (response.status === 409 && archiveUnlock && Number.isSafeInteger(progressRevision)) {
+                archiveRevision = progressRevision;
+                archiveUnlock.hidden = false;
+                saveStatus('قالب داده قدیمی با الگوی استاندارد همخوانی ندارد؛ می‌توانید با دکمه «بایگانی امن نسخه قدیمی و فعال‌سازی ذخیره جدید»، نسخه خام فعلی را در پشتیبان قابل بازگشت ذخیره کرده و قفل ذخیره نسخه ۵ را باز کنید.');
+                return;
+              }
+              throw new Error('unrecognized');
+            }
+            const info = await response.json();
+            if (!Number.isSafeInteger(info.revision) || !Array.isArray(info.eligible) ||
+                info.eligible.some(id => typeof id !== 'string' || !/^[a-z0-9_-]{1,64}$/.test(id))) throw new Error('unsupported plan');
+            if (!Number.isSafeInteger(info.uniqueCompletedCount) || info.uniqueCompletedCount < 0 ||
+                !Number.isSafeInteger(info.unmappedCount) || info.unmappedCount < 0 || info.unmappedCount > info.uniqueCompletedCount ||
+                ![null, 'archive_exists', 'no_eligible'].includes(info.blockedReason)) throw new Error('unsupported plan');
+            archiveRevision = info.revision;
+            const blocked = info.blockedReason === 'archive_exists' ? ' بایگانی موجود است و برای جلوگیری از بازنویسی انتقال مسدود شد.' : '';
+            const eligiblePreview = info.eligible.length > 8
+              ? info.eligible.slice(0, 8).join('، ') + ' و ' + (info.eligible.length - 8) + ' مورد دیگر'
+              : (info.eligible.join('، ') || 'هیچ‌کدام');
+            if (info.migrationAvailable && info.eligible.length) {
+              plan = info;
+              migrate.hidden = false;
+              saveStatus('پیش‌نمایش: ' + info.uniqueCompletedCount + ' شناسه قدیمی؛ بدون نگاشت: ' + info.unmappedCount + '؛ قابل انتقال (' + info.eligible.length + ' مورد): ' + eligiblePreview + '. نمره‌ها و یادداشت‌های قدیمی به نمره نسخه ۵ تبدیل نمی‌شوند و پس از انتقال به‌صورت خواندنی در آرشیو حساب قابل مشاهده‌اند.' + blocked);
+            } else {
+              if (archiveUnlock) archiveUnlock.hidden = false;
+              saveStatus('پیش‌نمایش: ' + info.uniqueCompletedCount + ' شناسه قدیمی؛ بدون نگاشت: ' + info.unmappedCount + '؛ قابل انتقال (' + info.eligible.length + ' مورد): ' + eligiblePreview + '. برای باز کردن قفل ذخیره نسخه جدید (همراه با حفظ نسخه خام در پشتیبان و آرشیو خواندنی)، دکمه «بایگانی امن نسخه قدیمی و فعال‌سازی ذخیره جدید» را بزنید.' + blocked);
+            }
+          } catch (_) {
+            if (archiveUnlock && Number.isSafeInteger(progressRevision)) {
+              archiveRevision = progressRevision;
+              archiveUnlock.hidden = false;
+            }
+            saveStatus('قالب قدیمی قابل تشخیص نیست یا نشست تغییر کرده است؛ داده تغییر نکرد.');
+          }
+          finally { preview.disabled = false; }
+        });
+        migrate.addEventListener('click', async () => {
+          if (!plan || !window.confirm('تکمیل ' + plan.eligible.length + ' درس تأییدشده منتقل می‌شود؛ نسخه خام کامل (شامل نمره‌ها، یادداشت‌ها و شناسه‌های بدون نگاشت) در بایگانی و پشتیبان قابل بازگشت حفظ می‌شود. ادامه می‌دهید؟')) return;
+          revisionConflict=true; preview.disabled=true; migrate.disabled=true;
+          if (archiveUnlock) archiveUnlock.disabled = true;
+          try {
+            const response=await fetch('/api/academy/progress/migrate', {method:'POST', credentials:'same-origin',
+              headers:{'Content-Type':'application/json','X-FAM-CSRF':csrf},
+              body:JSON.stringify({expectedRevision:plan.revision,selectedLessons:plan.eligible})});
+            if (!response.ok) throw new Error('migration failed');
+            saveStatus('انتقال انتخاب‌شده انجام شد؛ برای جلوگیری از بازنویسی صفحه را بازخوانی کنید.');
+            if (reloadBtn) reloadBtn.hidden = false;
+          } catch (_) { saveStatus('انتقال انجام نشد یا نتیجه نامشخص است؛ صفحه را بازخوانی و نسخه‌ها را بررسی کنید.'); }
+        });
+        if (archiveUnlock) {
+          archiveUnlock.addEventListener('click', async () => {
+            if (!Number.isSafeInteger(archiveRevision)) return;
+            if (!window.confirm('نسخه خام فعلی در پشتیبان قابل بازگشت حساب و آرشیو خواندنی حفظ شده و ذخیره نسخه ۵ آکادمی باز می‌شود. ادامه می‌دهید؟')) return;
+            revisionConflict = true; preview.disabled = true; migrate.disabled = true; archiveUnlock.disabled = true;
+            try {
+              const response = await fetch('/api/academy/progress/archive-legacy', {
+                method: 'POST', credentials: 'same-origin',
+                headers: { 'Content-Type': 'application/json', 'X-FAM-CSRF': csrf },
+                body: JSON.stringify({ expectedRevision: archiveRevision })
+              });
+              if (!response.ok) throw new Error('archive unlock failed');
+              saveStatus('بایگانی امن انجام شد و قفل ذخیره باز شد؛ روی «بازخوانی صفحه» کلیک کنید تا ذخیره تغییرات فعال شود.');
+              if (reloadBtn) reloadBtn.hidden = false;
+            } catch (_) {
+              saveStatus('بایگانی انجام نشد یا نتیجه نامشخص است؛ صفحه را بازخوانی و نسخه‌ها را بررسی کنید.');
+              if (reloadBtn) reloadBtn.hidden = false;
+            }
+          });
+        }
+      });
+      document.addEventListener('DOMContentLoaded', () => {
+        const load = document.getElementById('academy-backups-load');
+        const restore = document.getElementById('academy-backups-restore');
+        const select = document.getElementById('academy-backups-select');
+        if (!load || !restore || !select || boot.offline === true || !csrf) return;
+        load.hidden = false;
+        let listedRevision = null;
+        load.addEventListener('click', async () => {
+          load.disabled = true; restore.hidden = true; select.hidden = true; listedRevision = null;
+          try {
+            const response = await fetch('/api/academy/progress/backups', {credentials:'same-origin', headers:{'X-FAM-CSRF':csrf}});
+            if (!response.ok) throw new Error('list failed');
+            const data = await response.json();
+            if (!Number.isSafeInteger(data.currentRevision) || !Array.isArray(data.backups) ||
+                data.backups.some(b => !Number.isSafeInteger(b.revision) || b.revision < 0)) throw new Error('unsafe revision');
+            select.replaceChildren();
+            for (const backup of data.backups) {
+              const option = document.createElement('option');
+              option.value = String(backup.revision);
+              option.textContent = 'نسخه ' + backup.revision + ' — ' + new Date(backup.saved_at).toLocaleString('fa-IR');
+              select.appendChild(option);
+            }
+            if (!data.backups.length) { saveStatus('نسخه پشتیبانی برای این حساب وجود ندارد.'); return; }
+            listedRevision = data.currentRevision; select.hidden = false; restore.hidden = false;
+            saveStatus('حداکثر ۵۰ نسخه اخیر نمایش داده می‌شود؛ بازیابی کل وضعیت فعلی را جایگزین می‌کند.');
+          } catch (_) { saveStatus('دریافت فهرست نسخه‌ها ممکن نشد.'); }
+          finally { load.disabled = false; }
+        });
+        restore.addEventListener('click', async () => {
+          if (listedRevision === null || !select.value || !window.confirm('کل وضعیت آکادمی با نسخه انتخابی جایگزین می‌شود. وضعیت فعلی ابتدا پشتیبان می‌شود. ادامه می‌دهید؟')) return;
+          // Stop new writes from this stale page before the restore request.
+          // An already in-flight write either wins the server CAS or loses it.
+          revisionConflict = true; restore.disabled = true; load.disabled = true;
+          try {
+            const response = await fetch('/api/academy/progress/restore', {
+              method:'POST', credentials:'same-origin', headers:{'X-FAM-CSRF':csrf,'Content-Type':'application/json'},
+              body:JSON.stringify({backupRevision:Number(select.value),expectedRevision:listedRevision})
+            });
+            if (!response.ok) throw new Error('restore failed');
+            saveStatus('نسخه بازیابی شد؛ برای جلوگیری از بازنویسی، صفحه را بازخوانی کنید.');
+          } catch (_) {
+            saveStatus('بازیابی انجام نشد یا نتیجه آن نامشخص است؛ صفحه را بازخوانی و نسخه‌ها را بررسی کنید.');
+          }
+        });
+      });
+      document.addEventListener('DOMContentLoaded', () => {
+        const button = document.getElementById('academy-export-progress');
+        if (!button || boot.offline === true || !csrf) return;
+        button.hidden = false;
+        button.addEventListener('click', async () => {
+          button.disabled = true;
+          try {
+            const response = await fetch('/api/academy/progress/export', {
+              credentials: 'same-origin', headers: {'X-FAM-CSRF': csrf}
+            });
+            if (!response.ok) throw new Error('export failed');
+            const blob = await response.blob();
+            const objectUrl = URL.createObjectURL(blob);
+            const anchor = document.createElement('a');
+            anchor.href = objectUrl; anchor.download = 'fam-academy-progress.json';
+            document.body.appendChild(anchor); anchor.click(); anchor.remove();
+            setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+          } catch (_) {
+            saveStatus('دریافت نسخه خام ممکن نشد؛ نشست و اتصال را بررسی کنید.');
+          } finally { button.disabled = false; }
+        });
+      });
+      document.addEventListener('DOMContentLoaded', () => {
+        const toggle = document.getElementById('academy-legacy-archive-toggle');
+        const panel = document.getElementById('academy-legacy-archive-panel');
+        if (!toggle || !panel || boot.offline === true || !csrf) return;
+        if (!Object.prototype.hasOwnProperty.call(stored, 'fam.academy.legacy.archive.v1')) return;
+        const rawArchive = stored['fam.academy.legacy.archive.v1'];
+        if (typeof rawArchive !== 'string' || !rawArchive.trim()) return;
+        toggle.hidden = false;
+        let rendered = false;
+        function renderReadOnlyArchive() {
+          panel.replaceChildren();
+          const notice = document.createElement('p');
+          notice.style.cssText = 'margin:0 0 10px;padding:8px 10px;border-radius:8px;background:rgba(245,158,11,0.14);border:1px solid rgba(245,158,11,0.4);font-size:13px;';
+          notice.textContent = 'نمایش صرفاً خواندنی آرشیو نسخه قدیمی حساب شما (fam.academy.legacy.archive.v1): نمره‌ها و یادداشت‌های قدیمی به ساختار آزمون نسخه ۵ تبدیل نشده‌اند و هیچ داده‌ای تغییر نمی‌کند.';
+          panel.appendChild(notice);
+          let parsed;
+          try {
+            parsed = JSON.parse(rawArchive);
+          } catch (_) {
+            const err = document.createElement('p');
+            err.textContent = 'آرشیو خام در حساب موجود است اما قالب JSON آن قابل تجزیه نیست؛ برای بررسی کامل از دکمه دریافت نسخه خام استفاده کنید.';
+            panel.appendChild(err);
+            return;
+          }
+          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            const err = document.createElement('p');
+            err.textContent = 'ساختار آرشیو قدیمی غیرمنتظره است؛ برای مشاهده متن خام از دکمه دریافت نسخه خام استفاده کنید.';
+            panel.appendChild(err);
+            return;
+          }
+          const summary = document.createElement('p');
+          summary.style.cssText = 'margin:0 0 10px;font-size:13px;';
+          const completedCount = Array.isArray(parsed.completedLessons) ? parsed.completedLessons.length : 0;
+          const examText = (parsed.examScore !== undefined && parsed.examScore !== null && parsed.examScore !== '') ? String(parsed.examScore) : 'ثبت نشده';
+          summary.textContent = 'تعداد درس‌های تکمیل‌شده قدیمی: ' + completedCount + ' | نمره آزمون جامع قدیمی (examScore): ' + examText;
+          panel.appendChild(summary);
+
+          const addKeyValueSection = (headingText, obj, emptyText) => {
+            const h = document.createElement('h4');
+            h.style.cssText = 'margin:10px 0 6px;font-size:14px;';
+            h.textContent = headingText;
+            panel.appendChild(h);
+            const entries = obj && typeof obj === 'object' && !Array.isArray(obj) ? Object.entries(obj) : [];
+            if (!entries.length) {
+              const p = document.createElement('p');
+              p.style.cssText = 'margin:0 0 8px;font-size:12.5px;opacity:0.8;';
+              p.textContent = emptyText;
+              panel.appendChild(p);
+              return;
+            }
+            const ul = document.createElement('ul');
+            ul.style.cssText = 'margin:0 0 8px;padding-inline-start:20px;font-size:13px;';
+            for (const [k, v] of entries) {
+              const li = document.createElement('li');
+              li.style.cssText = 'margin-bottom:4px;white-space:pre-wrap;word-break:break-word;';
+              const keyEl = document.createElement('strong');
+              keyEl.textContent = String(k) + ': ';
+              const valEl = document.createElement('span');
+              valEl.textContent = typeof v === 'string' ? v : JSON.stringify(v);
+              li.append(keyEl, valEl);
+              ul.appendChild(li);
+            }
+            panel.appendChild(ul);
+          };
+
+          addKeyValueSection('نمره‌های آزمون قدیمی (quizScores — خواندنی)', parsed.quizScores, 'نمره آزمون قدیمی ثبت نشده است.');
+          addKeyValueSection('یادداشت‌های قدیمی (notes — خواندنی)', parsed.notes, 'یادداشت قدیمی ثبت نشده است.');
+          if (parsed.missions !== undefined) {
+            const mh = document.createElement('h4');
+            mh.style.cssText = 'margin:10px 0 6px;font-size:14px;';
+            mh.textContent = 'ماموریت‌های قدیمی (missions — خواندنی)';
+            const mp = document.createElement('pre');
+            mp.style.cssText = 'margin:0;padding:8px;border-radius:6px;overflow:auto;font-size:12px;white-space:pre-wrap;';
+            mp.textContent = typeof parsed.missions === 'string' ? parsed.missions : JSON.stringify(parsed.missions, null, 2);
+            panel.append(mh, mp);
+          }
+        }
+        toggle.addEventListener('click', () => {
+          if (!rendered) {
+            renderReadOnlyArchive();
+            rendered = true;
+          }
+          const opening = panel.hidden;
+          panel.hidden = !opening;
+          toggle.setAttribute('aria-expanded', opening ? 'true' : 'false');
+        });
+      });
+      // Session activity keepalive: keeps active /academy learners from hitting
+      // the server idle_timeout_minutes silently (matches FAM.html semantics).
+      let lastActivityPing = Date.now();
+      let activityPingInFlight = false;
+      function pingSessionActivity() {
+        if (boot.offline === true || !csrf || activityPingInFlight) return;
+        const now = Date.now();
+        if (now - lastActivityPing < 60000) return;
+        if (typeof fetch !== 'function') return;
+        activityPingInFlight = true;
+        lastActivityPing = now;
+        Promise.resolve(fetch('/api/session/activity', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'X-FAM-CSRF': csrf }
+        })).then(async res => {
+          if (res && res.status === 401) {
+            const msg = 'نشست کاربری شما به‌دلیل بی‌کاری منقضی شده است؛ برای ذخیرهٔ پیشرفت دوباره وارد شوید.';
+            if (window.FamAcademyBridge) {
+              window.FamAcademyBridge.lastStatus = 401;
+              window.FamAcademyBridge.lastCode = 'session_expired';
+              window.FamAcademyBridge.lastError = msg;
+            }
+            saveStatus(msg);
+            if (typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+              window.dispatchEvent(new CustomEvent('fam-academy-session-expired', { detail: { message: msg } }));
+            }
+          }
+        }).catch(() => {}).finally(() => { activityPingInFlight = false; });
+      }
+      if (boot.offline !== true && csrf && typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+        for (const ev of ['pointerdown', 'keydown', 'scroll', 'touchstart']) {
+          document.addEventListener(ev, pingSessionActivity, { passive: true });
+        }
+        document.addEventListener('visibilitychange', () => {
+          if (!document.hidden) pingSessionActivity();
+        });
+      }
+
+      let catalogPromise = null;
+      window.FamAcademyBridge = {
+        user: boot.user || (boot.userName ? { username: boot.userName } : null),
+        offline: boot.offline === true,
+        progress: readProgress(),
+        sharedProgressLocked,
+        lastError: '',
+        lastStatus: 0,
+        lastCode: '',
+        fetchCatalog() {
+          if (!catalogPromise) {
+            catalogPromise = (async () => {
+              try {
+                const res = await window.fetch('/academy-assets/curriculum-catalog.json', { credentials: 'same-origin', cache: 'no-store' });
+                if (!res || !res.ok) throw new Error('HTTP ' + (res ? res.status : 0));
+                return await res.json();
+              } catch (err) {
+                catalogPromise = null;
+                throw err;
+              }
+            })();
+          }
+          return catalogPromise;
+        },
+        async saveProgress(payload) {
+          this.lastError = '';
+          this.lastStatus = 0;
+          this.lastCode = '';
+          if (sharedProgressLocked) {
+            this.lastStatus = 409;
+            this.lastCode = 'shared_progress_locked';
+            this.lastError = lockedMessage;
+            saveStatus(lockedMessage);
+            return false;
+          }
+          const safe = {
+            completed: Array.isArray(payload?.completed) ? payload.completed.filter(x => typeof x === 'string') : [],
+            labs: payload?.labs && typeof payload.labs === 'object' && !Array.isArray(payload.labs) ? payload.labs : {},
+            selfAssessed: Array.isArray(payload?.selfAssessed) ? payload.selfAssessed.filter(x => typeof x === 'string') : [],
+            profile: payload?.profile && typeof payload.profile === 'object' && !Array.isArray(payload.profile) ? {
+              ...(this.progress?.profile || {}),
+              ...payload.profile,
+              level: ['beginner', 'intermediate', 'advanced'].includes(payload.profile.level) ? payload.profile.level : 'beginner',
+              goal: typeof payload.profile.goal === 'string' && payload.profile.goal ? payload.profile.goal : 'fam-c5',
+              minutesPerDay: Number.isFinite(Number(payload.profile.minutesPerDay)) ? Number(payload.profile.minutesPerDay) : 45,
+              daysPerWeek: Number.isFinite(Number(payload.profile.daysPerWeek)) ? Number(payload.profile.daysPerWeek) : 5
+            } : undefined
+          };
+          // Keep the latest snapshot visible immediately, including removals.
+          // It is only durable on the server after a successful response.
+          const serialized = JSON.stringify(safe);
+          this.progress = JSON.parse(serialized);
+          const sequence = ++saveSequence;
+          saveStatus('در حال ذخیرهٔ پیشرفت…');
+          const bridge = this;
+          const save = async () => {
+            try {
+              if (revisionConflict || progressRevision === null) {
+                revisionConflict = true;
+                bridge.lastStatus = 409;
+                bridge.lastCode = 'revision_conflict';
+                bridge.lastError = 'تعارض نسخه پیشرفت؛ ذخیره متوقف شد. صفحه را بازخوانی کنید و دوباره تلاش کنید.';
+                return false;
+              }
+              const expectedRevision = progressRevision;
+              const response = await fetch('/api/academy/progress', {
+                method: 'POST',
+                credentials: 'same-origin',
+                headers: { 'Content-Type': 'application/json', 'X-FAM-CSRF': csrf },
+                body: JSON.stringify({ changes: { 'fam4.learn.v1': serialized }, expectedRevision })
+              });
+              if (response.status === 409) {
+                revisionConflict = true;
+                bridge.lastStatus = 409;
+                bridge.lastCode = 'revision_conflict';
+                let serverErr = '';
+                try { if (typeof response.json === 'function') serverErr = (await response.json())?.error || ''; } catch (_) {}
+                bridge.lastError = serverErr || 'تعارض نسخه پیشرفت؛ پیشرفت شما در زبانهٔ دیگری تغییر کرده است. صفحه را بازخوانی کنید.';
+                return false;
+              }
+              if (!response.ok) {
+                const st = Number(response.status) || 0;
+                bridge.lastStatus = st;
+                let errBody = null;
+                try { if (typeof response.json === 'function') errBody = await response.json(); } catch (_) {}
+                const serverErr = errBody && typeof errBody.error === 'string' ? errBody.error : '';
+                if (st === 401) {
+                  bridge.lastCode = 'unauthorized';
+                  bridge.lastError = serverErr || 'نشست کاربری شما منقضی شده است؛ دوباره وارد شوید تا تغییرات ذخیره شوند.';
+                } else if (st === 403) {
+                  bridge.lastCode = 'forbidden';
+                  bridge.lastError = serverErr || 'توکن امنیتی یا نشست تغییر کرده است؛ صفحه را بازخوانی کنید و دوباره تلاش کنید.';
+                } else if (st >= 400) {
+                  bridge.lastCode = 'http_' + st;
+                  bridge.lastError = serverErr || ('ذخیره نشد (خطای سرور ' + st + ')؛ لطفاً دوباره تلاش کنید.');
+                } else {
+                  bridge.lastCode = 'save_failed';
+                  bridge.lastError = serverErr || 'ذخیره نشد؛ اتصال را بررسی کنید. برای تلاش دوباره تغییری ثبت کنید.';
+                }
+                return false;
+              }
+              const result = await response.json();
+              if (!Number.isSafeInteger(result.revision) || result.revision !== expectedRevision + 1) {
+                revisionConflict = true;
+                bridge.lastStatus = 409;
+                bridge.lastCode = 'revision_mismatch';
+                bridge.lastError = 'تعارض نسخه پیشرفت؛ پاسخ سرور با نسخهٔ مورد انتظار هم‌خوانی نداشت.';
+                return false;
+              }
+              progressRevision = result.revision;
+              lastActivityPing = Date.now();
+              return true;
+            } catch (_) {
+              // The server may have committed before a response was lost;
+              // the next write keeps the old revision and will safely conflict.
+              bridge.lastStatus = 0;
+              bridge.lastCode = 'network_error';
+              bridge.lastError = 'ارتباط با سرور برقرار نشد؛ اتصال شبکه یا گواهی HTTPS را بررسی و دوباره تلاش کنید.';
+              return false;
+            }
+          };
+          const result = saveQueue.then(save, save);
+          saveQueue = result;
+          const ok = await result;
+          if (sequence === saveSequence) {
+            saveStatus(ok ? 'پیشرفت ذخیره شد.' : revisionConflict
+              ? 'تعارض نسخه پیشرفت؛ ذخیره متوقف شد. تغییرات این نشست ذخیره نشده‌اند؛ پیش از بازخوانی از آنها یادداشت بردارید.'
+              : (bridge.lastError || 'ذخیره نشد؛ اتصال را بررسی کنید. برای تلاش دوباره تغییری ثبت کنید.'));
+          }
+          return ok;
+        },
+        async resetFresh(options) {
+          const skipConfirm = Boolean(options && options.skipConfirm);
+          const isOffline = boot.offline === true;
+          const confirmMsg = isOffline
+            ? 'تمام پیشرفت درس‌ها، نمره‌های آزمون، یادداشت‌ها، پروفایل، مأموریت‌های امروز و تایمر مطالعه از حافظه مرورگر پاک شده و آکادمی دقیقاً مثل اولین ورود خام می‌شود. ادامه می‌دهید؟'
+            : 'تمام پیشرفت درس‌ها، نمره‌های آزمون، یادداشت‌ها، پروفایل، مأموریت‌های امروز و تایمر مطالعه پاک شده و آکادمی دقیقاً مثل اولین ورود خام می‌شود.\n\nنکته: پیش از پاک‌سازی، یک نسخه پشتیبان خودکار در حساب شما ذخیره می‌شود تا در صورت نیاز قابل بازیابی باشد.\n\nادامه می‌دهید؟';
+          if (!skipConfirm && typeof window.confirm === 'function' && !window.confirm(confirmMsg)) {
+            return false;
+          }
+          const bridge = this;
+          bridge.lastError = '';
+          bridge.lastStatus = 0;
+          bridge.lastCode = '';
+
+          const clearLocalAcademyState = () => {
+            try {
+              const userSuffix = bridge.user?.username || 'guest';
+              const exactKeys = [
+                'fam_academy_progress_v1',
+                'fam_academy_quiz_v1',
+                'fam.academy.notes.v1',
+                'fam.academy.offline.v1',
+                'fam.academy.offline.v2',
+                'fam.academy.s4.v1',
+                'fam.academy.s4.v1.' + userSuffix,
+                'fam.academy.s4.v1.guest',
+                'fam.academy.missions.v1',
+                'fam.academy.missions.v1.' + userSuffix,
+                'fam.academy.missions.v1.guest',
+                'fam.academy.timer.v1',
+                'fam.academy.timer.v1.' + userSuffix,
+                'fam.academy.timer.v1.guest'
+              ];
+              for (const k of exactKeys) localStorage.removeItem(k);
+              // Also clear any other scoped academy keys except theme preferences.
+              const keep = new Set(['fam.academy.theme', 'fam.ui.theme']);
+              for (let i = localStorage.length - 1; i >= 0; i--) {
+                const k = localStorage.key(i);
+                if (!k || keep.has(k)) continue;
+                if (k.startsWith('fam.academy.') || k.startsWith('fam_academy_')) {
+                  localStorage.removeItem(k);
+                }
+              }
+            } catch (_) {}
+          };
+
+          if (!isOffline && csrf) {
+            try {
+              const response = await fetch('/api/academy/progress/reset-fresh', {
+                method: 'POST',
+                credentials: 'same-origin',
+                headers: { 'Content-Type': 'application/json', 'X-FAM-CSRF': csrf },
+                body: JSON.stringify({ expectedRevision: Number.isSafeInteger(progressRevision) ? progressRevision : 0, confirmReset: true })
+              });
+              let data = null;
+              try { data = response && typeof response.json === 'function' ? await response.json() : null; } catch (_) {}
+              if (!response || !response.ok) {
+                const status = response ? response.status : 0;
+                bridge.lastStatus = status;
+                if (status === 401) {
+                  bridge.lastCode = 'auth_expired';
+                  bridge.lastError = 'نشست کاربری منقضی شده است؛ لطفاً دوباره وارد شوید.';
+                } else if (status === 409) {
+                  bridge.lastCode = 'revision_conflict';
+                  bridge.lastError = (data && data.error) || 'نسخه پیشرفت تغییر کرده است؛ صفحه را بازخوانی و دوباره تلاش کنید.';
+                } else {
+                  bridge.lastCode = 'reset_failed';
+                  bridge.lastError = (data && data.error) || 'بازنشانی انجام نشد؛ اتصال را بررسی و دوباره تلاش کنید.';
+                }
+                saveStatus(bridge.lastError);
+                return false;
+              }
+              if (data && Number.isSafeInteger(data.revision)) progressRevision = data.revision;
+            } catch (_) {
+              bridge.lastStatus = 0;
+              bridge.lastCode = 'network_error';
+              bridge.lastError = 'ارتباط با سرور برای بازنشانی برقرار نشد؛ اتصال شبکه را بررسی کنید.';
+              saveStatus(bridge.lastError);
+              return false;
+            }
+          }
+
+          clearLocalAcademyState();
+          bridge.progress = { completed: [], labs: {} };
+          saveStatus('آکادمی به حالت خام (ورود اول) بازنشانی شد. در حال بارگذاری مجدد…');
+          if (!(options && options.noReload)) {
+            try { location.hash = '#/dashboard'; } catch (_) {}
+            try { window.location.reload(); } catch (_) {}
+          }
+          return true;
+        }
+      };
+      document.addEventListener('DOMContentLoaded', () => {
+        const resetBtn = document.getElementById('academy-reset-fresh');
+        if (!resetBtn) return;
+        resetBtn.hidden = false;
+        resetBtn.addEventListener('click', async () => {
+          resetBtn.disabled = true;
+          const ok = await window.FamAcademyBridge.resetFresh();
+          if (!ok) resetBtn.disabled = false;
+        });
+      });
+    })();
+  </script>
+  <style nonce="__FAM_CSP_NONCE__">
+    :root {
+      --bg: #0b101b; --panel: #121a2b; --panel2: #182338; --border: #25334d;
+      --text: #e6edf7; --muted: #93a4c3; --accent: #38bdf8; --accent2: #a78bfa;
+      --ok: #22c55e; --warn: #f59e0b; --err: #ef4444;
+      --font: system-ui, -apple-system, "Segoe UI", Tahoma, sans-serif;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    html[data-theme="light"] {
+      --bg: #f4f7fb; --panel: #ffffff; --panel2: #eef3f9; --border: #d5dfec;
+      --text: #0f172a; --muted: #475569; --accent: #0284c7; --accent2: #7c3aed;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: var(--font); background: var(--bg); color: var(--text); line-height: 1.65; }
+    button { font-family: inherit; cursor: pointer; }
+    .topbar {
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      padding: 12px 20px; background: var(--panel); border-bottom: 1px solid var(--border);
+      position: sticky; top: 0; z-index: 20;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 16px; }
+    .badge { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: var(--panel2); border: 1px solid var(--border); color: var(--accent); }
+    .badge-ok { color: var(--ok); border-color: var(--ok); }
+    .nav-actions { display: flex; align-items: center; gap: 8px; }
+    .btn {
+      padding: 7px 13px; border-radius: 8px; border: 1px solid var(--border);
+      background: var(--panel2); color: var(--text); font-size: 13px; transition: .15s;
+    }
+    .btn:hover { border-color: var(--accent); }
+    .btn-primary { background: var(--accent); color: #06121e; border-color: var(--accent); font-weight: 600; }
+    .container { max-width: 1260px; margin: 0 auto; padding: 24px 20px 60px; }
+    .hero h1 { margin: 0 0 6px; font-size: 24px; }
+    .hero p { margin: 0; color: var(--muted); font-size: 14px; }
+    .filters { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0 22px; }
+    .chip {
+      padding: 6px 12px; border-radius: 999px; border: 1px solid var(--border);
+      background: var(--panel); color: var(--muted); font-size: 12px;
+    }
+    .chip.active { background: var(--accent); color: #06121e; border-color: var(--accent); font-weight: 600; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 16px; }
+    .card {
+      background: var(--panel); border: 1px solid var(--border); border-radius: 12px;
+      padding: 18px; display: flex; flex-direction: column; gap: 10px;
+    }
+    .card-meta { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); }
+    .card h3 { margin: 0; font-size: 17px; }
+    .card p { margin: 0; font-size: 13px; color: var(--muted); flex: 1; }
+    .progress-bar { height: 6px; background: var(--panel2); border-radius: 999px; overflow: hidden; }
+    .progress-fill { height: 100%; background: var(--ok); width: 0%; transition: width .3s; }
+    .course-box { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; margin-bottom: 16px; overflow: hidden; }
+    .course-head { padding: 14px 18px; background: var(--panel2); border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; }
+    .lesson-row { padding: 12px 18px; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+    .lesson-row:last-child { border-bottom: 0; }
+    .lesson-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; border-bottom: 1px solid var(--border); padding-bottom: 10px; }
+    .split { display: grid; grid-template-columns: 1fr 360px; gap: 16px; }
+    @media (max-width: 960px) { .split { grid-template-columns: 1fr; } }
+    .canvas-box { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 16px; }
+    .step-item {
+      padding: 10px 12px; border-radius: 8px; border: 1px solid var(--border);
+      background: var(--panel); text-align: right; color: var(--text); font-size: 13px; width: 100%;
+    }
+    .step-item.active { border-color: var(--accent); background: var(--panel2); }
+    .terminal {
+      background: #06090f; color: #e2e8f0; font-family: var(--mono); font-size: 13px;
+      border-radius: 10px; border: 1px solid var(--border); padding: 14px;
+      height: 360px; display: flex; flex-direction: column; direction: ltr; text-align: left;
+    }
+    .term-out { flex: 1; overflow-y: auto; white-space: pre-wrap; margin-bottom: 8px; }
+    .term-in { display: flex; align-items: center; gap: 6px; border-top: 1px solid #1e293b; padding-top: 8px; }
+    .term-in input { flex: 1; background: transparent; border: 0; outline: 0; color: #38bdf8; font-family: var(--mono); font-size: 13px; }
+    .task-item { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 8px; background: var(--panel2); margin-bottom: 8px; font-size: 13px; }
+    .task-item.done { border: 1px solid var(--ok); color: var(--ok); }
+    .sec-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; margin-bottom: 16px; }
+    .code-inline { font-family: var(--mono); background: var(--panel2); padding: 2px 6px; border-radius: 4px; font-size: 12px; direction: ltr; display: inline-block; }
+  </style>
+<style nonce="__FAM_CSP_NONCE__">
+:root{--fa-bg:#080d1b;--fa-panel:rgba(18,27,54,.82);--fa-panel2:#131f3d;--fa-line:rgba(154,177,255,.15);--fa-text:#f4f6ff;--fa-muted:#a4b0d0;--fa-blue:#55c8ff;--fa-violet:#a78bfa;--fa-cyan:#55f0e1;--fa-green:#61e6b2}
+html[data-theme="light"]{--fa-bg:#f4f6ff;--fa-panel:rgba(255,255,255,.9);--fa-panel2:#eef1ff;--fa-line:rgba(76,93,151,.16);--fa-text:#17213d;--fa-muted:#63708f;--fa-blue:#087fc4;--fa-violet:#7550d4;--fa-cyan:#078f91;--fa-green:#138c65}
+body{background:radial-gradient(ellipse at 88% 0%,rgba(100,91,255,.18),transparent 34%),radial-gradient(ellipse at 5% 28%,rgba(30,193,220,.1),transparent 32%),linear-gradient(145deg,var(--fa-bg),#0d1530);color:var(--fa-text)}
+html[data-theme="light"] body{background:linear-gradient(145deg,#f4f6ff,#e9edff)}
+.fa-topbar{min-height:78px;padding:12px clamp(14px,3vw,36px);background:rgba(8,13,27,.82);border-bottom:1px solid var(--fa-line);backdrop-filter:blur(18px)}
+html[data-theme="light"] .fa-topbar{background:rgba(255,255,255,.86)}
+.fa-brand{display:flex;align-items:center;gap:12px;color:var(--fa-text);text-decoration:none;white-space:nowrap}
+.fa-brand-mark{width:42px;height:42px;border-radius:14px;display:grid;place-items:center;color:#07152b;font-weight:950;font-size:20px;background:linear-gradient(135deg,#55d8ef,#8c83ff 70%,#d18bf1);box-shadow:0 8px 28px #5b8eff55}
+.fa-brand strong{display:block;font-size:17px;letter-spacing:-.4px}.fa-brand small{display:block;font-size:9px;letter-spacing:1.7px;color:var(--fa-muted)}
+.fa-nav{gap:7px;flex-wrap:wrap}.fa-nav .btn{border:1px solid var(--fa-line);background:var(--fa-panel);color:var(--fa-muted);border-radius:12px;padding:9px 13px;font-size:12px}
+.fa-nav .btn:hover,.fa-nav .btn:focus-visible{border-color:var(--fa-blue);color:var(--fa-text);outline:none}
+.fa-nav .fa-back{color:var(--fa-blue)}
+.container{max-width:1440px;padding:26px clamp(14px,3vw,32px) 64px}
+#app-root{min-height:55vh}
+.fa-loading,.fa-error,.fa-lesson-loading{padding:24px;border:1px solid var(--fa-line);border-radius:18px;background:var(--fa-panel);color:var(--fa-muted)}
+.fa-error{border-color:#ef7777;color:#e99}
+.fa-dashboard{display:grid;gap:24px}
+.fa-hero{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(260px,.85fr);gap:24px;align-items:center;padding:clamp(22px,4vw,42px);border:1px solid var(--fa-line);border-radius:26px;background:linear-gradient(115deg,rgba(35,62,112,.56),var(--fa-panel) 66%);box-shadow:0 24px 70px #0003;overflow:hidden;position:relative}
+html[data-theme="light"] .fa-hero{background:linear-gradient(115deg,#e2ecff,var(--fa-panel) 70%)}
+.fa-eyebrow{display:inline-flex;align-items:center;gap:8px;padding:6px 11px;border:1px solid #55f0e155;border-radius:99px;color:var(--fa-cyan);font-size:11px;font-weight:800}
+.fa-pulse{width:7px;height:7px;border-radius:50%;background:var(--fa-green);box-shadow:0 0 0 5px #61e6b222}
+.fa-hero h1{font-size:clamp(28px,4vw,48px);line-height:1.4;margin:15px 0 8px;font-weight:900;letter-spacing:-1px}
+.fa-gradient{background:linear-gradient(90deg,var(--fa-blue),var(--fa-violet) 60%,#df86ef);-webkit-background-clip:text;background-clip:text;color:transparent}
+.fa-hero p{max-width:660px;color:var(--fa-muted);font-size:14px;margin:0;line-height:2}
+.fa-hero-art{min-height:190px;display:grid;place-items:center;position:relative}
+.fa-orb{width:190px;height:190px;border-radius:50%;background:radial-gradient(circle at 35% 30%,#75eaff,#6577fa 38%,#9d55d5 68%,transparent 73%);filter:blur(2px);opacity:.78;box-shadow:0 0 80px #827dff44}
+.fa-orb:after{content:"";position:absolute;inset:18px;border:1px solid #b7c8ff55;border-radius:50%}
+.fa-float{position:absolute;padding:9px 12px;border:1px solid var(--fa-line);border-radius:13px;background:var(--fa-panel);color:var(--fa-muted);font-size:10px;box-shadow:0 12px 30px #0003}
+.fa-float b{display:block;color:var(--fa-text);font-size:13px}.fa-float.one{top:8px;right:0}.fa-float.two{bottom:8px;left:0}
+.fa-stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
+.fa-stat{padding:15px 17px;border:1px solid var(--fa-line);border-radius:17px;background:var(--fa-panel);display:flex;align-items:center;gap:12px;min-width:0}
+.fa-stat-icon{width:40px;height:40px;border-radius:13px;display:grid;place-items:center;background:linear-gradient(135deg,#52d6ef2c,#a78bfa30);font-size:18px}
+.fa-stat strong{display:block;font-size:21px;line-height:1.3}.fa-stat small{display:block;color:var(--fa-muted);font-size:10px}
+.fa-section-head{display:flex;justify-content:space-between;align-items:end;gap:12px;flex-wrap:wrap}
+.fa-section-head h2{font-size:20px;margin:0}.fa-section-head p{font-size:11px;color:var(--fa-muted);margin:4px 0 0}
+.fa-path-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+.fa-path-card{position:relative;overflow:hidden;border:1px solid var(--fa-line);border-radius:21px;background:var(--fa-panel);padding:22px;box-shadow:0 18px 45px #0002;display:flex;flex-direction:column;gap:13px;min-width:0}
+.fa-path-card:before{content:"";position:absolute;width:190px;height:190px;border-radius:50%;filter:blur(55px);opacity:.15;top:-100px;left:-65px;background:var(--fa-glow)}
+.fa-path-top,.fa-path-foot{display:flex;align-items:center;justify-content:space-between;gap:10px;position:relative}
+.fa-path-icon{width:48px;height:48px;border-radius:15px;display:grid;place-items:center;background:linear-gradient(135deg,color-mix(in srgb,var(--fa-glow) 40%,transparent),transparent);border:1px solid color-mix(in srgb,var(--fa-glow) 50%,transparent);font-size:21px}
+.fa-tag{padding:5px 9px;border:1px solid var(--fa-line);border-radius:99px;color:var(--fa-muted);font-size:9px}
+.fa-path-code{color:var(--fa-glow);font-size:10px;letter-spacing:1px;font-weight:900;direction:ltr;text-align:right}
+.fa-path-card h3{font-size:20px;margin:0}.fa-path-card p{font-size:12px;color:var(--fa-muted);line-height:1.9;margin:0;min-height:44px}
+.fa-progress{height:7px;border-radius:99px;background:var(--fa-panel2);overflow:hidden}.fa-progress span{display:block;height:100%;border-radius:99px;background:linear-gradient(90deg,var(--fa-blue),var(--fa-violet))}
+.fa-path-meta{display:flex;gap:14px;flex-wrap:wrap;color:var(--fa-muted);font-size:10px}
+.fa-path-foot{border-top:1px solid var(--fa-line);padding-top:13px}.fa-path-foot strong{font-size:12px}
+.fa-action{border:1px solid var(--fa-line);border-radius:12px;background:var(--fa-panel2);color:var(--fa-text);padding:9px 13px;font:inherit;font-size:11px;font-weight:800;cursor:pointer}
+.fa-action.primary{border:0;color:#081326;background:linear-gradient(110deg,#5bd8ef,#9c8cff)}
+.fa-roadmap{border:1px solid var(--fa-line);border-radius:22px;background:var(--fa-panel);padding:20px;overflow:hidden}
+.fa-course{border:1px solid var(--fa-line);border-radius:17px;background:var(--fa-panel);padding:17px;margin:13px 0}
+.fa-course-head{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:12px}
+.fa-course-head h3{font-size:15px;margin:0}.fa-course-head small{color:var(--fa-muted);font-size:10px}
+.fa-lesson-list{display:grid;gap:8px}
+.fa-lesson-row{display:flex;align-items:center;gap:12px;padding:12px 14px;border:1px solid var(--fa-line);border-radius:13px;background:var(--fa-panel2);min-width:0}
+.fa-lesson-num{width:34px;height:34px;flex:0 0 34px;border-radius:10px;display:grid;place-items:center;background:#55c8ff1a;color:var(--fa-blue);font-size:11px;font-weight:900}
+.fa-lesson-info{flex:1;min-width:0}.fa-lesson-info strong{display:block;font-size:12px}.fa-lesson-info small{display:block;color:var(--fa-muted);font-size:10px;margin-top:3px}
+.fa-lesson-row button{flex:0 0 auto}
+.fa-back-btn{margin-bottom:14px}
+.fa-complete{color:var(--fa-green);font-size:11px}
+@media(max-width:900px){.fa-hero{grid-template-columns:1fr}.fa-hero-art{min-height:150px}.fa-stats{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:650px){.fa-topbar{align-items:flex-start}.fa-brand{margin-bottom:4px}.fa-nav{width:100%;overflow-x:auto;flex-wrap:nowrap}.fa-nav .btn{white-space:nowrap}.fa-path-grid{grid-template-columns:1fr}.fa-hero{padding:20px}.fa-hero h1{font-size:30px}.fa-stat{padding:11px}.fa-stat strong{font-size:18px}.fa-lesson-row{align-items:flex-start;flex-wrap:wrap}.fa-lesson-row button{margin-right:46px}}
+@media(prefers-reduced-motion:no-preference){.fa-path-card{transition:transform .2s,border-color .2s}.fa-path-card:hover{transform:translateY(-3px);border-color:#7b9cff77}}
+</style>
+  <link rel="stylesheet" href="/academy-assets/academy-reference-ui.css?v=20261128o">
+</head>
+<body>
+  <header class="topbar fa-topbar">
+  <a class="fa-brand" href="/app" aria-label="بازگشت به FAM">
+    <span class="fa-brand-mark">F</span>
+    <span><strong>FAM Academy</strong><small>NETWORK ENGINEERING SCHOOL</small></span>
+  </a>
+  <div class="nav-actions fa-nav">
+    <button class="btn" id="btn-paths">مسیرهای یادگیری</button>
+    <button class="btn" id="btn-blueprint">درس نمونه</button>
+    <button class="btn" id="btn-back-paths">بازگشت به مسیرها</button>
+    <a class="btn fa-back" href="/app">بازگشت به FAM</a>
+  </div>
+</header>
+
+  <section id="academy-account-tools" class="account-tools-bar" aria-label="مدیریت داده، پشتیبان و آرشیو حساب">
+    <div class="account-tools-card">
+      <div id="academy-save-status" role="status" aria-live="polite"></div>
+      <div class="account-tools-row"><button id="academy-export-progress" type="button" hidden>دریافت نسخه خام پیشرفت حساب</button><button id="academy-reset-fresh" class="btn-reset-fresh" type="button" hidden>شروع از صفر (حالت خام ورود اول)</button><small>نسخه ممکن است یادداشت و اطلاعات حساس داشته باشد؛ در محل امن نگهداری کنید. «شروع از صفر» پیش از پاک‌سازی، پشتیبان خودکار قابل بازگشت ذخیره می‌کند.</small></div>
+      <div class="account-tools-row"><button id="academy-legacy-preview" type="button" hidden>بررسی بدون تغییر پیشرفت قدیمی</button><button id="academy-legacy-migrate" type="button" hidden>انتقال تکمیل درس‌های تأییدشده</button><button id="academy-legacy-archive-unlock" type="button" hidden>بایگانی امن نسخه قدیمی و فعال‌سازی ذخیره جدید</button><button id="academy-legacy-reload" type="button" hidden>بازخوانی صفحه</button><button id="academy-backups-load" type="button" hidden>نمایش نسخه‌های پشتیبان حساب</button><select id="academy-backups-select" aria-label="نسخه پشتیبان پیشرفت" hidden></select><button id="academy-backups-restore" type="button" hidden>بازیابی نسخه انتخابی</button><button id="academy-legacy-archive-toggle" type="button" aria-expanded="false" hidden>مشاهده خواندنی آرشیو نسخه قدیمی (نمره‌ها و یادداشت‌ها)</button></div>
+      <section id="academy-legacy-archive-panel" aria-label="آرشیو خواندنی نسخه قدیمی" hidden style="margin:10px 0 0;padding:14px 16px;border:1px solid #475569;border-radius:10px;"></section>
+    </div>
+  </section>
+  <main class="container" id="app-root"></main>
+
+  <script src="/academy-assets/academy-simulator.js?v=20261128o"></script>
+  <script src="/academy-assets/lesson-engine.js?v=20261128o"></script>
+  <script src="/academy-assets/academy-catalog.js?v=20261128o"></script>
+  <script src="/academy-assets/academy-journey.js?v=20261128o"></script>
+  <script nonce="__FAM_CSP_NONCE__">
+(() => {
+  'use strict';
+  const root = document.getElementById('app-root');
+  let catalog = null;
+  let restoreInitialHash = true;
+
+  async function loadCatalog(openSelectedPath = false) {
+    const requestId = String((Number(root.dataset.loadSequence) || 0) + 1);
+    root.dataset.loadSequence = requestId;
+    root.innerHTML = '<div class="fa-loading">در حال بارگذاری مسیرهای آموزشی…</div>';
+    try {
+      catalog = window.FamAcademyBridge?.fetchCatalog
+        ? await window.FamAcademyBridge.fetchCatalog()
+        : await (await fetch('/academy-assets/curriculum-catalog.json', { credentials: 'same-origin', cache: 'no-store' })).json();
+      if (typeof document === 'undefined' || !root || root.dataset.loadSequence !== requestId) return;
+      if (!catalog || !Array.isArray(catalog.paths) || !window.FamAcademyCatalog) throw new Error('ساختار کاتالوگ معتبر نیست');
+      window.FamAcademyCatalog.renderDashboard(root, catalog, openBlueprint);
+      if (openSelectedPath || (restoreInitialHash && location.hash === '#/paths')) {
+        restoreInitialHash = false;
+        const goal = window.FamAcademyBridge?.progress?.profile?.goal || 'fam-c5';
+        const path = catalog.paths.find(p => p.id === goal) || catalog.paths[0];
+        if (path) window.FamAcademyCatalog.renderPathRoadmap(root, path, () => { location.hash = '#/dashboard'; }, openBlueprint, catalog);
+        return;
+      }
+      if (restoreInitialHash && location.hash === '#/progress') {
+        restoreInitialHash = false;
+        window.FamJourney.renderProgress();
+        return;
+      }
+      if (restoreInitialHash && location.hash === '#/lab') {
+        restoreInitialHash = false;
+        if (window.FamAcademyCatalog?.renderLabWorkbench) window.FamAcademyCatalog.renderLabWorkbench(root, catalog, openBlueprint);
+        return;
+      }
+      if (restoreInitialHash && location.hash === '#/coverage') {
+        restoreInitialHash = false;
+        if (window.FamAcademyCatalog?.renderCoverageView) window.FamAcademyCatalog.renderCoverageView(root, catalog, openBlueprint);
+        return;
+      }
+      if (restoreInitialHash) {
+        restoreInitialHash = false;
+        const currentId = location.hash.slice(1);
+        const current = catalog.paths.flatMap(p => (p.courses || []).flatMap(c => c.lessons || []))
+          .find(lesson => lesson.id === currentId);
+        if (current?.blueprint) openBlueprint(current.blueprint);
+      }
+    } catch (error) {
+      if (typeof document === 'undefined' || !root || root.dataset.loadSequence !== requestId) return;
+      const errEl = document.createElement('div');
+      errEl.className = 'fa-error';
+      errEl.textContent = 'بارگذاری آکادمی انجام نشد: ' + String(error.message || error);
+      root.replaceChildren(errEl);
+    }
+  }
+
+  async function openBlueprint(url) {
+    const requestId = String((Number(root.dataset.loadSequence) || 0) + 1);
+    root.dataset.loadSequence = requestId;
+    root.innerHTML = '<div id="bp-lesson-root" class="fa-lesson-loading">در حال آماده‌سازی درس…</div>';
+    try {
+      const response = await fetch(url, { credentials: 'same-origin', cache: 'no-store' });
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      const blueprint = await response.json();
+      if (root.dataset.loadSequence !== requestId) return;
+      if (!window.FamLessonEngine) throw new Error('موتور محتوای درس بارگذاری نشده است');
+      const bpRoot = document.getElementById('bp-lesson-root');
+      if (bpRoot) bpRoot.className = 'bp-lesson-shell';
+      const allLessons = (catalog?.paths || []).flatMap(p => (p.courses || []).flatMap(c => c.lessons || []));
+      const matchedLesson = allLessons.find(item => item.blueprint === url);
+      const activeLessonId = blueprint.lessonId || blueprint.id || matchedLesson?.id || '';
+      if (activeLessonId && location.hash !== '#' + activeLessonId) {
+        try { history.pushState(null, '', '#' + activeLessonId); } catch (_) {}
+      }
+      window.FamLessonEngine.renderLesson(bpRoot, blueprint, {
+        catalog,
+        onNavigate: nextUrl => {
+          openBlueprint(nextUrl);
+        },
+        onBackToCatalog: () => {
+          try { history.pushState(null, '', '#/dashboard'); } catch (_) {}
+          loadCatalog();
+        }
+      });
+    } catch (error) {
+      if (typeof document === 'undefined' || !root || root.dataset.loadSequence !== requestId) return;
+      const errEl = document.createElement('div');
+      errEl.className = 'fa-error';
+      errEl.textContent = 'باز کردن درس ناموفق بود: ' + String(error.message || error);
+      root.replaceChildren(errEl);
+    }
+  }
+
+  async function openLabView() {
+    if (!catalog) {
+      await loadCatalog();
+    }
+    if (catalog && window.FamAcademyCatalog?.renderLabWorkbench) {
+      window.FamAcademyCatalog.renderLabWorkbench(root, catalog, openBlueprint);
+    }
+  }
+  async function openCoverageView() {
+    if (!catalog) {
+      await loadCatalog();
+    }
+    if (catalog && window.FamAcademyCatalog?.renderCoverageView) {
+      window.FamAcademyCatalog.renderCoverageView(root, catalog, openBlueprint);
+    }
+  }
+  window.addEventListener('fam-open-lab', () => { openLabView(); });
+  window.addEventListener('fam-open-coverage', () => { openCoverageView(); });
+  window.addEventListener('hashchange', () => {
+    if (location.hash === '#/progress') window.FamJourney.renderProgress();
+    else if (location.hash === '#/lab') openLabView();
+    else if (location.hash === '#/coverage') openCoverageView();
+    else if (location.hash === '#/dashboard' || location.hash === '') loadCatalog();
+    else if (location.hash === '#/paths') loadCatalog(true);
+    else if (location.hash.startsWith('#') && !location.hash.startsWith('#/') && catalog) {
+      const targetId = location.hash.slice(1);
+      const lesson = (catalog.paths || []).flatMap(p => (p.courses || []).flatMap(c => c.lessons || []))
+        .find(l => l.id === targetId);
+      if (lesson?.blueprint) openBlueprint(lesson.blueprint);
+    }
+  });
+  document.getElementById('btn-paths').onclick = () => loadCatalog();
+  document.getElementById('btn-back-paths').onclick = () => loadCatalog();
+  document.getElementById('btn-blueprint').onclick = async () => {
+    try {
+      const cat = window.FamAcademyBridge?.fetchCatalog
+        ? await window.FamAcademyBridge.fetchCatalog()
+        : await (await fetch('/academy-assets/curriculum-catalog.json', { credentials: 'same-origin', cache: 'no-store' })).json();
+      const first = (cat.paths || []).flatMap(x => (x.courses || []).flatMap(c => c.lessons || [])).find(l => l.blueprint);
+      if (first) openBlueprint(first.blueprint);
+    } catch (_) {}
+  };
+  loadCatalog();
+})();
+</script>
+
+<style>
+  *, *::before, *::after { box-sizing: border-box; }
+  .s4-card, .s4-grid > *, #app-root > * { min-width: 0; max-width: 100%; }
+  pre, code, svg, img { max-width: 100%; }
+  @media (max-width: 768px) {
+    #fam-stage4-panel, .s4-card { max-width: 100% !important; width: 100% !important; padding-left: 10px !important; padding-right: 10px !important; }
+    pre, code { max-width: 100% !important; white-space: pre-wrap !important; word-break: break-word !important; overflow-x: auto !important; }
+    table { display: block !important; max-width: 100% !important; overflow-x: auto !important; }
+  }
+  #fam-stage4-bar { display: flex; gap: 10px; flex-wrap: wrap; margin: 14px auto 0; max-width: 1280px; padding: 0 16px; }
+  @media (max-width: 768px) {
+    #fam-stage4-bar { width: 100%; max-width: 100%; padding: 0 10px; box-sizing: border-box; }
+    #s4-toggle-btn { max-width: 100%; white-space: normal; overflow-wrap: anywhere; text-align: center; }
+  }
+  #s4-toggle-btn {
+    background: linear-gradient(135deg, #38bdf8 0%, #8b5cf6 55%, #ec4899 100%);
+    color: #fff; border: none; border-radius: 10px; padding: 10px 18px; font-weight: 700;
+    box-shadow: 0 0 18px rgba(139, 92, 246, 0.45); cursor: pointer;
+  }
+  #fam-stage4-panel {
+    max-width: 1280px; margin: 16px auto; padding: 20px 16px; display: none;
+    background: radial-gradient(circle at 15% 10%, rgba(139, 92, 246, 0.14), transparent 45%),
+                radial-gradient(circle at 85% 80%, rgba(56, 189, 248, 0.12), transparent 45%), #070a14;
+    border: 1px solid rgba(139, 92, 246, 0.28); border-radius: 16px; color: #f8fafc;
+  }
+  #fam-stage4-panel.open { display: block; }
+  .s4-card {
+    background: rgba(15, 23, 42, 0.72); backdrop-filter: blur(12px);
+    border: 1px solid rgba(139, 92, 246, 0.25); border-radius: 14px;
+    padding: 20px; margin-bottom: 18px; box-shadow: 0 8px 30px rgba(0, 0, 0, 0.35);
+  }
+  .s4-title { font-weight: 800; font-size: 1.05rem; margin-bottom: 12px; display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .s4-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 16px; }
+  .s4-roadmap-scroll { overflow-x: auto; background: rgba(7, 10, 20, 0.85); border: 1px solid rgba(56, 189, 248, 0.22); border-radius: 12px; padding: 14px; }
+  .s4-canvas { position: relative; width: 1200px; height: 760px; margin: 0 auto; }
+  .s4-svg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+  .s4-edge { fill: none; stroke: rgba(148, 163, 184, 0.28); stroke-width: 2.2; }
+  .s4-edge.active { stroke: #38bdf8; stroke-width: 2.8; filter: drop-shadow(0 0 6px rgba(56, 189, 248, 0.75)); }
+  .s4-node {
+    position: absolute; width: 175px; padding: 10px 12px; background: rgba(15, 23, 42, 0.9);
+    border: 1.5px solid rgba(148, 163, 184, 0.3); border-radius: 12px; cursor: pointer; z-index: 2; font-size: 0.8rem;
+    transition: transform 0.15s, box-shadow 0.15s;
+  }
+  .s4-node:hover { transform: translateY(-2px); box-shadow: 0 0 16px rgba(56, 189, 248, 0.35); }
+  .s4-node.done { border-color: #22c55e; box-shadow: 0 0 14px rgba(34, 197, 94, 0.28); }
+  .s4-node.in_progress { border-color: #f59e0b; box-shadow: 0 0 14px rgba(245, 158, 11, 0.28); }
+  .s4-node.ready { border-color: #38bdf8; box-shadow: 0 0 14px rgba(56, 189, 248, 0.32); }
+  .s4-node.locked { opacity: 0.65; border-style: dashed; }
+  .s4-modal-bg { position: fixed; inset: 0; background: rgba(2, 6, 23, 0.8); backdrop-filter: blur(6px); display: none; align-items: center; justify-content: center; z-index: 9999; padding: 16px; }
+  .s4-modal-bg.open { display: flex; }
+  .s4-modal { background: #0f172a; border: 1px solid rgba(139, 92, 246, 0.45); border-radius: 14px; max-width: 540px; width: 100%; padding: 22px; color: #f8fafc; box-shadow: 0 0 30px rgba(139, 92, 246, 0.3); }
+  .s4-item { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 9px 12px; background: rgba(30, 41, 59, 0.7); border: 1px solid rgba(139, 92, 246, 0.25); border-radius: 10px; margin-bottom: 8px; flex-wrap: wrap; }
+  #s4-ob-form select, #s4-ob-form input { background: rgba(15, 23, 42, 0.9); color: #f8fafc; border: 1px solid rgba(139, 92, 246, 0.35); border-radius: 8px; }
+  #s4-ob-form button[type="submit"] { background: linear-gradient(135deg, #6366f1, #a855f7, #ec4899); color: #fff; border: none; border-radius: 8px; padding: 9px; font-weight: 700; cursor: pointer; }
+</style>
+
+<div id="fam-stage4-bar">
+  <button type="button" class="btn btn-primary" id="s4-toggle-btn">🗺️ نقشه راه هوشمند، داشبورد و برنامه‌ریزی</button>
+</div>
+
+  <div id="s4-search-wrap" style="max-width:1280px;margin:10px auto 0;padding:0 16px;">
+    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+      <input id="s4-search" type="search" aria-label="جست‌وجوی درس یا اصطلاح شبکه" placeholder="🔍 جست‌وجوی درس یا اصطلاح شبکه (مثلاً OSPF، VLAN، Routing Table)..." style="flex:1;min-width:220px;padding:10px 14px;border-radius:10px;border:1px solid rgba(56,189,248,0.35);background:rgba(15,23,42,0.85);color:#f8fafc;font-family:inherit;" />
+      <select id="s4-filter-track" aria-label="فیلتر مسیر آموزشی" style="padding:10px 12px;border-radius:10px;border:1px solid rgba(139,92,246,0.35);background:rgba(15,23,42,0.85);color:#f8fafc;font-family:inherit;">
+        <option value="ALL">همه مسیرها</option>
+        <option value="fam-c5">فقط Curriculum 5.0</option>
+        <option value="fam-automation">فقط اتوماسیون</option>
+      </select>
+    </div>
+    <div id="s4-search-results" style="display:none;margin-top:8px;background:rgba(15,23,42,0.95);border:1px solid rgba(139,92,246,0.35);border-radius:10px;padding:10px;"></div>
+  </div>
+<section id="fam-stage4-panel" aria-label="FAM Stage 4 Learning Path">
+  <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:14px;flex-wrap:wrap">
+    <strong style="font-size:16px;color:var(--cyan)">برنامه مطالعه، نقشه گرافیکی و واژه‌نامه جامع</strong>
+    <button type="button" class="btn" id="s4-panel-close">بستن پنل ×</button>
+  </div>
+  <div id="s4-error" class="s4-card" style="display:none; border-color:#ef4444; color:#ef4444;"></div>
+  <div class="s4-grid">
+    <div class="s4-card">
+      <div class="s4-title"><span>داشبورد پیشرفت</span><span id="s4-goal-badge">Curriculum 5.0</span></div>
+      <div id="s4-progress-text" style="margin-bottom:8px;"></div>
+      <div style="height:10px; background:#1e293b; border-radius:999px; overflow:hidden; margin-bottom:10px;">
+        <div id="s4-progress-fill" style="height:100%; width:0%; background:linear-gradient(90deg,#38bdf8,#22c55e);"></div>
+      </div>
+      <div id="s4-next-wrap"></div>
+    </div>
+    <div class="s4-card">
+      <div class="s4-title"><span>برنامه‌ریزی مطالعه</span></div>
+      <form id="s4-ob-form" style="display:grid; gap:8px;">
+        <select id="s4-goal" aria-label="انتخاب مسیر هدف مطالعه" style="padding:7px; border-radius:6px;">
+          <option value="fam-c5">Curriculum 5.0 — از صفر تا طراحی پیشرفته شبکه (۱۰۷ درس)</option>
+          <option value="fam-automation">اتوماسیون — NetDevOps و IaC (۲۰ درس)</option>
+        </select>
+        <select id="s4-level" aria-label="انتخاب سطح فعلی یادگیری" style="padding:7px; border-radius:6px;">
+          <option value="beginner">مبتدی (۱.۰x)</option>
+          <option value="intermediate">متوسط (۰.۸x)</option>
+          <option value="advanced">پیشرفته (۰.۶۵x)</option>
+        </select>
+        <div style="display:flex; gap:8px;">
+          <input id="s4-mins" type="number" min="15" max="300" value="45" style="width:50%; padding:7px; border-radius:6px;" title="دقیقه در روز" aria-label="دقیقه مطالعه در روز" />
+          <input id="s4-days" type="number" min="1" max="7" value="5" style="width:50%; padding:7px; border-radius:6px;" title="روز در هفته" aria-label="تعداد روز مطالعه در هفته" />
+        </div>
+        <button type="submit" class="btn btn-primary">ذخیره برنامه</button>
+      </form>
+      <div id="s4-plan-summary" style="margin-top:8px; font-size:0.85rem; opacity:0.85;"></div>
+    </div>
+  </div>
+  <div class="s4-card s4-map-card">
+    <header class="s4-map-heading">
+      <div><span class="s4-map-eyebrow">YOUR NETWORK LEARNING JOURNEY</span><h2>نقشهٔ گرافیکی مسیر یادگیری</h2><p>مسیرها بر اساس پیش‌نیازهای واقعی کاتالوگ به هم متصل شده‌اند. برای شروع هر درس، گره آن را انتخاب کن.</p></div>
+      <div class="s4-map-count"><strong id="s4-map-lesson-count">—</strong><span>درس فعال<br>در دو مسیر آکادمی</span></div>
+    </header>
+    <div class="s4-map-toolbar"><div class="s4-map-legend" aria-label="راهنمای وضعیت درس‌ها"><span><i class="done"></i> تکمیل‌شده</span><span><i class="in-progress"></i> در حال مطالعه</span><span><i class="ready"></i> آمادهٔ مطالعه</span><span><i class="locked"></i> دارای پیش‌نیاز</span></div><div class="s4-map-zoom" role="group" aria-label="بزرگ‌نمایی نقشه"><button type="button" id="s4-zoom-out" aria-label="کوچک‌نمایی نقشه">−</button><button type="button" id="s4-zoom-reset" aria-label="بازگرداندن بزرگ‌نمایی به ۱۰۰ درصد"><output id="s4-zoom-value" aria-live="polite">100%</output></button><button type="button" id="s4-zoom-in" aria-label="بزرگ‌نمایی نقشه">+</button><button type="button" id="s4-zoom-fit">نمای کلی</button></div><span class="s4-map-scroll-hint">↔ ↕ برای دیدن همهٔ نقشه، آن را جابه‌جا کن</span></div>
+    <div class="s4-roadmap-scroll" tabindex="0" role="region" aria-label="نقشه درس‌ها؛ برای مشاهده تمام مسیر پیمایش کنید">
+      <div class="s4-map-space" id="s4-map-space"><div class="s4-canvas" id="s4-canvas"><svg class="s4-svg" id="s4-svg" aria-hidden="true"></svg></div></div>
+    </div>
+  </div>
+  <div class="s4-card" id="s4-glossary-card">
+    <div class="s4-title">
+      <span id="s4-glossary-heading">واژه‌نامهٔ تعاملی (۱۵ اصطلاح پایه از درس نخست)</span>
+      <button type="button" class="btn" id="s4-glossary-load-all">بارگذاری واژه‌نامهٔ کل ۱۲۷ درس</button>
+    </div>
+    <div style="margin-bottom:10px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+      <input id="s4-glossary-filter" type="search" aria-label="فیلتر اصطلاحات واژه‌نامه" placeholder="جست‌وجوی اصطلاح (مثلاً BGP، VLAN، Drift، SSH)…" style="flex:1;min-width:200px;padding:7px 10px;border-radius:8px;border:1px solid var(--line);background:var(--panel2);color:var(--text);font-family:inherit;font-size:12.5px" />
+      <small id="s4-glossary-meta" style="color:var(--muted);font-size:12px">هر درس نیز واژه‌نامهٔ اختصاصی خود را دارد.</small>
+    </div>
+    <div id="s4-glossary-chips" style="display:flex; flex-wrap:wrap; gap:8px;"></div>
+  </div>
+  <div class="s4-card">
+    <div class="s4-title"><span>خودارزیابی‌های ثبت‌شده</span></div>
+    <div id="s4-sa-list"></div>
+  </div>
+</section>
+
+<div id="s4-modal" class="s4-modal-bg" role="dialog" aria-modal="true" aria-labelledby="s4-modal-title">
+  <div class="s4-modal">
+    <div class="s4-title"><span id="s4-modal-title">پیش‌نیازها</span><button type="button" class="btn" id="s4-modal-close" aria-label="بستن پنجره">✕</button></div>
+    <div id="s4-modal-target" style="margin-bottom:10px; font-size:0.85rem; color:var(--cyan);"></div>
+    <div id="s4-modal-list"></div>
+  </div>
+</div>
+
+<script nonce="__FAM_CSP_NONCE__">
+(() => {
+  const _bridge = window.FamAcademyBridge;
+  const _authUser = (_bridge && !_bridge.offline && _bridge.user && (_bridge.user.username || _bridge.user.id))
+    ? String(_bridge.user.username || _bridge.user.id) : '';
+  const S4_KEY = _authUser ? ("fam_academy_v2_state::" + _authUser) : "fam_academy_v2_state";
+  const bridgeCompleted = (_bridge && Array.isArray(_bridge.progress?.completed))
+    ? _bridge.progress.completed : [];
+  const bridgeSelfAssessed = (_bridge && Array.isArray(_bridge.progress?.selfAssessed))
+    ? _bridge.progress.selfAssessed : [];
+
+  function loadS4() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(S4_KEY) || "{}");
+      const clean = arr => Array.isArray(arr) ? [...new Set(arr.filter(x => typeof x === "string" && x.trim()))] : [];
+      // When authenticated, server bridge is the source of truth — never leak another account's localStorage.
+      const p = _authUser
+        ? { ...(raw.profile && typeof raw.profile === "object" ? raw.profile : {}), ...(_bridge?.progress?.profile || {}) }
+        : { ...(raw.profile && typeof raw.profile === "object" ? raw.profile : {}), ...(_bridge?.progress?.profile || {}) };
+      return {
+        profile: {
+          level: ["beginner", "intermediate", "advanced"].includes(p.level) ? p.level : "beginner",
+          goal: typeof p.goal === "string" && p.goal ? p.goal : "fam-c5",
+          minutesPerDay: Number(p.minutesPerDay) >= 15 ? Number(p.minutesPerDay) : 45,
+          daysPerWeek: Number(p.daysPerWeek) >= 1 && Number(p.daysPerWeek) <= 7 ? Number(p.daysPerWeek) : 5
+        },
+        completed: _authUser ? [...new Set(bridgeCompleted)] : [...new Set([...clean(raw.completed), ...bridgeCompleted])],
+        inProgress: clean(raw.inProgress),
+        selfAssessed: _authUser ? [...new Set(bridgeSelfAssessed)] : [...new Set([...clean(raw.selfAssessed), ...bridgeSelfAssessed])]
+      };
+    } catch {
+      return { profile: { level: "beginner", goal: "fam-c5", minutesPerDay: 45, daysPerWeek: 5 }, completed: [...bridgeCompleted], inProgress: [], selfAssessed: [...bridgeSelfAssessed] };
+    }
+  }
+
+  let s4 = loadS4();
+  window.addEventListener('fam-academy-progress-updated', () => {
+    if (window.FamAcademyCatalog?.getCompletedSet) {
+      s4.completed = [...window.FamAcademyCatalog.getCompletedSet()];
+      try { localStorage.setItem(S4_KEY, JSON.stringify(s4)); } catch (_) {}
+      if (lessons.length) renderS4();
+    }
+  });
+  window.addEventListener('fam-journey-profile-changed', event => {
+    s4.profile = { ...s4.profile, ...event.detail };
+    try { localStorage.setItem(S4_KEY, JSON.stringify(s4)); } catch (_) {}
+    for (const [id, value] of [['s4-goal',s4.profile.goal], ['s4-level',s4.profile.level], ['s4-mins',s4.profile.minutesPerDay], ['s4-days',s4.profile.daysPerWeek]]) {
+      const el = document.getElementById(id); if (el) el.value = value;
+    }
+    if (lessons.length) renderS4();
+  });
+  let lessons = [];
+  let lMap = new Map();
+  let targetStack = [];
+
+  const saveS4 = () => {
+    try { localStorage.setItem(S4_KEY, JSON.stringify(s4)); } catch (_) {}
+    if (window.FamAcademyBridge && typeof window.FamAcademyBridge.saveProgress === "function") {
+      window.FamAcademyBridge.saveProgress({
+        completed: s4.completed,
+        labs: (window.FamAcademyBridge.progress && window.FamAcademyBridge.progress.labs) || {},
+        selfAssessed: s4.selfAssessed,
+        profile: s4.profile
+      });
+    }
+  };
+  const isSat = id => s4.completed.includes(id) || s4.selfAssessed.includes(id);
+  const getUnmet = id => (lMap.get(id)?.prerequisites || []).filter(p => !isSat(p));
+  const getStatus = id => s4.completed.includes(id) ? "done" : getUnmet(id).length ? "locked" : s4.inProgress.includes(id) ? "in_progress" : "ready";
+
+  function validate(list) {
+    const m = new Map();
+    for (const l of list) {
+      if (!l || typeof l.id !== "string" || !l.id.trim()) throw new Error("شناسه درس نامعتبر");
+      if (m.has(l.id)) throw new Error("شناسه تکراری: " + l.id);
+      m.set(l.id, l);
+    }
+    for (const l of list) {
+      if (!Array.isArray(l.prerequisites)) throw new Error("نبود آرایه prerequisites در " + l.id);
+      for (const p of l.prerequisites) {
+        if (p === l.id) throw new Error("Self-dependency در " + l.id);
+        if (!m.has(p)) throw new Error("پیش‌نیاز نامعتبر " + p + " در " + l.id);
+      }
+    }
+    const color = new Map();
+    const dfs = id => {
+      color.set(id, 1);
+      for (const p of m.get(id).prerequisites) {
+        if (color.get(p) === 1) throw new Error("چرخه وابستگی: " + id + " -> " + p);
+        if (!color.get(p)) dfs(p);
+      }
+      color.set(id, 2);
+    };
+    for (const l of list) if (!color.get(l.id)) dfs(l.id);
+    return m;
+  }
+
+  // The roadmap is data-driven: any number of lessons lays out on a grid.
+  const MAP_COLS = 4;
+  function mapSlot(i) {
+    return { x: 30 + (i % MAP_COLS) * 200, y: 40 + Math.floor(i / MAP_COLS) * 140 };
+  }
+
+  function getGoalLessons(goal) {
+    const chosenTrack = lessons.filter(l => l.pathId === goal);
+    return chosenTrack.length ? chosenTrack : lessons;
+  }
+
+  let fullCatalogCache = null;
+  async function renderLessonInAppRoot(id) {
+    const root = document.getElementById("app-root");
+    if (!root || !window.FamLessonEngine || typeof window.FamLessonEngine.renderLesson !== "function") return;
+    const lesson = lMap.get(id);
+    if (!lesson?.blueprint) return;
+    const requestId = String((Number(root.dataset.loadSequence) || 0) + 1);
+    root.dataset.loadSequence = requestId;
+    try {
+      const [bpRes, catData] = await Promise.all([
+        fetch(lesson.blueprint, { cache: 'no-store' }),
+        fullCatalogCache ? Promise.resolve(null) : (window.FamAcademyBridge?.fetchCatalog ? window.FamAcademyBridge.fetchCatalog() : fetch("/academy-assets/curriculum-catalog.json").then(r => r.ok ? r.json() : null))
+      ]);
+      if (catData) fullCatalogCache = catData;
+      if (!bpRes.ok) throw new Error('HTTP ' + bpRes.status);
+      const bp = await bpRes.json();
+      if (root.dataset.loadSequence !== requestId) return;
+      window.FamLessonEngine.renderLesson(root, bp, {
+        catalog: fullCatalogCache,
+        onBackToCatalog: () => {
+          try { history.replaceState(null, '', location.pathname + location.search); } catch (_) {}
+          document.getElementById('btn-paths').click();
+        },
+        onNavigate: url => {
+          const next = lessons.find(item => item.blueprint === url);
+          if (!next) return;
+          if (location.hash === '#' + next.id) renderLessonInAppRoot(next.id);
+          else location.hash = next.id;
+        }
+      });
+    } catch (err) {
+      if (root.dataset.loadSequence !== requestId) return;
+      root.textContent = 'بارگذاری درس ناموفق بود: ' + err.message;
+      console.error("renderLessonInAppRoot error:", err);
+    }
+  }
+
+  window.addEventListener("hashchange", () => {
+    const h = window.location.hash.replace(/^#/, "");
+    if (h && lMap.has(h)) renderLessonInAppRoot(h);
+  });
+
+  function openLessonS4(id) {
+    const unmet = getUnmet(id);
+    if (unmet.length) {
+      if (targetStack[targetStack.length - 1] !== id) targetStack.push(id);
+      const m = document.getElementById("s4-modal");
+      document.getElementById("s4-modal-title").textContent = "پیش‌نیازهای «" + lMap.get(id).title + "»";
+      document.getElementById("s4-modal-target").textContent = targetStack.length > 1 ? "مقصد اصلی: " + lMap.get(targetStack[0]).title : "";
+      const list = document.getElementById("s4-modal-list");
+      list.innerHTML = "";
+      unmet.forEach(pid => {
+        const row = document.createElement("div");
+        row.className = "s4-item";
+        const labelEl = document.createElement("strong");
+        labelEl.textContent = lMap.get(pid)?.title || pid;
+        row.appendChild(labelEl);
+        const btns = document.createElement("div");
+        btns.style.display = "flex"; btns.style.gap = "6px";
+        const b1 = document.createElement("button"); b1.className = "btn"; b1.textContent = "این مبحث را بلدم";
+        b1.onclick = () => {
+          if (!s4.selfAssessed.includes(pid)) { s4.selfAssessed.push(pid); saveS4(); }
+          renderS4();
+          while (targetStack.length) {
+            const top = targetStack[targetStack.length - 1];
+            if (getUnmet(top).length === 0) {
+              targetStack.pop();
+              if (!targetStack.length) { m.classList.remove("open"); openLessonS4(top); return; }
+            } else { openLessonS4(top); return; }
+          }
+        };
+        const b2 = document.createElement("button"); b2.className = "btn"; b2.textContent = "رفتن به درس پیش‌نیاز";
+        b2.onclick = () => { closeS4Modal(); openLessonS4(pid); };
+        btns.append(b1, b2); row.appendChild(btns); list.appendChild(row);
+      });
+      openS4Modal();
+      return;
+    }
+    if (!s4.completed.includes(id) && !s4.inProgress.includes(id)) { s4.inProgress.push(id); saveS4(); }
+    document.getElementById("fam-stage4-panel").classList.remove("open");
+    if (window.location.hash !== "#" + id) window.location.hash = id;
+    else renderLessonInAppRoot(id);
+    renderS4();
+  }
+
+  function renderS4() {
+    const gl = getGoalLessons(s4.profile.goal);
+    const done = gl.filter(l => getStatus(l.id) === "done").length;
+    const pct = gl.length ? Math.round((done / gl.length) * 100) : 0;
+    document.getElementById("s4-goal-badge").textContent = "Curriculum 5.0";
+    document.getElementById("s4-progress-text").textContent = `${done} از ${gl.length} درس (${pct}٪)`;
+    document.getElementById("s4-progress-fill").style.width = pct + "%";
+
+    const next = gl.find(l => getStatus(l.id) === "in_progress") || gl.find(l => getStatus(l.id) === "ready");
+    const nw = document.getElementById("s4-next-wrap");
+    nw.innerHTML = "";
+    if (next) {
+      const b = document.createElement("button"); b.className = "btn btn-primary"; b.textContent = "ادامه: " + next.title;
+      b.onclick = () => { targetStack = []; openLessonS4(next.id); };
+      nw.appendChild(b);
+    }
+
+    const mult = s4.profile.level === "advanced" ? 0.65 : s4.profile.level === "intermediate" ? 0.8 : 1.0;
+    const wMins = s4.profile.minutesPerDay * s4.profile.daysPerWeek;
+    const remainingLessons = gl.filter(l => getStatus(l.id) !== "done");
+    const totalEstMins = remainingLessons.reduce((sum, l) => sum + (Number(l.estimatedMinutes) || 45), 0);
+    const adjustedMins = Math.round(totalEstMins * mult);
+    const weeks = remainingLessons.length === 0 ? 0 : Math.max(1, Math.ceil(adjustedMins / Math.max(1, wMins)));
+    document.getElementById("s4-plan-summary").textContent = remainingLessons.length === 0
+      ? "تبریک! تمام درس‌های این مسیر را کامل کرده‌اید."
+      : `تخمین باقی‌مانده: ${weeks} هفته (${remainingLessons.length} درس · مجموع ${adjustedMins} دقیقه با ضریب سطح ${mult})`;
+
+    const canvas = document.getElementById("s4-canvas");
+    const svg = document.getElementById("s4-svg");
+    const rowsNeeded = Math.max(1, Math.ceil(lessons.length / MAP_COLS));
+    const canvasHeight = Math.round(80 + rowsNeeded * 140 * 1.3);
+    const canvasWidth = 1120;
+    canvas.style.width = canvasWidth + "px";
+    canvas.style.height = canvasHeight + "px";
+    svg.setAttribute("width", String(canvasWidth));
+    svg.setAttribute("height", String(canvasHeight));
+    mapSpace.style.width = `${Math.round(canvasWidth * mapZoom)}px`;
+    mapSpace.style.height = `${Math.round(canvasHeight * mapZoom)}px`;
+    canvas.querySelectorAll(".s4-node").forEach(n => n.remove());
+    svg.innerHTML = "";
+    const position = id => { const i = lessons.findIndex(l => l.id === id); const p = i < 0 ? {x:30, y:30} : mapSlot(i); return {x: Math.round(p.x * 1.34), y: Math.round(p.y * 1.3)}; };
+    const statusLabels = {done:'تکمیل‌شده', in_progress:'در حال مطالعه', ready:'آمادهٔ مطالعه', locked:'دارای پیش‌نیاز'};
+    lessons.forEach(l => {
+      const tp = position(l.id);
+      l.prerequisites.forEach(pid => {
+        const fp = position(pid);
+        const p = document.createElementNS("http://www.w3.org/2000/svg", "path");
+        const x1 = fp.x + 198, y1 = fp.y + 52, x2 = tp.x, y2 = tp.y + 52, mx = (x1 + x2) / 2;
+        p.setAttribute("d", `M ${x1} ${y1} C ${mx} ${y1}, ${mx} ${y2}, ${x2} ${y2}`);
+        p.setAttribute("class", "s4-edge" + (isSat(pid) ? " active" : ""));
+        svg.appendChild(p);
+      });
+      const st = getStatus(l.id);
+      const node = document.createElement("button");
+      node.type = 'button';
+      node.className = "s4-node " + st;
+      node.style.left = tp.x + "px"; node.style.top = tp.y + "px";
+      node.setAttribute('aria-label', `${l.title}، ${statusLabels[st]}`);
+      const icon = document.createElement('span'); icon.className = 's4-node-icon'; icon.setAttribute('aria-hidden', 'true');
+      icon.textContent = st === 'done' ? '✓' : st === 'locked' ? '◇' : '✣';
+      const body = document.createElement('span'); body.className = 's4-node-body';
+      const course = document.createElement('small'); course.className = 's4-node-course'; course.textContent = l.pathId === 'fam-c5' ? 'CURRICULUM 5.0' : l.pathId.toUpperCase();
+      const title = document.createElement('strong'); title.textContent = l.title;
+      const status = document.createElement('span'); status.className = 's4-node-status'; status.textContent = statusLabels[st];
+      body.append(course, title, status); node.append(icon, body);
+      node.onclick = () => { targetStack = []; openLessonS4(l.id); };
+      canvas.appendChild(node);
+    });
+
+    const sa = document.getElementById("s4-sa-list");
+    sa.innerHTML = s4.selfAssessed.length ? "" : "<span style=opacity:0.7>موردی ثبت نشده است.</span>";
+    s4.selfAssessed.forEach(id => {
+      const row = document.createElement("div"); row.className = "s4-item";
+      const span = document.createElement("span");
+      span.textContent = lMap.get(id)?.title || id;
+      row.appendChild(span);
+      const b = document.createElement("button"); b.className = "btn"; b.textContent = "لغو خودارزیابی";
+      b.onclick = () => { s4.selfAssessed = s4.selfAssessed.filter(x => x !== id); saveS4(); renderS4(); };
+      row.appendChild(b); sa.appendChild(row);
+    });
+  }
+
+  const mapViewport = document.querySelector('.s4-roadmap-scroll');
+  const mapSpace = document.getElementById('s4-map-space');
+  const mapCanvas = document.getElementById('s4-canvas');
+  const zoomOut = document.getElementById('s4-zoom-out');
+  const zoomIn = document.getElementById('s4-zoom-in');
+  let mapZoom = 1;
+  function getCanvasDims() {
+    const w = parseFloat(mapCanvas.style.width) || mapCanvas.scrollWidth || 1120;
+    const h = parseFloat(mapCanvas.style.height) || mapCanvas.scrollHeight || 950;
+    return { w, h };
+  }
+  function setMapZoom(value, fit = false) {
+    const next = Math.max(.25, Math.min(2, Math.round(value * 100) / 100));
+    const { w, h } = getCanvasDims();
+    const centerX = (mapViewport.scrollLeft + mapViewport.clientWidth / 2) / mapZoom;
+    const centerY = (mapViewport.scrollTop + mapViewport.clientHeight / 2) / mapZoom;
+    mapZoom = next;
+    mapCanvas.style.transform = `scale(${next})`;
+    mapSpace.style.width = `${Math.round(w * next)}px`;
+    mapSpace.style.height = `${Math.round(h * next)}px`;
+    document.getElementById('s4-zoom-value').textContent = `${Math.round(next * 100)}%`;
+    zoomOut.disabled = next <= .25;
+    zoomIn.disabled = next >= 2;
+    mapViewport.scrollLeft = fit ? 0 : Math.max(0, centerX * next - mapViewport.clientWidth / 2);
+    mapViewport.scrollTop = fit ? 0 : Math.max(0, centerY * next - mapViewport.clientHeight / 2);
+  }
+  zoomOut.onclick = () => setMapZoom(mapZoom - .1);
+  zoomIn.onclick = () => setMapZoom(mapZoom + .1);
+  document.getElementById('s4-zoom-reset').onclick = () => setMapZoom(1);
+  document.getElementById('s4-zoom-fit').onclick = () => {
+    const { w } = getCanvasDims();
+    const fitScale = Math.floor(Math.min(Math.max(0.35, (mapViewport.clientWidth - 20) / Math.max(1, w)), 1) * 100) / 100;
+    setMapZoom(fitScale, true);
+  };
+  let mapInitiallyPositioned = false;
+  document.getElementById("s4-toggle-btn").onclick = () => {
+    const open = document.getElementById("fam-stage4-panel").classList.toggle("open");
+    if (open && !mapInitiallyPositioned && window.matchMedia('(max-width: 650px)').matches) {
+      document.querySelector('.s4-roadmap-scroll').scrollTop = 220;
+      mapInitiallyPositioned = true;
+    }
+  };
+  document.getElementById("s4-panel-close").onclick = () => {
+    document.getElementById("fam-stage4-panel").classList.remove("open");
+  };
+  const s4Modal = document.getElementById("s4-modal");
+  let s4ModalTrigger = null;
+  function openS4Modal() {
+    s4ModalTrigger = document.activeElement;
+    s4Modal.classList.add("open");
+    const closeBtn = document.getElementById("s4-modal-close");
+    if (closeBtn) closeBtn.focus();
+  }
+  function closeS4Modal() {
+    targetStack = [];
+    s4Modal.classList.remove("open");
+    if (s4ModalTrigger && typeof s4ModalTrigger.focus === "function") {
+      try { s4ModalTrigger.focus(); } catch (_) {}
+    }
+    s4ModalTrigger = null;
+  }
+  document.getElementById("s4-modal-close").onclick = closeS4Modal;
+  s4Modal.addEventListener("click", e => { if (e.target === s4Modal) closeS4Modal(); });
+  document.addEventListener("keydown", e => {
+    if (e.key === "Escape" && s4Modal.classList.contains("open")) {
+      e.preventDefault();
+      closeS4Modal();
+    }
+  });
+  document.getElementById("s4-ob-form").onsubmit = e => {
+    e.preventDefault();
+    s4.profile.goal = document.getElementById("s4-goal").value;
+    s4.profile.level = document.getElementById("s4-level").value;
+    s4.profile.minutesPerDay = Number(document.getElementById("s4-mins").value) || 45;
+    s4.profile.daysPerWeek = Number(document.getElementById("s4-days").value) || 5;
+    saveS4(); renderS4();
+  };
+
+  function normFa(str) {
+    return String(str || '').replace(/[يیى]/g, 'ی').replace(/[كک]/g, 'ک').replace(/[\u200c\u200f]/g, ' ').toLowerCase();
+  }
+  let glossaryItems = [];
+  let glossaryAllLoaded = false;
+  let glossaryCatalog = null;
+  function renderGlossaryChips() {
+    const wrap = document.getElementById("s4-glossary-chips");
+    const filterEl = document.getElementById("s4-glossary-filter");
+    const metaEl = document.getElementById("s4-glossary-meta");
+    if (!wrap) return;
+    const q = normFa(filterEl ? filterEl.value.trim() : '');
+    const matched = q
+      ? glossaryItems.filter(it => normFa([it.term, it.fa, it.simple].filter(Boolean).join(' ')).includes(q))
+      : glossaryItems;
+    const visible = matched.slice(0, 60);
+    wrap.replaceChildren();
+    if (!visible.length) {
+      const empty = document.createElement("span");
+      empty.style.cssText = "color:var(--muted);font-size:12.5px;";
+      empty.textContent = "اصطلاحی با این عبارت پیدا نشد.";
+      wrap.appendChild(empty);
+    } else {
+      visible.forEach(item => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "btn s4-glossary-chip";
+        btn.textContent = item.term;
+        btn.onclick = () => {
+          document.getElementById("s4-modal-title").textContent = item.term + (item.fa ? (" — " + item.fa) : "");
+          document.getElementById("s4-modal-target").textContent = item.simple || item.fa || "";
+          const list = document.getElementById("s4-modal-list");
+          list.replaceChildren();
+          if (item.relatedLessonId) {
+            const rel = document.createElement("div");
+            rel.className = "s4-item";
+            const span = document.createElement("span");
+            span.textContent = "درس مرتبط: " + (lMap.get(item.relatedLessonId)?.title || item.relatedLessonId);
+            const openBtn = document.createElement("button");
+            openBtn.type = "button";
+            openBtn.className = "btn";
+            openBtn.textContent = "باز کردن درس";
+            openBtn.onclick = () => { closeS4Modal(); openLessonS4(item.relatedLessonId); };
+            rel.append(span, openBtn);
+            list.appendChild(rel);
+          }
+          openS4Modal();
+        };
+        wrap.appendChild(btn);
+      });
+    }
+    if (metaEl) {
+      metaEl.textContent = matched.length > 60
+        ? `نمایش ۶۰ مورد از ${matched.length.toLocaleString('fa-IR')} اصطلاح — برای دیدن موارد دیگر عبارت دقیق‌تری بنویسید.`
+        : `${matched.length.toLocaleString('fa-IR')} اصطلاح نمایش داده شد.`;
+    }
+  }
+  const glossaryFilterEl = document.getElementById("s4-glossary-filter");
+  if (glossaryFilterEl) glossaryFilterEl.addEventListener("input", renderGlossaryChips);
+  const glossaryLoadAllBtn = document.getElementById("s4-glossary-load-all");
+  if (glossaryLoadAllBtn) {
+    glossaryLoadAllBtn.addEventListener("click", async () => {
+      if (glossaryAllLoaded || !glossaryCatalog) return;
+      glossaryLoadAllBtn.disabled = true;
+      glossaryLoadAllBtn.textContent = "در حال بارگذاری…";
+      try {
+        const allLessons = (glossaryCatalog.paths || []).flatMap(p => (p.courses || []).flatMap(c => c.lessons || [])).filter(l => l.blueprint);
+        const seen = new Map();
+        const addItems = (arr, lessonId) => {
+          if (!Array.isArray(arr)) return;
+          for (const it of arr) {
+            if (!it || !it.term) continue;
+            const k = String(it.term).trim().toLowerCase();
+            if (!seen.has(k)) seen.set(k, { ...it, relatedLessonId: it.relatedLessonId || lessonId });
+          }
+        };
+        glossaryItems.forEach(it => addItems([it], it.relatedLessonId));
+        const batchSize = 16;
+        for (let i = 0; i < allLessons.length; i += batchSize) {
+          const chunk = allLessons.slice(i, i + batchSize);
+          const results = await Promise.all(chunk.map(l => fetch(l.blueprint).then(r => r.ok ? r.json() : null).catch(() => null)));
+          results.forEach((bp, idx) => { if (bp && Array.isArray(bp.glossary)) addItems(bp.glossary, chunk[idx].id); });
+        }
+        glossaryItems = [...seen.values()];
+        glossaryAllLoaded = true;
+        const head = document.getElementById("s4-glossary-heading");
+        if (head) head.textContent = `واژه‌نامهٔ جامع (${glossaryItems.length.toLocaleString('fa-IR')} اصطلاح از کل ۱۲۷ درس)`;
+        glossaryLoadAllBtn.textContent = "کل واژه‌نامه بارگذاری شد ✓";
+        renderGlossaryChips();
+      } catch (_) {
+        glossaryLoadAllBtn.disabled = false;
+        glossaryLoadAllBtn.textContent = "تلاش مجدد برای بارگذاری واژه‌نامه";
+      }
+    });
+  }
+
+  const sharedCatalogPromise = window.FamAcademyBridge?.fetchCatalog
+    ? window.FamAcademyBridge.fetchCatalog()
+    : fetch("/academy-assets/curriculum-catalog.json").then(r => { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); });
+
+  sharedCatalogPromise
+    .then(cat => {
+      glossaryCatalog = cat;
+      const first = (cat?.paths || []).flatMap(p => (p.courses || []).flatMap(c => c.lessons || [])).find(l => l.blueprint);
+      return first ? fetch(first.blueprint, { cache: 'no-store' }).then(r => r.ok ? r.json() : null).then(bp => ({ bp, lessonId: first.id })) : null;
+    })
+    .then(payload => {
+      const bp = payload && payload.bp;
+      if (!bp || !Array.isArray(bp.glossary)) return;
+      glossaryItems = bp.glossary.map(it => ({ ...it, relatedLessonId: it.relatedLessonId || payload.lessonId }));
+      renderGlossaryChips();
+    }).catch(() => {});
+
+  sharedCatalogPromise
+    .then(cat => {
+      if (typeof document === 'undefined' || !cat) return;
+      lessons = [];
+      const trackCounts = {};
+      for (const p of (cat.paths || [])) {
+        trackCounts[p.id] = (p.courses || []).reduce((n, c) => n + (c.lessons || []).length, 0);
+        for (const c of (p.courses || [])) for (const l of (c.lessons || [])) {
+          lessons.push({ ...l, pathId: p.id, courseTitle: c.title });
+        }
+      }
+      const totalLessons = lessons.length;
+      const faCount = value => Number(value).toLocaleString('fa-IR');
+      const totalButton = document.getElementById('s4-toggle-btn');
+      if (totalButton) totalButton.textContent = `🗺️ نقشه راه هوشمند، داشبورد و برنامه‌ریزی (${faCount(totalLessons)} درس)`;
+      const mapCount = document.getElementById('s4-map-lesson-count');
+      if (mapCount) mapCount.textContent = faCount(totalLessons);
+      const mapTitle = document.querySelector('.s4-map-heading h2');
+      if (mapTitle) mapTitle.textContent = `نقشهٔ گرافیکی ${faCount(totalLessons)} درس`;
+      const trackNames = { ALL: 'همه مسیرها', 'fam-c5': 'فقط Curriculum 5.0', 'fam-automation': 'فقط اتوماسیون' };
+      document.querySelectorAll('#s4-filter-track option').forEach(option => {
+        const count = option.value === 'ALL' ? totalLessons : (trackCounts[option.value] || 0);
+        option.textContent = `${trackNames[option.value] || option.value} (${faCount(count)} درس)`;
+      });
+      const goalLabels = {
+        'fam-c5': 'Curriculum 5.0 — از صفر تا طراحی پیشرفته شبکه',
+        'fam-automation': 'Automation — NetDevOps و IaC'
+      };
+      document.querySelectorAll('#s4-goal option').forEach(option => {
+        if (goalLabels[option.value]) {
+          option.textContent = `${goalLabels[option.value]} (${faCount(trackCounts[option.value] || 0)} درس)`;
+        }
+      });
+      lMap = validate(lessons);
+      document.getElementById("s4-goal").value = s4.profile.goal;
+      document.getElementById("s4-level").value = s4.profile.level;
+      document.getElementById("s4-mins").value = s4.profile.minutesPerDay;
+      document.getElementById("s4-days").value = s4.profile.daysPerWeek;
+      renderS4();
+    })
+    .catch(err => {
+      if (typeof document === 'undefined') return;
+      const el = document.getElementById("s4-error");
+      if (!el) return;
+      el.textContent = "خطای اعتبارسنجی کاتالوگ: " + err.message;
+      el.style.display = "block";
+    });
+})();
+</script>
+
+<script nonce="__FAM_CSP_NONCE__">
+(() => {
+  const inp = document.getElementById("s4-search");
+  const sel = document.getElementById("s4-filter-track");
+  const resBox = document.getElementById("s4-search-results");
+  if (!inp || !sel || !resBox) return;
+  let catCache = null;
+  const normFa = str => String(str || '').replace(/[يیى]/g, 'ی').replace(/[كک]/g, 'ک').replace(/[\u200c\u200f]/g, ' ').toLowerCase();
+
+  async function runFilter() {
+    const q = normFa(inp.value.trim());
+    const track = sel.value;
+    if (!catCache) {
+      try {
+        catCache = window.FamAcademyBridge?.fetchCatalog
+          ? await window.FamAcademyBridge.fetchCatalog()
+          : await (await fetch("/academy-assets/curriculum-catalog.json", { credentials: "same-origin", cache: "no-store" })).json();
+      } catch { return; }
+    }
+    if (!q && track === "ALL") {
+      resBox.style.display = "none";
+      resBox.replaceChildren();
+      return;
+    }
+    const hits = [];
+    for (const p of (catCache.paths || [])) {
+      if (track !== "ALL" && p.id !== track) continue;
+      for (const c of (p.courses || [])) {
+        for (const l of (c.lessons || [])) {
+          const hay = normFa([l.title, l.titleEn, l.id, l.summary, l.description, c.title, ...(Array.isArray(l.keywords) ? l.keywords : [])]
+            .filter(Boolean).join(" "));
+          if (!q || hay.includes(q)) hits.push({ p, c, l });
+        }
+      }
+    }
+    resBox.replaceChildren();
+    if (hits.length) {
+      const head = document.createElement("div");
+      head.style.cssText = "font-size:12px;color:var(--muted);padding:0 10px 8px;border-bottom:1px solid var(--line);";
+      head.textContent = hits.length > 30
+        ? `نمایش ۳۰ مورد از ${hits.length.toLocaleString('fa-IR')} نتیجه — برای دیدن موارد دقیق‌تر عبارت را محدودتر کنید.`
+        : `${hits.length.toLocaleString('fa-IR')} نتیجه یافت شد.`;
+      resBox.appendChild(head);
+      const frag = document.createDocumentFragment();
+      for (const { p, c, l } of hits.slice(0, 30)) {
+        const row = document.createElement("div");
+        row.style.cssText = "padding:8px 10px;border-bottom:1px solid rgba(148,163,184,0.15);";
+        const link = document.createElement("a");
+        link.href = "#" + l.id;
+        link.className = "s4-search-hit";
+        link.dataset.lesson = l.id;
+        link.style.cssText = "color:var(--cyan);text-decoration:none;font-weight:700;display:block;";
+        link.textContent = l.title;
+        link.addEventListener("click", () => { resBox.style.display = "none"; });
+        const meta = document.createElement("div");
+        meta.style.cssText = "font-size:0.78rem;opacity:0.85;";
+        meta.textContent = p.title + " · " + c.title;
+        const summary = document.createElement("div");
+        summary.style.cssText = "font-size:0.78rem;opacity:0.7;";
+        summary.textContent = l.summary || l.description || c.title;
+        row.append(link, meta, summary);
+        frag.appendChild(row);
+      }
+      resBox.appendChild(frag);
+    } else {
+      const empty = document.createElement("div");
+      empty.id = "s4-search-empty";
+      empty.style.cssText = "opacity:0.75;padding:6px;";
+      empty.textContent = "موردی یافت نشد.";
+      resBox.appendChild(empty);
+    }
+    resBox.style.display = "block";
+  }
+
+  inp.addEventListener("input", runFilter);
+  sel.addEventListener("change", runFilter);
+})();
+</script>
+  <script src="/academy-assets/academy-reference-shell.js?v=20261128o"></script>
+</body>
+
+</html>
