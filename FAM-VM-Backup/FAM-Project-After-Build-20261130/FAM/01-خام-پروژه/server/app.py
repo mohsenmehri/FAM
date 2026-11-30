@@ -706,6 +706,20 @@ def create_app(config=None):
         # another tab overwrite a newer login. An expired/revoked token is
         # rejected by user_and_session and the next login replaces it.
         return response
+    _page_cache={}
+    def _read_private_page(name):
+        # Serve the static private shell from memory; re-read only when the
+        # file on disk changes (deploy or manual edit). Per request we still
+        # issue a fresh CSP nonce, so the cache never freezes credentials or
+        # session material — only the public-to-the-session page template.
+        path=ROOT/'private_ui'/name
+        stat=path.stat()
+        entry=_page_cache.get(name)
+        stamp=(stat.st_mtime_ns,stat.st_size)
+        if entry and entry[0]==stamp:return entry[1]
+        text=path.read_text(encoding='utf-8')
+        _page_cache[name]=(stamp,text)
+        return text
     def private_html_response(page):
         nonce=secrets.token_urlsafe(24)
         marker='__FAM_CSP_NONCE__'
@@ -800,7 +814,7 @@ def create_app(config=None):
         with connect() as db:
             try:g.user,g.session=user_and_session(db)
             except Problem:return redirect('/login.html',code=302)
-        page=(ROOT/'private_ui'/'FAM.html').read_text(encoding='utf-8')
+        page=_read_private_page('FAM.html')
         return private_html_response(page)
     @app.get('/academy-assets/<path:filename>')
     def academy_assets(filename):
@@ -845,7 +859,7 @@ def create_app(config=None):
                      'progressRevision': row['revision'] if row else 0}
         encoded = json.dumps(bootstrap, ensure_ascii=True, separators=(',', ':'))
         encoded = encoded.replace('<', r'\u003c').replace('>', r'\u003e').replace('&', r'\u0026')
-        page = (ROOT/'private_ui'/'academy.html').read_text(encoding='utf-8')
+        page = _read_private_page('academy.html')
         marker = '__FAM_ACADEMY_BOOTSTRAP__'
         if page.count(marker) != 1:
             raise RuntimeError('FAM Academy bootstrap marker missing or duplicated.')
@@ -1335,6 +1349,39 @@ def create_app(config=None):
         # data outside their permitted scope.
         if audit and ((has_permission(g.user,'view-history')) if is_custom_user(g.user) else g.user['role']<=3):change['actor']=audit['actor']
         return jsonify(revision=row['revision'],epoch=row['epoch'],userRevision=g.user['revision'],historyFloor=history_floor,change=change)
+    @app.get('/api/health')
+    def health():
+        # Manager-only operational pulse. Everything returned here is a
+        # count or an age — never usernames, IPs, sessions, bucket hashes,
+        # file paths or any content. Each probe degrades independently to a
+        # null/None so a missing optional table never yields a 500.
+        admin(g.user)
+        now=int(time.time())
+        with connect() as db:
+            row=db.execute('SELECT revision,saved_at FROM state WHERE id=1').fetchone()
+            saved_age=max(0,(now*1000-row['saved_at'])//1000) if row and row['saved_at'] else None
+            recent_failures=db.execute('SELECT COALESCE(SUM(failures),0) FROM attempts WHERE started>?',(now-900,)).fetchone()[0]
+            active_sessions=db.execute('SELECT COUNT(*) FROM sessions WHERE expires>?',(now,)).fetchone()[0]
+            try:
+                eq={outcome:count for outcome,count in db.execute("SELECT outcome,COUNT(*) FROM equipment_audit WHERE at>? GROUP BY outcome",(now-86400_000,))}
+                equipment={'checked':True,'succeeded':eq.get('success',0),'failed':eq.get('failed',0)}
+            except sqlite3.Error:
+                equipment={'checked':False,'succeeded':None,'failed':None}
+        try:
+            stats=[f.stat() for f in backupdir.glob('*.sqlite3') if f.is_file()]
+            backup={'ageSeconds':now-int(max(s.st_mtime for s in stats)) if stats else None,'count':len(stats)}
+        except OSError:
+            backup={'ageSeconds':None,'count':None}
+        try:
+            size=dbpath.stat().st_size
+        except OSError:
+            size=None
+        return jsonify(ok=True,serverTime=now,
+                       state={'revision':row['revision'] if row else None,'ageSeconds':saved_age},
+                       database={'sizeBytes':size},
+                       security={'recentLoginFailures':int(recent_failures),'loginWindowSeconds':900,'activeSessions':int(active_sessions)},
+                       backup=backup,
+                       equipment=equipment)
     @app.post('/api/backups')
     def create_manual_backup():
         # A browser may request a backup, but it never receives database bytes
