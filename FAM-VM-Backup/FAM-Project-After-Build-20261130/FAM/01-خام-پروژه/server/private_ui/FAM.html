@@ -11724,6 +11724,7 @@ window.FamEquipmentLive=(()=>{
   if(FamEquipmentSession.mode()!=='local')throw Object.assign(Error('تجهیز با حساب RADIUS در حالت کاربر (user EXEC) نشست را باز کرد و سطح امتیاز نگرفت؛ فام با RADIUS هیچ‌گاه رمز enable نمی‌فرستد. برای این تجهیز حساب محلی را انتخاب کنید یا سطح امتیاز را در AAA تنظیم کنید.'),{status:428});
   if(!await FamEquipmentSession.request({requireEnable:true}))throw error;return await run();};};
  const inventory=()=>Access.equipmentView(FamEquipmentServer.inventory());
+ const errHint=e=>{const h=(window.FamErrorGuidance&&window.FamErrorGuidance(e))||'';return h?' | اقدام: '+h:'';};
  const devices=(d=inventory())=>{return [...d.nodes,...( ['types','models','regions','siteKinds','sites'].every(k=>Access.current()?.equipmentScope?.[k]?.includes('*'))?manualTargets.filter(n=>!d.nodes.some(x=>x.host===n.host)):[])];};
  const isSwitch=(n,catalog=inventory().catalog)=>manualTargets.includes(n)||catalog.types.some(t=>t.id===n.typeId&&t.kind==='switch');
  function operationNodes(){const d=inventory(),nodes=devices(d).filter(n=>selected.has(n.id));if(!nodes.length||nodes.length!==selected.size)throw Error('تجهیزات مجاز را در لیست انتخاب کنید.');if(nodes.some(n=>!isSwitch(n,d.catalog)))throw Error('این عملیات فقط برای سوئیچ است؛ روترها و سایر تجهیزات را از لیست این بررسی خارج کنید.');if(nodes.length>MAX)throw Error('انتخاب گروهی به لیست اضافه شده است؛ برای اجرای این عملیات حداکثر پنج سوئیچ در لیست نگه دارید.');return nodes;}
@@ -11750,9 +11751,9 @@ window.FamEquipmentLive=(()=>{
  }
  function valid(){if(signature&&signature!==stamp()){invalidate();return false;}return true;}
  function checkbox(text,checked,fn,id){const label=el('label','eq-tool-checkbox'),input=el('input');input.type='checkbox';input.checked=checked;input.disabled=busy;if(id)input.id=id;input.onchange=()=>fn(input.checked);label.append(input,el('span','',text));return label;}
- function report(){const root=pane?.querySelector('#eq-live-report');if(!root)return;diagnosisView();descriptionsView();root.replaceChildren();root.append(el('p','eq-notice',message||'هنوز بررسی نشده است. نتیجه فقط از اتصال واقعی SSH خوانده می‌شود.'));
+ function report(){const root=pane?.querySelector('#eq-live-report');if(!root)return;diagnosisView();descriptionsView();root.replaceChildren();root.append(el('p','eq-notice',message||'هنوز بررسی نشده است؛ تجهیزات را تیک بزنید و «بررسی تجهیزات» را بزنید. نتیجه فقط از اتصال واقعی SSH خوانده می‌شود.'));
   if(!results.length)return;const wrap=el('div','eq-table-wrap'),table=el('table','eq-table');const header=el('tr');['سوئیچ','IP','نتیجهٔ بررسی','پورت خطادار / نتیجهٔ رفع'].forEach(t=>header.append(el('th','',t)));const head=el('thead');head.append(header);table.append(head);const body=el('tbody');
-  for(const r of results){const tr=el('tr');tr.append(el('td','',r.node.name),el('td','',r.node.host),el('td','',r.error||({waiting:'در صف بررسی',checking:'در حال اتصال SSH…',checked:r.groupPlan?'پیش‌بررسی تعویض MAC آماده است':r.ports.length?'Err-disabled یافت شد':'بررسی موفق؛ پورت Err-disabled یافت نشد.',unknown:'نامشخص؛ دوباره بررسی کنید.'})[r.state]));const cell=el('td');
+  for(const r of results){const tr=el('tr');const stateCell=el('td');if(r.error){stateCell.append(el('p','eq-error',r.error));const guidance=(window.FamErrorGuidance&&window.FamErrorGuidance({status:r.status||0,message:r.error}))||'';if(guidance)stateCell.append(el('p','eq-notice warning','اقدام: '+guidance));}else stateCell.textContent=({waiting:'در صف بررسی',checking:'در حال اتصال SSH…',checked:r.groupPlan?'پیش‌بررسی تعویض MAC آماده است':r.ports.length?'Err-disabled یافت شد':'بررسی موفق؛ پورت Err-disabled یافت نشد.',unknown:'نامشخص؛ دوباره بررسی کنید.'})[r.state];tr.append(el('td','',r.node.name),el('td','',r.node.host),stateCell);const cell=el('td');
    for(const p of r.ports){const label=checkbox(p.interface+(p.description?' · '+p.description:''),chosen.has(key(r,p)),value=>{value?chosen.add(key(r,p)):chosen.delete(key(r,p));report();});label.querySelector('input').disabled=busy||!!p.outcome||!Access.can('equipment-repair');cell.append(label);if(p.outcome)cell.append(el('p','eq-notice',p.outcome));}if(r.groupPlan){for(const item of r.groupPlan.items)cell.append(el('p','',item.interface+(item.ip?' · IP ثابت '+item.ip:'')+(item.oldMac?' · MAC قبلی '+item.oldMac:'')));if(!r.groupOutcome){const apply=button('تأیید و اجرای همین گروه',()=>reviewGroup([{r,plan:r.groupPlan,ticket:r.groupTicket}]));apply.disabled=busy||!r.groupTicket||!Access.can('equipment-repair');cell.append(apply);}}else if(!r.ports.length)cell.textContent='—';if(r.groupOutcome)cell.append(el('p','eq-notice',r.groupOutcome));tr.append(cell);body.append(tr);
   }table.append(body);wrap.append(table);root.append(wrap);for(const r of results){if(Number.isFinite(r.checkedAt))root.append(el('p','eq-muted','آخرین بررسی '+r.node.name+' · '+new Date(r.checkedAt).toLocaleTimeString('fa-IR')));}for(const r of results){const label=timingLabel(r);if(label)root.append(el('p','eq-muted',r.node.name+' · '+label));}
   const review=button('تأیید و رفع پورت‌های انتخاب‌شده',reviewRepair,'eq-live-review');review.disabled=busy||!chosen.size||!Access.can('equipment-repair');root.append(review);
@@ -11770,11 +11771,11 @@ window.FamEquipmentLive=(()=>{
  function descriptionsView(){
   const root=pane?.querySelector('#eq-live-descriptions');if(!root)return;root.hidden=!descriptions.length;if(root.hidden)return;root.classList.add('eq-review-card');root.replaceChildren();root.append(el('h4','','خروجی show int des'),el('p','eq-muted','خروجی دستور ثابت show interfaces description با حفظ سطرها و فاصله‌ها؛ بنر، prompt و اطلاعات حساس نمایش داده نمی‌شوند.'));
   if(!descriptions.length)root.append(el('p','eq-muted','پس از بررسی موفق، خروجی اینجا نمایش داده می‌شود؛ دکمهٔ مستقل نمایش خروجی هم در دسترس است.'));
-  for(const item of descriptions){const card=el('details','eq-cli-card');card.append(el('summary','',item.node.name+' · '+item.node.host+' · نمایش خروجی'));if(item.error)card.append(el('p','eq-error',item.error));else{if(item.redacted)card.append(el('p','eq-notice warning','بخش حساس توضیحات با [REDACTED] پوشانده شده است.'));const pre=el('pre','eq-live-command-output',item.output);pre.dataset.host=item.node.host;pre.dir='ltr';pre.setAttribute('aria-label','خروجی show int des برای '+item.node.host);Object.assign(pre.style,{whiteSpace:'pre',overflow:'auto',maxHeight:'360px',textAlign:'left',unicodeBidi:'plaintext',fontFamily:'monospace',padding:'16px',border:'1px solid var(--border)',borderRadius:'10px'});card.append(pre);}root.append(card);}
+  for(const item of descriptions){const card=el('details','eq-cli-card');card.append(el('summary','',item.node.name+' · '+item.node.host+' · نمایش خروجی'));if(item.error){const hint=(window.FamErrorGuidance&&window.FamErrorGuidance({status:item.status||0,message:item.error}))||'';card.append(el('p','eq-error',item.error));if(hint)card.append(el('p','eq-notice warning','اقدام: '+hint));}else{if(item.redacted)card.append(el('p','eq-notice warning','بخش حساس توضیحات با [REDACTED] پوشانده شده است.'));const pre=el('pre','eq-live-command-output',item.output);pre.dataset.host=item.node.host;pre.dir='ltr';pre.setAttribute('aria-label','خروجی show int des برای '+item.node.host);Object.assign(pre.style,{whiteSpace:'pre',overflow:'auto',maxHeight:'360px',textAlign:'left',unicodeBidi:'plaintext',fontFamily:'monospace',padding:'16px',border:'1px solid var(--border)',borderRadius:'10px'});card.append(pre);}root.append(card);}
  }
  async function descriptionsRead(nodes,token){
   const items=[];
-  for(const node of nodes){if(token!==epoch||!valid())return;try{allowed('equipment-scan');const data=await withEnable(()=>FamShared.api('equipment/descriptions',{host:node.host,...authPayload()},110000));if(token!==epoch||!valid())return;if(data.host!==node.host||data.source!=='server-ssh'||data.command!=='show interfaces description'||!Number.isFinite(data.checkedAt)||typeof data.output!=='string'||data.output.length>100000)throw Error('خروجی دستور قابل تأیید نیست.');items.push({node:structuredClone(node),output:data.output,redacted:data.redacted===true});}catch(error){if(token!==epoch)return;items.push({node:structuredClone(node),error:error.message});if(error.status===401||error.status===403)break;}}
+  for(const node of nodes){if(token!==epoch||!valid())return;try{allowed('equipment-scan');const data=await withEnable(()=>FamShared.api('equipment/descriptions',{host:node.host,...authPayload()},110000));if(token!==epoch||!valid())return;if(data.host!==node.host||data.source!=='server-ssh'||data.command!=='show interfaces description'||!Number.isFinite(data.checkedAt)||typeof data.output!=='string'||data.output.length>100000)throw Error('خروجی دستور قابل تأیید نیست.');items.push({node:structuredClone(node),output:data.output,redacted:data.redacted===true});}catch(error){if(token!==epoch)return;items.push({node:structuredClone(node),error:error.message,status:error.status||0});if(error.status===401||error.status===403)break;}}
   if(token===epoch){descriptions=items;descriptionsView();}
  }
  async function showDescriptions(){
@@ -11788,7 +11789,7 @@ window.FamEquipmentLive=(()=>{
  function diagnosisView(){
   const root=pane?.querySelector('#eq-client-diagnosis-report');if(!root)return;root.replaceChildren();
   for(const item of diagnoses){const card=el('article','eq-tool-card');card.append(el('h4','',item.node.name+' · '+item.node.host));
-   if(item.error){card.append(el('p','eq-error','تشخیص نامشخص: '+item.error));root.append(card);continue;}
+   if(item.error){const hint=(window.FamErrorGuidance&&window.FamErrorGuidance({status:item.status||0,message:item.error}))||'';card.append(el('p','eq-error','تشخیص نامشخص: '+item.error));if(hint)card.append(el('p','eq-notice warning','اقدام: '+hint));root.append(card);continue;}
    const r=item.report;card.append(el('p','eq-muted',r.profile.model+' · IOS '+r.profile.ios+' · '+r.profile.image),el('p','eq-muted','IP کلاینت: '+(r.client.ip||'—')+' · MAC: '+(r.client.mac||'—')+' · دریافت: '+new Date(item.checkedAt).toLocaleTimeString('fa-IR')));
    for(const source of r.sources)card.append(el('p','eq-muted',({secure:'MACهای مجاز پورت',bindings:'bindingهای ثبت‌شده',mac:'جدول MAC پویا',dai:'لاگ تاریخی DAI'})[source.id]+': '+(source.state==='parsed'?source.count+' ردیف قابل‌خواندن در VLAN 100':'غیرقابل‌تأیید / پشتیبانی‌نشده')));
    if(!r.candidates.length)card.append(el('p','eq-notice warning','پورت کلاینت مشخص نشد؛ نبود شواهد به معنی سلامت یا نبود جابه‌جایی نیست.'));
@@ -11824,7 +11825,7 @@ window.FamEquipmentLive=(()=>{
    try{for(const node of nodes){if(token!==epoch||!valid())break;allowed('equipment-scan');try{
     const data=await withEnable(()=>FamShared.api('equipment/diagnose',{host:node.host,...authPayload(),clientIp:target.ip,clientMac:target.mac},110000));if(token!==epoch||!valid())break;
     diagnoses.push({node:structuredClone(node),report:verifiedDiagnosis(data,node.host,target),checkedAt:data.checkedAt});
-   }catch(error){if(token!==epoch)break;diagnoses.push({node:structuredClone(node),error:error.message});if(error.status===401||error.status===403)break;}diagnosisView();}}
+   }catch(error){if(token!==epoch)break;diagnoses.push({node:structuredClone(node),error:error.message,status:error.status||0});if(error.status===401||error.status===403)break;}diagnosisView();}}
    finally{busy=false;message=token===epoch?'خواندن شواهد پایان یافت؛ گزارش صرفاً تشخیصی است و مجوز تغییر تنظیمات نیست.':'بررسی متوقف شد؛ نتیجهٔ تازه‌ای تأیید نشده است.';draw();}
   }catch(error){message=error.message;report();}
  }
@@ -11884,7 +11885,7 @@ window.FamEquipmentLive=(()=>{
     body.append(tr);
    }
    table.append(head,body);const wrap=el('div','eq-table-wrap');wrap.append(table);box.append(summary,wrap);
-  }catch(err){box.replaceChildren(el('p','eq-error','خواندن گزارش ممیزی ناموفق بود: '+(err?.message||'خطای سرور')));}
+      }catch(err){box.replaceChildren(el('p','eq-error','خواندن گزارش ممیزی ناموفق بود: '+(err?.message||'خطای ناشناختهٔ سرور؛ اگر تکرار شد با مدیر سامانه تماس بگیرید.')));const guidance=(window.FamErrorGuidance&&window.FamErrorGuidance(err))||'';if(guidance)box.append(el('p','eq-notice warning','اقدام: '+guidance));}
  }
  async function scan(statusOnly=false){statusOnly=statusOnly===true;if(busy||descriptionBusy)return;try{allowed('equipment-scan');const nodes=operationNodes();if(!sessionAuth().username.trim()||!sessionAuth().password)throw Error('نام کاربری و رمز ورود سوئیچ را وارد کنید.');
    for(const node of nodes){const opt=replacementOptions.get(node.id);if(!statusOnly&&opt?.port.trim()){portList(opt.port);allowed('equipment-repair');}}
@@ -11894,7 +11895,7 @@ window.FamEquipmentLive=(()=>{
       r.groupPlan=verifiedGroup(data,r.node.host,ports,'replace',opt.staticIp);r.groupTicket=data.ticket;r.state='checked';report();continue;
      }const data=await withEnable(()=>FamShared.api(statusOnly?'equipment/check':'equipment/inspect',{host:r.node.host,...authPayload()},110000));if(token!==epoch||!valid())break;
      if(data.source!=='server-ssh'||data.host!==r.node.host||!Number.isFinite(data.checkedAt)||!Array.isArray(data.errDisabledPorts)||!data.recoveryTickets)throw Error('پاسخ بررسی قابل تأیید نیست؛ وضعیت نامشخص است.');const ids=new Set();r.ports=data.errDisabledPorts.map(p=>{if(!p||!IFACE.test(p.interface)||ids.has(p.interface)||typeof p.description!=='string'||typeof data.recoveryTickets[p.interface]!=='string')throw Error('پاسخ پورت‌ها معتبر نیست؛ دوباره بررسی کنید.');ids.add(p.interface);return {interface:p.interface,description:p.description,ticket:data.recoveryTickets[p.interface],outcome:''};});r.state='checked';r.checkedAt=data.checkedAt;r.timings=data.timings;const d=data.descriptions;if(!statusOnly){if(d&&typeof d.output==='string'&&d.output.length<=100000)descriptions.push({node:r.node,output:d.output,redacted:d.redacted===true});else descriptions.push({node:r.node,error:d?.error||'خروجی توضیحات قابل تأیید نیست.'});}
-    }catch(error){if(token!==epoch)break;r.state='unknown';r.error='بررسی ناموفق / نامشخص: '+error.message;r.ports=[];if(error.status===401||error.status===403)break;}report();}}
+    }catch(error){if(token!==epoch)break;r.state='unknown';r.error='بررسی ناموفق / نامشخص: '+error.message;r.status=error.status||0;r.ports=[];if(error.status===401||error.status===403)break;}report();}}
    finally{busy=false;for(const r of results)if(r.state==='checking'||r.state==='waiting')r.state='unknown';message=token===epoch?'بررسی پایان یافت؛ برای پورت واردشده، پیش‌نمایش تعویض MAC را تأیید کنید؛ برای پورت خالی، پورت‌های خطادار را انتخاب کنید.':'بررسی متوقف شد؛ برای نتیجهٔ قطعی دوباره بررسی کنید.';draw();}
   }catch(error){message=error.message;report();}}
 
@@ -11910,7 +11911,7 @@ window.FamEquipmentLive=(()=>{
  async function reviewRepair(){if(busy||!valid())return;const selectedPorts=targets();try{allowed('equipment-repair');allowed('equipment-scan');if(!selectedPorts.length)throw Error('پورت‌های خطادار را انتخاب کنید.');const token=epoch,groups=[];let useMac=selectedPorts.some(({p})=>!/^Fa0\/(?:[1-9]|1[0-9]|2[0-4])$/.test(p.interface));let macPlans=[];busy=true;message='پیش‌بررسی پورت‌های انتخاب‌شده؛ هنوز تغییری اعمال نمی‌شود…';draw();
    try{
     if(!useMac){for(const r of results){const ports=selectedPorts.filter(x=>x.r===r).map(x=>x.p.interface).sort((a,b)=>+a.split('/').at(-1)-+b.split('/').at(-1));if(!ports.length)continue;let data;try{data=await withEnable(()=>FamShared.api('equipment/group/plan',{host:r.node.host,...authPayload(),interfaces:ports,mode:'recover',staticIp:false},110000));}catch(e){if(e.code==='unsupported_platform'){useMac=true;break;}throw e;}if(token!==epoch||!valid())return;groups.push({r,plan:verifiedGroup(data,r.node.host,ports,'recover',false),ticket:data.ticket});}}
-    if(useMac){for(const {r,p} of selectedPorts){if(token!==epoch||!valid())return;try{const data=await withEnable(()=>FamShared.api('equipment/mac-recovery/plan',{host:r.node.host,...authPayload(),interface:p.interface},100000));if(token!==epoch||!valid())return;macPlans.push({r,p,plan:verifiedMacPlan(data,r.node.host,p.interface),ticket:data.ticket});}catch(e){if(token!==epoch||!valid())return;if(e.status===401||e.status===403)throw e;p.outcome='بدون تغییر؛ پیش‌بررسی این پورت رد شد: '+e.message;report();}}}
+    if(useMac){for(const {r,p} of selectedPorts){if(token!==epoch||!valid())return;try{const data=await withEnable(()=>FamShared.api('equipment/mac-recovery/plan',{host:r.node.host,...authPayload(),interface:p.interface},100000));if(token!==epoch||!valid())return;macPlans.push({r,p,plan:verifiedMacPlan(data,r.node.host,p.interface),ticket:data.ticket});}catch(e){if(token!==epoch||!valid())return;if(e.status===401||e.status===403)throw e;p.outcome='بدون تغییر؛ پیش‌بررسی این پورت رد شد: '+e.message+errHint(e);report();}}}
    }finally{busy=false;draw();}
    if(token===epoch){if(useMac){if(macPlans.length)reviewMac(macPlans);else{message='هیچ پورت انتخاب‌شده‌ای برای این روش قابل تأیید نبود؛ تغییری انجام نشد.';report();}}else reviewGroup(groups);}
   }catch(e){message=e.message;report();}}
@@ -11932,7 +11933,7 @@ window.FamEquipmentLive=(()=>{
     for(const [i,row]of data.rows.entries()){const item=plan.items[i];if(row.interface!==item.interface||row.ip!==item.ip||row.oldMac!==item.oldMac||row.expectedMac!==item.expectedMac||!(plan.mode==='replace'?row.state==='replaced'&&/^(?:[a-f0-9]{4}\.){2}[a-f0-9]{4}$/.test(row.newMac)&&row.newMac!==row.oldMac&&(!row.expectedMac||row.newMac===row.expectedMac):['recovered','still_errdisabled'].includes(row.state)&&row.newMac===''))throw Error('نتیجهٔ یکی از اعضا معتبر نیست؛ کل گروه نیازمند بررسی است.');}
     for(const row of data.removed){if(!/^Fa0\/(?:[1-9]|1[0-9]|2[0-4])$/.test(row.interface)||!/^(?:[a-f0-9]{4}\.){2}[a-f0-9]{4}$/.test(row.mac)||row.vlan!==100||!['securesticky','secureconfigured','securedynamic'].includes(row.kind)||!['old_port_conflict','target_previous_mac'].includes(row.reason))throw Error('گزارش حذف MAC قابل تأیید نیست.');}
     r.groupOutcome=data.rows.map(row=>row.interface+' · '+(row.state==='replaced'?'MAC جدید '+row.newMac+(row.ip?' · IP بدون تغییر '+row.ip:'')+' · IPSG فعال':row.state==='recovered'?'دیگر Err-disabled نیست':'هنوز Err-disabled است')).join(' | ')+(data.removed.length?' | حذف محدود: '+data.removed.map(row=>row.mac+' از '+row.interface).join('، '):'');for(const p of r.ports){const row=data.rows.find(x=>x.interface===p.interface);if(row)p.outcome=row.state==='recovered'?'رفع شد؛ دیگر Err-disabled نیست.':'خطا باقی است؛ دوباره بررسی کنید.';}if(data.rows.some(row=>row.state==='still_errdisabled'))throw Error('خطا در یکی از اعضا باقی است؛ گروه‌های بعد اجرا نشدند.');
-   }catch(e){r.groupOutcome='موفقیت کامل تأیید نشد؛ تکرار نکنید: '+e.message;for(const p of r.ports)if(plan.interfaces.includes(p.interface)&&!p.outcome)p.outcome='موفقیت این پورت تأیید نشد؛ نتیجهٔ گروه را بررسی کنید.';message=r.groupOutcome;break;}report();}
+   }catch(e){r.groupOutcome='موفقیت کامل تأیید نشد؛ تکرار نکنید: '+e.message+errHint(e);for(const p of r.ports)if(plan.interfaces.includes(p.interface)&&!p.outcome)p.outcome='موفقیت این پورت تأیید نشد؛ نتیجهٔ گروه را بررسی کنید.';message=r.groupOutcome;break;}report();}
   }catch(e){message=e.message;}finally{busy=false;chosen.clear();for(const r of results){r.groupTicket='';for(const p of r.ports){p.ticket='';if(!p.outcome)p.outcome='برای عملیات بعد دوباره بررسی کنید.';}}message=token===epoch?'عملیات پایان یافت یا متوقف شد؛ نتیجهٔ هر گروه/پورت را بخوانید. همهٔ تأییدهای قبلی باطل شدند.':'درخواست ارسال‌شده لزوماً لغو نشده است؛ حفاظت و وضعیت پورت‌ها را فوراً بررسی کنید.';draw();}}
  function suspend(){diagnosisExpanded=pane?.querySelector('#eq-client-diagnosis-details')?.open??diagnosisExpanded;pane=null;close();if(busy)invalidate();}
  function clear(){diagnosisExpanded=false;if(pane?.querySelector('#eq-client-diagnosis-details'))pane.querySelector('#eq-client-diagnosis-details').open=false;replacementOptions.clear();selectedShown=50;diagnosticTarget={ip:'',mac:''};manualTargets=[];descriptionBusy=false;invalidate();selected.clear();if(pane?.isConnected)draw();else selectionChanged();}
@@ -11965,6 +11966,18 @@ window.FamShared=(()=>{
   }
   function signature(){return JSON.stringify(snapshot());}
   function text(message,error=false){status.textContent=message;status.classList.toggle('sync-error',error);updateSaveIndicator();}
+  /* Short, actionable Persian guidance per failure class. Server messages
+     stay intact; this only adds the operator's concrete next step. */
+  window.FamErrorGuidance=function(error){
+    const s=(error&&error.status)||0;
+    if(s===428)return 'تجهیز سطح امتیاز کافی نگرفت؛ رمز enable را وارد کنید (حساب RADIUS این سطح را نمی‌گیرد؛ حساب محلی بسازید یا AAA را تنظیم کنید).';
+    if(s===409)return 'تأیید شما یا حالت پورت/موجودی تغییر کرده یا تأیید منقضی شده است؛ دوباره بررسی (plan) بگیرید و سپس اقدام کنید.';
+    if(s===429)return 'تجهیز یا ظرفیت SSH مشغول است (نه خطای تنظیمات)؛ کمی صبر کنید و دوباره بررسی را بزنید.';
+    if(s===502)return 'از تجهیز پاسخ قابل تأیید دریافت نشد؛ اتصال SSH، آدرس و وضعیت تجهیز را با مسئول شبکه بررسی کنید. این به معنی سالم یا خراب‌بودن پورت نیست.';
+    if(s===503)return 'این عملیات تغییر روی تجهیزات در این نصب غیرفعال است؛ با مدیر سامانه هماهنگ کنید.';
+    if(s===401||s===403)return 'نشست یا دسترسی شما کافی نیست؛ دوباره وارد شوید و مجوزها را با مدیر سامانه بررسی کنید.';
+    return '';
+  };
   function freeze(message,err){
     document.getElementById('layout').inert=true;
     document.getElementById('modal-overlay').inert=true;
@@ -11973,6 +11986,7 @@ window.FamShared=(()=>{
     const box=el('div',{class:'shared-box'},el('h3',{text:err?'تغییر روی سرور تأیید نشد':'ثبت تغییر روی سرور…'}),el('p',{id:'shared-error',text:message}));
     if(err){
       box.append(el('p',{class:'hint',text:'نسخهٔ کاری در این صفحه نگه داشته شده است؛ صفحه را نبندید. بازنویسی خودکار اطلاعات دیگران انجام نمی‌شود.'}));
+      const guidance=window.FamErrorGuidance(err);if(guidance)box.append(el('p',{class:'hint',text:'اقدام بعدی: '+guidance}));
       if(job&&(!err.status||err.status>=500||err.status===429))box.append(el('button',{id:'shared-retry',class:'btn btn-primary',text:'تلاش دوباره با همان درخواست',onclick:()=>{failure=null;send().catch(()=>{});}}));
       if(job&&Access.can('export'))box.append(el('button',{id:'shared-recovery',class:'btn btn-ghost',text:'دانلود نسخهٔ کاریِ ثبت‌نشده',onclick:()=>DownloadFile('FAM-UNSAVED-RECOVERY.json',JSON.stringify({...job.state,undo:job.undo},null,2),'application/json')}));
       box.append(el('button',{id:'shared-reload',class:'btn btn-ghost',text:'صرف‌نظر از نسخهٔ کاری و دریافت سرور',onclick:()=>{if(!job||confirm('این تغییر روی سرور تأیید نشده است. نسخهٔ کاری این صفحه کنار گذاشته شود؟')){job=null;queued=false;location.reload();}}}));
@@ -11990,7 +12004,7 @@ window.FamShared=(()=>{
     try{
       const headers={};if(body!==undefined)headers['Content-Type']='application/json';if(csrf&&path!=='login')headers['X-FAM-CSRF']=csrf;
       const response=await fetch(new URL('api/'+path,location.href),{method:body===undefined?'GET':'POST',headers,credentials:'same-origin',cache:'no-store',signal:controller.signal,...(body===undefined?{}:{body:JSON.stringify(body)})});
-      const value=await response.json().catch(()=>({error:'پاسخ سرور معتبر نیست؛ مسیر API و تنظیم IIS را بررسی کنید.'}));
+      const value=await response.json().catch(()=>({error:'پاسخ سرور قابل خواندن نبود؛ شبکه و وضعیت سامانه را بررسی کنید؛ هیچ ذخیره‌ای تأیید نشده است.'}));
       // A response started under an earlier session must not update the
       // reopened page or report an old write as confirmed after re-login.
       if(generation!==sessionGeneration){const error=Error('نشست تغییر کرده است؛ نتیجهٔ درخواست قبلی باید از سرور بررسی شود.');error.code='session_changed';throw error;}
