@@ -410,6 +410,26 @@ def score(p, g: NocGroup, df: dict[str, int] | None = None,
             return 0.52, "یک واژهٔ ۵+ حرفی (بدون شهر)"
         return 0.30, "واژهٔ کوتاه"
 
+    # ۲.۴) تشابه کل رشته در برابر flat هر دو طرف — «Mojtama Maskooni Morvarid»
+    #      ↔ «Mojtama Maskoni Morvarid» (املا و فاصله فرق دارد)
+    if g.flat and p.flat and len(g.flat) >= 8:
+        fr = fuzz.ratio(g.flat, p.flat) / 100
+        if fr >= 0.88:
+            same = (not g.city) or (not p.cityk) or city_key(g.city) == p.cityk
+            if same:
+                return (0.92 if fr >= 0.94 else 0.89), f"تشابه کل رشته ({fr:.2f})"
+
+    # ۲.۵) املای نزدیک بدون فاصله — NOC واژه‌ها را به هم می‌چسباند
+    #      (AMLAK-FAIAZI ↔ Amlakfayazi) پس فاصله نباید مانع تطبیق شود.
+    gf = re.sub(r"[^a-z0-9]", "", g.body.lower())
+    pf = re.sub(r"[^a-z0-9]", "", p.key.lower())
+    if len(gf) >= 6 and len(pf) >= 6:
+        sp = fuzz.ratio(gf, pf) / 100
+        if sp >= 0.86:
+            if not g.city or not p.cityk or city_key(g.city) == p.cityk:
+                return (0.93 if sp >= 0.94 else 0.89), f"املای چسبیده ({sp:.2f})"
+            return 0.55, "املای چسبیده ولی شهر متفاوت"
+
     # ۳) املای نزدیک روی کلید
     ts = fuzz.token_set_ratio(g.key, p.key) / 100 if g.key and p.key else 0
     if ts >= 0.90:
@@ -422,6 +442,23 @@ def score(p, g: NocGroup, df: dict[str, int] | None = None,
         if fk >= 0.90 and len(p.fak) >= 8:
             return 0.82, "املای نزدیک (فارسی)"
     return max(ts * 0.4, 0.0), "بدون شاهد"
+
+
+def _lcs(a: str, b: str) -> str:
+    """بلندترین زیررشتهٔ مشترک — برای رد کردن تطبیق‌های شبح‌وار."""
+    if not a or not b:
+        return ""
+    best = ""
+    prev = [0] * (len(b) + 1)
+    for i in range(1, len(a) + 1):
+        cur = [0] * (len(b) + 1)
+        for j in range(1, len(b) + 1):
+            if a[i - 1] == b[j - 1]:
+                cur[j] = prev[j - 1] + 1
+                if cur[j] > len(best):
+                    best = a[i - cur[j]:i]
+        prev = cur
+    return best
 
 
 @dataclass
@@ -490,6 +527,48 @@ def match(points, groups: list[NocGroup]) -> list[Pair]:
             continue
         used_g.add(gi)
         out.append(Pair(groups[gi].gid, pi, s, why))
+
+    # ── پاس دوم: باقی‌مانده‌ها با تشابه رشتهٔ کامل ──────────────────────
+    #   ایندکس واژه‌ای وقتی هیچ واژهٔ مشترکی نیست کاندید نمی‌سازد، ولی
+    #   «Mojtama Maskooni Morvarid» و «Mojtama Maskoni Morvarid» یک نقطه‌اند.
+    used_p = {p.point_index for p in out}
+    left_p = [i for i in range(len(points)) if i not in used_p]
+    left_g = [gi for gi in range(len(groups)) if gi not in used_g]
+    if left_p and left_g:
+        from rapidfuzz import process as _proc
+        gf = [re.sub(r"[^a-z0-9]", "", (groups[gi].flat or "").lower())
+              for gi in left_g]
+        for pi in left_p:
+            p = points[pi]
+            pf = re.sub(r"[^a-z0-9]", "", (p.flat or "").lower())
+            if len(pf) < 8:
+                continue
+            cands: list[tuple[float, int]] = []
+            for pos, _m in enumerate(
+                    _proc.extract(pf, gf, scorer=fuzz.ratio, limit=5,
+                                  score_cutoff=86.0) or []):
+                pass
+            for _m, score_raw, pos in (_proc.extract(
+                    pf, gf, scorer=fuzz.ratio, limit=5, score_cutoff=86.0) or []):
+                gi = left_g[pos]
+                g = groups[gi]
+                if g.gid in used_g:
+                    continue
+                if g.city and p.cityk and city_key(g.city) != p.cityk:
+                    continue
+                sc_ = float(score_raw) / 100.0
+                # نواحی مشترک کافی: «Sahar» و «Ghaba» نباید هم‌ارز شوند
+                L = _lcs(gf[pos], pf)
+                if len(L) / max(len(pf), len(gf[pos])) < 0.42 or len(L) < 6:
+                    continue
+                cands.append((sc_, gi))
+            if not cands:
+                continue
+            sc_, gi = max(cands)
+            used_g.add(gi)
+            used_p.add(pi)
+            out.append(Pair(groups[gi].gid, pi, 0.92 if sc_ >= 0.94 else 0.88,
+                            f"تشابه کل رشته ({sc_:.2f})"))
     return out
 
 
