@@ -44,7 +44,8 @@ from rapidfuzz import fuzz
 
 ROOT = Path(__file__).resolve().parents[1]
 F_OURS = ROOT / "data" / "Mobinne" / "mobinnet-melal.xlsx"
-F_COMP = ROOT / "data" / "Mobinne" / "Mobinnet-compani-.xls"
+F_COMP = ROOT / "data" / "Mobinne" / "excel-file (1).xlsx"
+F_COMP_OLD = ROOT / "data" / "Mobinne" / "Mobinnet-compani-.xls"  # آرشیو، دیگر استفاده نمی‌شود
 F_NOC = ROOT / "data" / "Mobinne" / "mobinnet-noc.xlsx"
 
 SHEET_NET = "شبکه مبین نت 2"
@@ -192,6 +193,16 @@ class CompanyRow:
     key: str = ""
     flat: str = ""
     fak: str = ""
+    # فیلدهای فایل اکسل جدید (خالی برای فایل قدیمی)
+    lan_ip: str = ""
+    wan_ip: str = ""
+    kind: str = ""              # نوع کاربری: ATM / Cashless / Branch / Office / HQ
+    status_service: str = ""    # وضعیت سرویس (همیشه «فعال» در این فایل)
+    address: str = ""
+    agent: str = ""
+    phone: str = ""
+    sid_code: str = ""          # کد شعبه
+    mac: str = ""               # Mac-Address
 
     def __post_init__(self):
         self.key = name_key(self.sid)
@@ -206,6 +217,10 @@ class CompanyRow:
     def status(self) -> str:
         e = self.last
         if e is None:
+            # فایل اکسل جدید ستون تاریخچه ندارد؛ «وضعیت سرویس» تنها شاهد است.
+            if self.status_service:
+                return ("COLLECTED" if "جمع" in self.status_service
+                        else "ACTIVE")
             return "UNKNOWN"
         return "COLLECTED" if e.is_collect else "ACTIVE"
 
@@ -222,6 +237,9 @@ class CompanyRow:
         for e in self.events:
             if not e.is_collect:
                 return e.date
+        # فایل اکسل جدید: تاریخ تحویل سرویس (~/دقیقه) ≈ تاریخ نصب
+        if self.delivery:
+            return self.delivery.split()[0]
         return ""
 
     @property
@@ -268,23 +286,69 @@ def event_date(digits: str) -> str:
 
 
 def load_company() -> list[CompanyRow]:
-    wb = xlrd.open_workbook(str(F_COMP))
-    sh = wb.sheet_by_index(0)
+    """فایل مبین‌نت — `excel-file (1).xlsx`، شیت «گزارش»، ۱۹ ستون.
+
+    چیدمان (۱-based):
+      ۱ نام نقطه · ۲ کد شعبه · ۳ نام نماینده · ۴ ایمیل · ۵ تلفن · ۶ آدرس
+      ۷ موقعیت مکانی («Province - City») · ۸ پهنای باند · ۹ وضعیت سرویس
+      ۱۰ تاریخ تحویل سرویس · ۱۱ Wan IP · ۱۲ LAN IP · ۱۳ Mac-Address
+      ۱۴ عرض جغرافیایی · ۱۵ طول جغرافیایی · ۱۶ BTS-info · ۱۷ نوع سرویس
+      ۱۸ نوع کاربری · ۱۹ نام شعبه
+
+    تفاوت با فایل قدیمی (`Mobinnet-compani-.xls`):
+      · ستون «توضیحات» (تاریخچهٔ رویداد) ندارد ⇒ وضعیت از «وضعیت سرویس»
+        خوانده می‌شود (همه «فعال») و تاریخ تحویل از ستون ۱۰.
+      · استان و شهر در یک ستون‌اند («Tehran - Tehran») و باید شکسته شوند.
+      · LAN IP دارد که مستقیماً با IP فایل ما قابل تطبیق است.
+    """
+    wb = openpyxl.load_workbook(str(F_COMP), data_only=True)
+    ws = wb["گزارش"] if "گزارش" in wb.sheetnames else wb.worksheets[0]
     out: list[CompanyRow] = []
-    for i in range(1, sh.nrows):
-        v = [norm(x) for x in sh.row_values(i)]
+
+    for r in range(2, ws.max_row + 1):
+        v = [norm(ws.cell(r, c).value) for c in range(1, 20)]
         if not any(v):
             continue
-        events = []
-        for m in EV_RE.finditer(v[12]):
-            d = event_date(m.group(2))
-            events.append(Event(m.group(1), d, m.group(3)))
+
+        loc = v[6]
+        if " - " in loc:
+            prov_raw, city_raw = loc.split(" - ", 1)
+        elif "-" in loc and loc.count("-") == 1:
+            prov_raw, city_raw = loc.split("-", 1)
+        else:
+            # مثل «Kohgeluyeh va Boyer-Ahmad - Gachsaran» — اولین تقاطع را بگیر
+            parts = loc.split("-")
+            prov_raw, city_raw = (parts[0], "-".join(parts[1:])) if len(parts) > 1 else (loc, "")
+        province = prov_fa(prov_raw.strip())
+        delivery = v[9]
+
         out.append(CompanyRow(
-            row=i + 1, sid=v[1], branch=v[2], province=v[3], city=v[4],
-            region=v[5], delivery=fa_date(v[6]), bandwidth=v[7],
-            charge=number(v[8]), install=number(v[9]), equip=number(v[10]),
-            collect=number(v[11]), note=v[12], events=events,
+            row=r,
+            sid=v[0],                       # نام نقطه
+            branch=v[18] or v[0],           # نام شعبه (اگر خالی بود، نام نقطه)
+            province=province,
+            city=city_raw.strip(),
+            region=v[15],                   # BTS-info (نزدیک‌ترین معادل «منطقه»)
+            delivery=delivery,
+            bandwidth=v[7],
+            charge=0.0,
+            install=0.0,
+            equip=0.0,
+            collect=0.0,
+            note=v[16],                     # نوع سرویس (VPN / Internet)
+            events=[],
+            # فیلدهای تازه — با getattr قابل استفاده‌اند
+            lan_ip=ip_of(v[11]),
+            wan_ip=ip_of(v[10]),
+            kind=v[17],                     # نوع کاربری: ATM/Cashless/Branch/…
+            status_service=v[8],            # وضعیت سرویس
+            address=v[5],
+            agent=v[2],
+            phone=v[4],
+            sid_code=v[1],                  # کد شعبه
+            mac=v[12],                      # Mac-Address
         ))
+    wb.close()
     return out
 
 
@@ -674,3 +738,45 @@ def prov_fa(p: str) -> str:
 def area_of_prov(p: str) -> str:
     pr = prov_fa(p)
     return PROV_TO_AREA.get(pr, "بدون منطقه")
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# شهر ⟷ استان — یادگیری از فایل شرکت
+# ─────────────────────────────────────────────────────────────────────────────
+def learn_city_province(comp: "list[CompanyRow]") -> dict[str, str]:
+    """شهر → استانی که فایل شرکت برایش می‌گوید (رأی اکثریت).
+
+    در فایل ما ۱۰۰ نقطه ستون استانشان «تهران» است در حالی که شهرشان
+    مثلاً «Zahedan» یا «Kazerun» است. ستون شهر درست است، ستون استان نه.
+    """
+    from collections import Counter, defaultdict
+    votes: dict[str, Counter] = defaultdict(Counter)
+    for c in comp:
+        if not c.city or not c.province:
+            continue
+        k = c.city.strip().lower()
+        votes[k][c.province] += 1
+    return {k: v.most_common(1)[0][0] for k, v in votes.items()
+            if v.most_common(1)[0][1] >= 2}
+
+
+def fix_province(province: str, city: str,
+                 city_prov: dict[str, str]) -> tuple[str, bool]:
+    """(استان درست، آیا تصحیح شد؟)
+
+    فقط وقتی تصحیح می‌کند که شهر در فایل شرکت با یک استان پایدار شناخته
+    شده باشد **و** استانِ فعلی با آن نسازد.
+    """
+    if not city:
+        return province, False
+    k = city.strip().lower()
+    right = city_prov.get(k, "")
+    if not right:
+        return province, False
+    cur = prov_fa(province)
+    if cur == right:
+        return province, False
+    # استانی که خودِ شهر در نامش دارد (مثل «مشهد» ⊂ «خراسان رضوی» نه) —
+    # فقط وقتی عوض می‌کنیم که استان فعلی خالی یا «تهران» باشد یا شهر
+    # در استانِ دیگر با رأی قاطع باشد.
+    return right, True
