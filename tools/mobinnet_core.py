@@ -9,7 +9,7 @@
         شیت «شبکه مبین نت 2»  → بخش‌های: لینک‌های پرظرفیت / خودپرداز و کش‌لس /
                                  مودم‌های دورکاری / شبکه اینترنت (۱۴+۸۹۹+۴۹+۳ ردیف)
         شیت «14050610جمع آوری مبین نت» → نقاط جمع‌آوری‌شده (۳۴۵ ردیف)
-  • فایل شرکت      : data/Mobinne/Mobinnet-compani-.xls  (۱ شیت، ۱۱۴۷ ردیف)
+  • فایل شرکت      : data/Mobinne/excel-file (1).xlsx  (۱ شیت، ۱۱۳۱ ردیف × ۱۹ ستون)
         تاریخچهٔ رویداد هر نقطه در ستون «توضیحات»:
           IN-<تاریخ><شماره> : Installation   (نصب)
           CH-…              : ServiceChange  (تغییر سرویس)
@@ -45,7 +45,6 @@ from rapidfuzz import fuzz
 ROOT = Path(__file__).resolve().parents[1]
 F_OURS = ROOT / "data" / "Mobinne" / "mobinnet-melal.xlsx"
 F_COMP = ROOT / "data" / "Mobinne" / "excel-file (1).xlsx"
-F_COMP_OLD = ROOT / "data" / "Mobinne" / "Mobinnet-compani-.xls"  # آرشیو، دیگر استفاده نمی‌شود
 F_NOC = ROOT / "data" / "Mobinne" / "mobinnet-noc.xlsx"
 
 SHEET_NET = "شبکه مبین نت 2"
@@ -298,7 +297,7 @@ def load_company() -> list[CompanyRow]:
       ۱۴ عرض جغرافیایی · ۱۵ طول جغرافیایی · ۱۶ BTS-info · ۱۷ نوع سرویس
       ۱۸ نوع کاربری · ۱۹ نام شعبه
 
-    تفاوت با فایل قدیمی (`Mobinnet-compani-.xls`):
+    نکته‌های چیدمان:
       · ستون «توضیحات» (تاریخچهٔ رویداد) ندارد ⇒ وضعیت از «وضعیت سرویس»
         خوانده می‌شود (همه «فعال») و تاریخ تحویل از ستون ۱۰.
       · استان و شهر در یک ستون‌اند («Tehran - Tehran») و باید شکسته شوند.

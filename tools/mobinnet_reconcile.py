@@ -167,9 +167,28 @@ def build_part_a(ours, comp, pts, stats):
 
     # کدام ردیف شرکت به کدام نقطهٔ *زندهٔ* ملاک وصل شد
     # (نقطه‌های فقط-شرکتی ردیف شرکتِ خودشان را دارند، پس جدا می‌شوند)
-    used_c = {p.company_row for p in pts if p.company_row and p.src != "شرکت"}
+    # ردیف‌های شرکت سه دسته‌اند:
+    #   ۱) به نقطه‌ای از فایل ما چسبیده (اصلی یا ادغام‌شده)  → matched_c
+    #   ۲) خودش نقطهٔ تازه ساخت                                → only_c
+    #   ۳) هیچ‌کدام (نباید باشد)                               → assert
+    fresh_c: set[int] = set()
+    for p in pts:
+        if p.src == "شرکت" and p.company_row:
+            fresh_c.add(p.company_row)
+        for r in getattr(p, "company_row_extra", []) or []:
+            if p.src == "شرکت":
+                fresh_c.add(r)
+    used_c: set[int] = set()
+    for p in pts:
+        if p.company_row and p.company_row not in fresh_c:
+            used_c.add(p.company_row)
+        for r in getattr(p, "company_row_extra", []) or []:
+            if r not in fresh_c:
+                used_c.add(r)
     matched_c = [c for c in comp if c.row in used_c]
-    only_c = [c for c in comp if c.row not in used_c]
+    only_c = [c for c in comp if c.row in fresh_c]
+    stray = [c for c in comp if c.row not in used_c and c.row not in fresh_c]
+    assert not stray, f"{len(stray)} ردیف شرکت بی‌حساب: {[c.row for c in stray[:5]]}"
 
     def core(x: str) -> str:
         t = M.name_key(x).replace("melal", "").replace("mellal", "")
@@ -179,6 +198,9 @@ def build_part_a(ours, comp, pts, stats):
     pts_only_comp = [p for p in pts if p.src == "شرکت"]
     assert len(pts_only_comp) == len(only_c), (
         f"ناسازگاری: {len(pts_only_comp)} نقطهٔ شرکت-فقط ولی {len(only_c)} ردیف شرکت")
+    # نکته: تعداد «ردیف شرکتِ» فقط-شرکتی با تعداد «نقطهٔ» شرکت-فقط برابر است،
+    # چون هر ردیف شرکت فقط یک نقطه می‌سازد. ردیف‌های شرکتِ ادغام‌شده در
+    # company_row_extra حساب می‌شوند و اینجا نمی‌آیند.
     pts_net = [p for p in pts if p.src == "شبکه"]
     pts_col = [p for p in pts if p.src == "جمع‌آوری"]
 
@@ -256,11 +278,18 @@ def build_part_a(ours, comp, pts, stats):
                 and p.company_row and not p.install_date and p.status == "ACTIVE"]
 
     # نقاط تکراری در فایل ما (یک نقطه، دو ردیف)
+    # «تکراری» واقعی = همان نقطه چند «ردیف» در فایل ما دارد که هنوز ادغام نشده
+    # (ادغام‌شده‌ها الان در ours_row_extra هستند و دیگر مشکل نیستند)
     dupflat = defaultdict(list)
     for p in pts:
         if p.flat:
             dupflat[p.flat].append(p)
     dups = {k: v for k, v in dupflat.items() if len(v) > 1}
+
+    # نقاط فایل ما که هنوز هیچ ردیف شرکتی ندارند
+    no_company = [p for p in pts
+                  if p.src in ("شبکه", "جمع‌آوری") and not p.company_row
+                  and not p.company_row_extra]
 
     return dict(
         ours_net=ours_net, ours_col=ours_col, matched_c=matched_c,
@@ -390,8 +419,8 @@ def main():
         ("اختلاف استان/شهر", len(A["pc"]), "استان یا شهر دو فایل یکی نیست", "⚠"),
         ("اختلاف نوع سرویس", len(A["svc"]), "ATM/Cashless در دو فایل متفاوت", "⚠"),
         ("نقطهٔ فعال بدون IP", len(A["noip"]), "در هیچ فایلی IP ندارد", "⚠"),
-        ("ردیف تکراری در فایل ما", len(A["dups"]),
-         "یک نقطه، دو ردیف — بعد از پاک‌سازی", "ℹ"),
+        ("ردیف تکراری در فایل ما (ادغام‌شده)", len(A["dups"]),
+         f"{sum(len(v)-1 for v in A['dups'].values())} ردیف اضافه — بدون حذف، ادغام شد", "ℹ"),
         ("", "", "", ""),
         ("بخش B — فایل ملاک ⟷ NOC", "", "", "ℹ"),
         ("ردیف‌های NOC", len(noc), "۴ شیت، فقط ستون Host", "ℹ"),
