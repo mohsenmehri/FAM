@@ -54,7 +54,6 @@ D = ROOT / "data" / "Mobinne"
 TEMPLATE = D / "mobinnet-melal.xlsx"
 SRC_RADIO = D / "Radio.xlsx"
 SRC_MODEM = D / "modem.xlsx"
-SRC_FULL = D / "excel-file (1).xlsx"      # فقط برای غنی‌سازی استان/شهر رادیوها
 OUT = D / "mobinnet-melal-from-company.xlsx"
 
 SHEET_NET = "شبکه مبین نت 2"
@@ -94,31 +93,18 @@ def split_loc(loc: str) -> tuple[str, str]:
     return M.prov_fa(p), M.norm(c)
 
 
-def enricher() -> dict[str, dict]:
-    """نام → (موقعیت مکانی) از فایل کامل شرکت. Radio ستون موقعیت ندارد."""
-    if not SRC_FULL.exists():
-        return {}
-    out: dict[str, dict] = {}
-    for x in read_sheet(SRC_FULL):
-        out.setdefault(M.flat_key(x.get("نام نقطه")), x)
-    return out
-
-
 def build_rows() -> list[dict]:
     radio = read_sheet(SRC_RADIO)
     modem = read_sheet(SRC_MODEM)
-    full = enricher()
     rows: list[dict] = []
 
     radio_missing = 0
     for x in radio:
-        prov, city = split_loc(x.get("موقعیت مکانی", ""))
-        if not prov:                       # Radio ستون موقعیت ندارد
-            src = full.get(M.flat_key(x.get("نام نقطه")))
-            if src:
-                prov, city = split_loc(src.get("موقعیت مکانی", ""))
-            if not prov:
-                radio_missing += 1
+        # Radio.xlsx ستون «موقعیت مکانی» ندارد → از مختصات جغرافیایی
+        prov, city = M.city_from_coords(x.get("عرض جغرافیایی"),
+                                        x.get("طول جغرافیایی"))
+        if not prov:                   # مختصات ۰,۰ → از آدرس
+            prov, city = M.city_from_address(x.get("آدرس"))
         rows.append(dict(
             src="Radio", src_row=x["_row"], name=M.norm(x.get("نام نقطه")),
             fa=M.norm(x.get("نام شعبه")), code="", prov=prov, city=city,
