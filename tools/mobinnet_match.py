@@ -1,481 +1,467 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-ساختن فایل ملاک مبین‌نت و تطبیق سه‌طرفه
-=======================================
+تطبیق مبین‌نت: ملاک ↔ NOC
+==========================
 
-قاعدهٔ ملاک — همان قاعدهٔ آسیاتک:
-    فایل ما (mobinnet-melal.xlsx) درست است و ۱۰۰٪ ملاک.
-    فایل شرکت دو کار می‌کند:
-      ۱) نقاطی را که در فایل ما نیستند اضافه می‌کند (اگر فعال باشند)
-      ۲) تاریخ جمع‌آوری و تاریخ نصب را برای نقاط مشترک می‌دهد
-    ولی هیچ‌وقت نقطه‌ای را که در فایل ما هست حذف نمی‌کند.
+ساختار نام NOC:
+    A-<کد منطقه>-<کد نقطه>-<نام>--<شهر>-<ATM|Cashless>
 
-سه دستهٔ نقطه در ملاک:
-    A) در «شبکه» فایل ما و فعال          → فعال   (شیت خودپرداز/دورکاری/لینک)
-    B) در «جمع‌آوری» فایل ما               → جمع‌آوری‌شده
-    C) فقط در فایل شرکت و فعال             → فعال   (نقطهٔ جدید که ما نداشتیم)
+سه واقعیت که تطبیق را تعیین می‌کند (از داده در آمده):
+  ۱) NOC واژه‌ها را به هم می‌چسباند:  AMLAK-FAIAZI ↔ Amlakfayazi
+  ۲) NOC نام را کوتاه می‌کند:        Super-Market-Mahdi ↔ ...Super-Market-Mahdi
+  ۳) NOC خودش تکرار دارد:            ۱۱۶۵ ردیف ↔ ۱۱۱۰ نقطهٔ یکتا
 
-نکتهٔ مهم: ۳۴۵ ردیف شیت «جمع‌آوری» فایل ما همان نقاطی هستند که NOC هنوز
-دارد؛ پس مبنای «حذف» در NOC همین‌ها + نقاطی هستند که کلاً در ملاک نیستند.
+شواهد به‌ترتیب قدرت:
+  کد نقطهٔ مشترک → نام یکسان → تشابه کل رشته → زیررشته →
+  ≥۲ واژهٔ کلیدی → ۱ واژهٔ بلند + شهر → املای نزدیک →
+  و در آخر یک پاس فازی روی باقی‌مانده‌ها با نگهبان LCS.
 """
 from __future__ import annotations
 
 import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
-from pathlib import Path
 
-from rapidfuzz import fuzz
+from rapidfuzz import fuzz, process
 
 import mobinnet_core as M
 
-ROOT = Path(__file__).resolve().parents[1]
+# واژه‌هایی که شاهد نیستند (نوع مکان / عمومی)
+GENERIC = {
+    "foroshgah", "foroshi", "forosh", "froshgah", "froshghah", "froshgahe",
+    "foroshgahe", "foroshgahi", "mojtama", "mojtamae", "majmoue", "majmooe",
+    "tejari", "adari", "maskoni", "lavazem", "yadaki", "yadak", "saray",
+    "market", "markat", "markete", "super", "soper", "hayper", "hyper",
+    "darmangah", "darman", "darmani", "clinic", "clinik", "pezeshki",
+    "pezeshk", "pezeshkane", "sakhteman", "sakhtemane", "borj", "borje",
+    "pasazh", "pasaj", "pasage", "pasazhe", "daftar", "daftare", "sherkat",
+    "amlak", "moshaver", "khodro", "bazar", "bazarche", "tejarat", "omran",
+    "abzar", "alat", "mive", "miveh", "nan", "kafe", "cafe", "restoran",
+    "resturan", "resturant", "hotel", "moasese", "moaseseh", "markaz",
+    "markaze", "sanaat", "sanat", "kala", "kalaye", "khanegi", "shobeh",
+    "shobe", "branche", "branch", "office", "hq", "atm", "cashless",
+    "maskan", "maskooni", "maskoni", "sepehr", "omid", "shahid", "ostan",
+    "shahr", "shahrestan", "kh", "blvd", "blvar", "blvar", "vanak",
+    "melal", "mellal", "mobinnet", "mw", "vpn", "radio", "internet",
+    "metro", "terminal", "forodgah", "foroodgah", "payane", "payan",
+    "istgah", "midan", "meydan", "khiaban", "khiabn", "jadeh", "jade",
+}
+
+# نوع مکان — برای تشخیص تناقض
+PLACE_TYPES = [
+    ("metro", {"metro"}),
+    ("asnad", {"asnad", "daftarhome", "asnadrasmi"}),
+    ("masjed", {"masjed"}),
+    ("darmangah", {"darmangah", "clinic"}),
+    ("foroshgah", {"foroshgah", "foroshi", "foroshghah", "foroushgah",
+                   "forushgah", "froshgah", "market"}),
+    ("restoran", {"restoran", "resturan", "cafe"}),
+    ("hotel", {"hotel"}),
+    ("pasazh", {"pasazh", "pasaj"}),
+    ("mojtama", {"mojtama", "mojtamae"}),
+    ("markaz", {"markaz"}),
+    ("borj", {"borj"}),
+    ("terminal", {"terminal", "forodgah"}),
+    ("arayeshgah", {"arayeshgah", "pirayesh"}),
+    ("daftar", {"daftar", "pishkhan"}),
+]
+_TYPE_OF: dict[str, str] = {}
+for _n, _ws in PLACE_TYPES:
+    for _w in _ws:
+        _TYPE_OF[_w] = _n
 
 
-# ═════════════════════════════════════════════════════════════════════════════
-# ۱) رکورد یکپارچهٔ ملاک
-# ═════════════════════════════════════════════════════════════════════════════
+# ─────────────────────────────────────────────────────────────────────────────
+def tokens(s: str) -> list[str]:
+    return [w for w in M.name_key(s).split() if w]
+
+
+def signature(s: str) -> set[str]:
+    """واژه‌های شاهد — بدون واژه‌های عمومی، فقط ≥۴ حرف."""
+    return {w for w in tokens(s) if len(w) >= 4 and w not in GENERIC}
+
+
+def codes(s: str) -> set[str]:
+    return M.digits(s)
+
+
+def place_types(text: str) -> set[str]:
+    t = " " + M.name_key(text) + " "
+    return {v for k, v in _TYPE_OF.items() if f" {k} " in t or (len(k) > 4 and k in t)}
+
+
+def _lcs(a: str, b: str) -> str:
+    """بلندترین زیررشتهٔ مشترک — برای رد کردن تطبیق‌های شبح‌وار."""
+    if not a or not b:
+        return ""
+    best = ""
+    prev = [0] * (len(b) + 1)
+    for i in range(1, len(a) + 1):
+        cur = [0] * (len(b) + 1)
+        for j in range(1, len(b) + 1):
+            if a[i - 1] == b[j - 1]:
+                cur[j] = prev[j - 1] + 1
+                if cur[j] > len(best):
+                    best = a[i - cur[j]:i]
+        prev = cur
+    return best
+
+
+# ─────────────────────────────────────────────────────────────────────────────
 @dataclass
 class Point:
+    """یک نقطهٔ ملاک (از فایل فاز A)."""
     name: str
-    fa: str
-    province: str = ""
+    fa: str = ""
+    prov: str = ""
     city: str = ""
-    ip: str = ""
-    service: str = ""
-    bandwidth: str = ""
+    wan: str = ""
+    lan: str = ""
+    kind: str = ""
     section: str = ""
-    status: str = "ACTIVE"          # ACTIVE / COLLECTED
-    collect_date: str = ""
-    install_date: str = ""
-    cost: str = ""
-    src: str = ""                    # شبکه / جمع‌آوری / شرکت
-    ours_row: str = ""
-    company_row: int = 0
-    company_sid: str = ""
-    company_branch: str = ""
-    company_status: str = ""         # ACTIVE / COLLECTED / UNKNOWN
-    company_code: str = ""           # کد شعبه
-    company_wan: str = ""            # WAN IP
-    company_mac: str = ""            # Mac-Address
-    company_addr: str = ""           # آدرس
-    company_kind: str = ""           # نوع کاربری شرکت
-    link_how: str = ""               # چطور به ردیف شرکت وصل شد
-    key: str = ""
-    flat: str = ""
-    fak: str = ""
-    cityk: str = ""
-    sig: set[str] = field(default_factory=set)
-    cod: set[str] = field(default_factory=set)
-    ours_row_extra: list[str] = field(default_factory=list)   # ردیف‌های ما که ادغام شدند
-    company_row_extra: list[int] = field(default_factory=list)  # ردیف‌های شرکت که ادغام شدند
-    link_how: str = ""            # چطور به ردیف شرکت وصل شد
+    date: str = ""
+    row: int = 0
+    key: str = field(default="", init=False)
+    flat: str = field(default="", init=False)
+    fak: str = field(default="", init=False)
+    sig: set = field(default_factory=set, init=False)
+    cod: set = field(default_factory=set, init=False)
+    cityk: str = field(default="", init=False)
 
     def __post_init__(self):
         self.key = M.name_key(self.name)
         self.flat = M.flat_key(self.name)
         self.fak = M.fa_key(self.fa)
-        self.cityk = normalize_city(self.city)
-        self.sig = signature(f"{self.name} | {self.fa}")
-        self.cod = codes(self.name) | codes(self.company_sid)
-
-    @property
-    def status_fa(self) -> str:
-        return "جمع‌آوری‌شده" if self.status == "COLLECTED" else "فعال"
-
-    @property
-    def ours_rows_fa(self) -> str:
-        """همهٔ ردیف‌های فایل ما که این نقطه را می‌سازند (با ادغام‌شده‌ها)."""
-        rows = ([self.ours_row] if self.ours_row else []) + list(self.ours_row_extra)
-        return " + ".join(rows) if rows else "—"
-
-    @property
-    def company_rows_fa(self) -> str:
-        rows = ([str(self.company_row)] if self.company_row else []) + \
-               [str(r) for r in self.company_row_extra]
-        return " + ".join(rows) if rows else "—"
-
-    @property
-    def src_fa(self) -> str:
-        return {"شبکه": "فایل ما — شبکه", "جمع‌آوری": "فایل ما — جمع‌آوری",
-                "شرکت": "فایل شرکت", "": "—"}.get(self.src, self.src)
-
-
-CITY_ALIASES = {
-    "mashhad": "mashhad", "mashahd": "mashhad", "mashad": "mashhad",
-    "tehran": "tehran", "theran": "tehran", "teheran": "tehran",
-    "neyshabor": "neyshabur", "neyshabour": "neyshabur", "nishapur": "neyshabur",
-    "neyshabur": "neyshabur", "nayshabur": "neyshabur", "nishabur": "neyshabur",
-    "faroj": "faruj", "faruj": "faruj", "torbate heydariye": "torbat-e-heydarieh",
-    "torbat-e-heydarieh": "torbat-e-heydarieh", "torbat": "torbat-e-heydarieh",
-    "bojnord": "bojnurd", "bojnurd": "bojnurd", "zahedan": "zahedan",
-    "ferdos": "ferdows", "ferdows": "ferdows", "qochan": "quchan",
-    "ghochan": "quchan", "quchan": "quchan", "shahrood": "shahrud",
-    "shahrud": "shahrud", "eslamshahr": "islamshahr", "islamshahr": "islamshahr",
-    "meshgin shahr": "meshginshahr", "meshginshahr": "meshginshahr",
-    "songhor": "sonqor", "songor": "sonqor", "brojen": "borujen",
-    "borujen": "borujen", "bandar abbas": "bandar-e-abbas",
-    "bandar-e-abbas": "bandar-e-abbas", "anzali": "bandar-e-anzali",
-    "bandar-e-anzali": "bandar-e-anzali", "bandare anzali": "bandar-e-anzali",
-    "nur": "nur", "noor": "nur", "shemiranat": "shemiranat",
-    "torbate heydarieh": "torbat-e-heydarieh", "torbatheydarieh": "torbat-e-heydarieh",
-    "esfahan": "esfahan", "isfahan": "esfahan", "shahreza": "shahreza",
-    "ardebil": "ardabil", "ardabil": "ardabil", "ghazvin": "qazvin",
-    "qazvin": "qazvin", "hamadan": "hamedan", "hamedan": "hamedan",
-    "kermanshah": "kermanshah", "bakhtaran": "kermanshah",
-    "urmia": "orumiyeh", "orumiyeh": "orumiyeh", "oromieh": "orumiyeh",
-    "kohkiluyeh": "kohgiluyeh", "gachsaran": "gachsaran",
-    "karaj": "karaj", "shahr e kord": "shahrekord", "shahrekord": "shahrekord",
-}
-
-
-# واژگان از موتور تطبیق NOC گرفته می‌شوند تا دو جای مختلف تعریف نشوند
-def _nm():
-    import mobinnet_nocmatch
-    return mobinnet_nocmatch
-
-
-def signature(s: str) -> set[str]:
-    return _nm().signature(s)
-
-
-def codes(s: str) -> set[str]:
-    return _nm().codes(s)
-
-
-def normalize_city(c: str) -> str:
-    t = M.norm(c).lower().strip()
-    t = re.sub(r"[^a-z ]+", " ", t)
-    t = re.sub(r"\s+", " ", t).strip()
-    return CITY_ALIASES.get(t, t)
-
-
-# ═════════════════════════════════════════════════════════════════════════════
-# ۲) ساخت ملاک
-# ═════════════════════════════════════════════════════════════════════════════
-def build_master() -> tuple[list[Point], list[M.MasterRow], list[M.CompanyRow], dict]:
-    ours = M.load_ours()
-    comp = M.load_company()
-
-    # ── ایندکس‌های فایل شرکت برای وصل کردن تاریخ‌ها ──
-    c_by_key: dict[str, list[int]] = defaultdict(list)
-    c_by_flat: dict[str, list[int]] = defaultdict(list)
-    c_by_fak: dict[str, list[int]] = defaultdict(list)
-    c_by_lan: dict[str, list[int]] = defaultdict(list)
-    for i, c in enumerate(comp):
-        if c.key:
-            c_by_key[c.key].append(i)
-        if c.flat:
-            c_by_flat[c.flat].append(i)
-        if c.fak:
-            c_by_fak[c.fak].append(i)
-        if c.lan_ip:
-            c_by_lan[c.lan_ip].append(i)
-
-    taken_c: set[int] = set()
-    how: list[str] = [""]   # آخرین مسیر تطبیق
-
-    # ── نگهبان «نام کوتاه‌شده» ──
-    #   `strip_sub_id` عدد انتهایی ≥۴ رقم را به‌عنوان شمارهٔ اشتراک می‌بُرد،
-    #   ولی «melal-doorkari301» عدد سه‌رقمیِ شناسهٔ واحد است؛ بعد از بُردن
-    #   کلید هر دو طرف «doorkari»/«دورکاری» می‌شد و هر مودم دورکاری به
-    #   هر مودم دیگر می‌چسبید. پس اگر کلید هر دو طرف کمتر از ۵ نویسهٔ
-    #   معنادار باشد، این تطبیق پذیرفته نمی‌شود.
-    def _too_thin(a: str, b: str) -> bool:
-        ca = re.sub(r"[^a-zآ-ی]", "", a)
-        cb = re.sub(r"[^a-zآ-ی]", "", b)
-        return len(ca) < 5 or len(cb) < 5
-
-    def find_company(o: M.MasterRow) -> int | None:
-        """پیدا کردن ردیف متناظر شرکت — هر ردیف شرکت فقط یک بار مصرف می‌شود.
-
-        قبلاً یک ردیف شرکت می‌توانست به چند ردیف ما بچسبد (مثلاً
-        «melal-Doorkari-310» به هر سه ردیف دورکاری-309/310/311) و
-        تاریخ و هزینه‌اش سه بار تکرار می‌شد.
-        """
-        def _first(seq):
-            for idx in seq:
-                if idx not in taken_c:
-                    return idx
-            return None
-
-        for pool, mine in ((c_by_fak.get(o.fak, []) if o.fak else [], o.fak),
-                           (c_by_key.get(o.key, []) if o.key else [], o.key),
-                           (c_by_flat.get(o.flat, []) if o.flat else [], o.flat)):
-            idx = _first(pool)
-            if idx is None:
-                continue
-            other = comp[idx].fak if pool and mine is o.fak else (
-                comp[idx].key if mine is o.key else comp[idx].flat)
-            if _too_thin(mine, other):
-                continue
-            taken_c.add(idx)
-            how[0] = ("نام فارسی" if pool is c_by_fak or mine is o.fak
-                      else ("نام لاتین" if mine is o.key else "نام بدون فاصله"))
-            return idx
-
-        # ── لایهٔ IP: همان LAN IP ──
-        #   فقط IP های عمومی/اختصاصیِ مشتری (6.3.x). استخر 172.16.x
-        #   مودم‌های دورکاری مشترک است و شمارهٔ واحد با شمارهٔ اشتراک
-        #   جابه‌جا می‌شود (doorkari301 ↛ «دورکاری 300»)، پس کنار گذاشته شد.
-        if o.ip and o.ip.startswith("6.3."):
-            for idx in c_by_lan.get(o.ip, []) if o.ip else []:
-                if idx in taken_c:
-                    continue
-                c = comp[idx]
-                if c.kind and o.service and c.kind.lower() != o.service.lower():
-                    continue      # ATM ≠ Cashless ⇒ ریسک، وصل نکن
-                taken_c.add(idx)
-                how[0] = "IP یکسان"
-                return idx
-        return None
-
-    used_c: set[int] = set()
-    points: list[Point] = []
-
-    # ── A) شیت «شبکه» فایل ما ──
-    for o in ours:
-        if o.section == "جمع‌آوری":
-            continue
-        ci = find_company(o)
-        c = comp[ci] if ci is not None else None
-        if ci is not None:
-            used_c.add(ci)
-        link = how[0] if ci is not None else ""
-        how[0] = ""
-        p = Point(
-            name=o.name, fa=o.fa, province=M.prov_fa(o.province), city=o.city,
-            link_how=link,
-            ip=o.ip, service=o.service, bandwidth=o.bandwidth,
-            section=o.section, status="ACTIVE", src="شبکه",
-            ours_row=f"{o.sheet}:{o.row}", cost=o.cost,
-            company_row=c.row if c else 0,
-            company_sid=c.sid if c else "",
-            company_branch=c.branch if c else "",
-            company_status=c.status if c else "",
-            company_code=c.sid_code if c else "",
-            company_wan=c.wan_ip if c else "",
-            company_mac=c.mac if c else "",
-            company_addr=c.address if c else "",
-            company_kind=c.kind if c else "",
-            collect_date=c.collect_date if c else "",
-            install_date=c.first_install if c else "",
-        )
-        # استان/شهر اگر در فایل ما خالی بود از شرکت
-        if not p.province and c:
-            p.province = M.prov_fa(c.province)
-        if not p.city and c:
-            p.city = c.city
-        if not p.cost and c and c.charge:
-            p.cost = f"{c.charge:,.0f}"
-        p.__post_init__()
-        points.append(p)
-
-    # ── B) شیت «جمع‌آوری» فایل ما ──
-    for o in ours:
-        if o.section != "جمع‌آوری":
-            continue
-        ci = find_company(o)
-        c = comp[ci] if ci is not None else None
-        if ci is not None:
-            used_c.add(ci)
-        link = how[0] if ci is not None else ""
-        how[0] = ""
-        p = Point(
-            name=o.name, fa=o.fa, ip=o.ip, service=o.service, link_how=link,
-            bandwidth=o.bandwidth, section="جمع‌آوری", status="COLLECTED",
-            src="جمع‌آوری", ours_row=f"{o.sheet}:{o.row}",
-            collect_date=c.collect_date if c else "",
-            install_date=c.first_install if c else "",
-            company_row=c.row if c else 0,
-            company_sid=c.sid if c else "",
-            company_branch=c.branch if c else "",
-            company_status=c.status if c else "",
-            company_code=c.sid_code if c else "",
-            company_wan=c.wan_ip if c else "",
-            company_mac=c.mac if c else "",
-            company_addr=c.address if c else "",
-            company_kind=c.kind if c else "",
-        )
-        if c:
-            p.province = M.prov_fa(c.province)
-            p.city = c.city
-        points.append(p)
-
-    # ── ادغام به‌جای حذف ──
-    #   قاعدهٔ کار: «هیچ ردیفی از فایل ما گم نمی‌شود». وقتی دو ردیف یک نقطه‌اند
-    #   نباید دومی را دور انداخت؛ باید ردیف‌های هر دو در ستون «ردیف در فایل ما»
-    #   بماند و فیلدهای خالی هم‌دیگر را پر کنند.
-    def merge_into(dst: "Point", src: "Point") -> None:
-        for f in ("province", "city", "ip", "service", "bandwidth", "install_date",
-                  "collect_date", "cost", "company_sid", "company_branch"):
-            if not getattr(dst, f) and getattr(src, f):
-                setattr(dst, f, getattr(src, f))
-        if not dst.company_row and src.company_row:
-            dst.company_row = src.company_row
-            dst.company_status = src.company_status
-        # ردیف شرکتِ دومِ همان نقطه را هم نگه دار (نقطه یکی است، ردیف‌ها دو)
-        if src.company_row and src.company_row != dst.company_row:
-            if not hasattr(dst, "company_row_extra"):
-                dst.company_row_extra = []
-            if src.company_row not in dst.company_row_extra:
-                dst.company_row_extra.append(src.company_row)
-        for r in ([src.ours_row] if src.ours_row else []) + \
-                 list(getattr(src, "ours_row_extra", []) or []):
-            if r and r not in dst.ours_row_extra:
-                dst.ours_row_extra.append(r)
-        dst.__post_init__()
-
-    # ── B2) درون «جمع‌آوری» هم نام تکراری هست (همان نقطه دو بار ثبت شده) ──
-    keep: list[Point] = []
-    seen: dict[str, "Point"] = {}
-    merged_in = 0
-    for p in points:
-        if p.src == "جمع‌آوری" and p.flat:
-            if p.flat in seen:
-                merge_into(seen[p.flat], p)
-                merged_in += 1
-                continue
-            seen[p.flat] = p
-        keep.append(p)
-    points = keep
-    if merged_in:
-        print(f"  · {merged_in} ردیف تکراری جمع‌آوری در ردیف اولش ادغام شد")
-
-    # ── B2) یک نقطه که هم در «شبکه» و هم در «جمع‌آوری» آمده: جمع‌آوری برنده است ──
-    #   (اگر همان IP یا همان کلید نام باشد، دو نقطه نیست؛ یک نقطه است که جمع شده)
-    #   توجه: IP معیار نیست — مبین‌نت همان /30 را به مشتری دیگری داده
-    #   (۱۶ مورد IP مشترک با نام کاملاً متفاوت پیدا شد). فقط نام/نام فارسی.
-    col_ip: dict[str, str] = {}
-    for p in points:
-        if p.src == "جمع‌آوری" and p.ip:
-            col_ip.setdefault(p.ip, p.fak or p.flat)
-    col_key = {p.flat for p in points if p.src == "جمع‌آوری" and p.flat}
-    col_fak = {p.fak for p in points if p.src == "جمع‌آوری" and p.fak}
-    drop: list[int] = []
-    for i, p in enumerate(points):
-        if p.src != "شبکه":
-            continue
-        same = (p.flat and p.flat in col_key) or (p.fak and p.fak in col_fak)
-        # یا نام یکی است، یا IP یکی است و اسم فارسی هم یکی است
-        if not same and p.ip in col_ip:
-            same = bool(p.fak) and col_ip[p.ip] == p.fak
-        if same:
-            drop.append(i)
-    if drop:
-        # «شبکه» در «جمع‌آوری» ادغام می‌شود (نه حذف) — ردیف‌های هر دو می‌مانند
-        col_of_key = {p.flat: p for p in points if p.src == "جمع‌آوری" and p.flat}
-        col_of_fak = {p.fak: p for p in points if p.src == "جمع‌آوری" and p.fak}
-        merged_net = 0
-        for i in drop:
-            p = points[i]
-            tgt = (col_of_key.get(p.flat) if p.flat else None) or \
-                  (col_of_fak.get(p.fak) if p.fak else None)
-            if tgt is None:
-                continue          # جایی برای ادغام نیست ⇒ حذفش نکن
-            merge_into(tgt, p)
-            merged_net += 1
-        drop = [i for i, p in enumerate(points)
-                if p.src == "شبکه" and (
-                    (p.flat and p.flat in col_key) or (p.fak and p.fak in col_fak))]
-        if merged_net:
-            print(f"  · {merged_net} ردیف شبکه در ردیف جمع‌آوری‌اش ادغام شد")
-        for i in reversed(drop):
-            del points[i]
-
-    # ── C) نقاط فقط-شرکتی که در فایل ما نیستند ──
-    for idx, c in enumerate(comp):
-        if idx in used_c:
-            continue
-        n = (c.sid + " " + c.branch).lower()
-        if re.search(r"doorkari|dorkari|دورکاری", n):
-            section = "دورکاری"
-        elif re.search(r"^melal-\d+$|^moasese melal-\d+$", c.sid.lower()):
-            section = "سایر"
-        elif re.search(r"شعبه|shobe", n):
-            section = "سایر"
-        elif re.search(r"internet|اینترنت", n):
-            section = "اینترنت"
-        elif re.search(r"link|لینک", n):
-            section = "لینک پرظرفیت"
-        else:
-            section = "خودپرداز"
-        points.append(Point(
-            # نام نقطه: ستون «نام نقطه» (کامل‌ترین شکل)، نه «نام شعبه» که کد است
-            name=c.sid, fa="", province=M.prov_fa(c.province),
-            city=c.city, bandwidth=c.bandwidth, section=section,
-            status="ACTIVE" if c.status != "COLLECTED" else "COLLECTED",
-            collect_date=c.collect_date, install_date=c.first_install,
-            cost=f"{c.charge:,.0f}" if c.charge else "",
-            src="شرکت", company_row=c.row, company_sid=c.sid,
-            company_branch=c.branch, company_status=c.status,
-        ))
-
-    # ── تصحیح استان از روی شهر (یادگرفته از فایل شرکت) ──
-    #   در فایل ما ۱۰۰+ نقطه ستون استانشان «تهران» است ولی شهرشان
-    #   «Zahedan»/«Kazerun»/«Karaj» است. ستون شهر درست است، استان نه.
-    city_prov = M.learn_city_province(comp)
-    fixed_prov = 0
-    for p in points:
-        new, changed = M.fix_province(p.province, p.city, city_prov)
-        if changed:
-            p.province = new
-            fixed_prov += 1
-    if fixed_prov:
-        print(f"  · استانِ {fixed_prov} نقطه از روی شهرشان تصحیح شد")
-
-    # ── منبع پیش‌فرض برای بخش‌هایی که ستون استان ندارند ──
-    #   لینک‌های پرظرفیت و «شبکه اینترنت» همگی مراکز داده/ساختمان‌های مرکزی
-    #   مؤسسهٔ ملل در تهران هستند؛ «مودم دورکاری» هم کارمندان مرکزند.
-    #   این پیش‌فرض صریح است و در گزارش هم نوشته می‌شود.
-    DEFAULT_PROV = {"لینک پرظرفیت": "تهران", "اینترنت": "تهران",
-                    "دورکاری": "تهران"}
-
-    # ── تکمیل استان از روی شهر (برای نقاطی که ستون استانشان خالی/نامشخص بود) ──
-    city2prov: dict[str, str] = {}
-    for p in points:
-        if p.province and p.cityk:
-            city2prov.setdefault(p.cityk, p.province)
-    for p in points:
-        if not p.province and p.cityk:
-            pr = city2prov.get(p.cityk, "")
-            if pr:
-                p.province = pr
-        if not p.province:
-            p.province = DEFAULT_PROV.get(p.section, "")
-
-    stats = {
-        "ours_net": sum(1 for o in ours if o.section != "جمع‌آوری"),
-        "ours_col": sum(1 for o in ours if o.section == "جمع‌آوری"),
-        "company": len(comp),
-        "company_matched": len(used_c),
-        "company_only": len(comp) - len(used_c),
-        "total": len(points),
-        "active": sum(1 for p in points if p.status == "ACTIVE"),
-        "collected": sum(1 for p in points if p.status != "ACTIVE"),
-        "company_says_collected": sum(1 for p in points
-                                      if p.company_status == "COLLECTED"),
-    }
-    return points, ours, comp, stats
-
-
-# ═════════════════════════════════════════════════════════════════════════════
-# ۳) تطبیق ملاک ↔ NOC
-# ═════════════════════════════════════════════════════════════════════════════
-TH_EDIT = 0.72
+        self.sig = signature(self.name)
+        self.cod = codes(self.name)
+        self.cityk = M.city_key(self.city)
 
 
 @dataclass
-class NocMatch:
-    noc_index: int
+class NocRow:
+    sheet: str
+    row: int
+    raw: str
+    body: str = ""
+    city: str = ""
+    area_code: str = ""
+    kind: str = ""
+    key: str = field(default="", init=False)
+    flat: str = field(default="", init=False)
+    sig: set = field(default_factory=set, init=False)
+    cod: set = field(default_factory=set, init=False)
+
+    def __post_init__(self):
+        self.key = M.name_key(self.body)
+        self.flat = M.flat_key(self.body)
+        self.sig = signature(self.body)
+        self.cod = codes(self.body)
+
+    @property
+    def area(self) -> str:
+        return M.SHEET_AREA.get(self.sheet, "")
+
+
+KIND_TAIL = re.compile(r"--\s*([A-Za-z][A-Za-z .\-]*?)\s*-\s*(ATM|Cashless|Cash\s*less)\s*$", re.I)
+REG = re.compile(r"^A-(\d{3,4})-(\d+)-", re.I)
+REG2 = re.compile(r"^A-(\d{3,4})-", re.I)
+KIND_ONLY = re.compile(r"\s*-\s*(ATM|Cashless|Cash\s*less)\s*$", re.I)
+
+
+def split_noc(raw: str) -> tuple[str, str, str, str]:
+    """NOC raw → (بدنه، شهر، کد منطقه، نوع)"""
+    h = M.norm(raw)
+    city = kind = ""
+    m = KIND_TAIL.search(h)
+    if m:
+        city, kind = m.group(1).strip(), m.group(2)
+        h = h[:m.start()]
+    else:
+        m = KIND_ONLY.search(h)
+        if m:
+            kind = m.group(1)
+            h = h[:m.start()]
+    reg = ""
+    m = REG.match(h)
+    if m:
+        reg = m.group(1)
+        h = h[m.end():]
+    else:
+        m = REG2.match(h)
+        if m:
+            reg = m.group(1)
+            h = h[m.end():]
+    return h.strip(" -"), city, reg, kind
+
+
+@dataclass
+class NocGroup:
+    gid: str
+    rows: list[NocRow] = field(default_factory=list)
+    body: str = ""
+    city: str = ""
+    kind: str = ""
+    key: str = ""
+    flat: str = ""
+    sig: set = field(default_factory=set)
+    cod: set = field(default_factory=set)
+
+    @property
+    def primary(self) -> NocRow:
+        for r in self.rows:
+            if r.area_code:
+                return r
+        return self.rows[0]
+
+    @property
+    def where(self) -> str:
+        return " + ".join(f"{r.sheet}:{r.row}" for r in self.rows)
+
+
+def group_noc(noc: list[NocRow]) -> list[NocGroup]:
+    by: dict[str, NocGroup] = {}
+    for n in noc:
+        k = n.flat or n.raw
+        g = by.get(k)
+        if g is None:
+            g = NocGroup(gid=k, body=n.body, city=n.city, kind=n.kind,
+                         key=n.key, flat=n.flat,
+                         sig=set(n.sig), cod=set(n.cod))
+            by[k] = g
+        g.rows.append(n)
+        if n.city and not g.city:
+            g.city = n.city
+        g.sig |= n.sig
+        g.cod |= n.cod
+    return list(by.values())
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+TH_ACCEPT = 0.90
+TH_REVIEW = 0.78
+
+
+def score(p: Point, g: NocGroup, df: dict[str, int] | None = None,
+          df_cut: int = 8) -> tuple[float, str]:
+    # ۱) کد نقطهٔ یکسان
+    nc, pc = g.cod, p.cod
+    if nc and pc and nc == pc:
+        return 1.00, "کد نقطه یکسان"
+    if nc and pc and (nc & pc) and not (nc ^ pc):
+        return 1.00, "کد نقطه یکسان"
+    # شمارهٔ کوتاه متفاوت ⇒ نقطهٔ دیگری است
+    gn = [x for x in re.findall(r"\d+", g.body) if len(x) <= 3]
+    pn = [x for x in re.findall(r"\d+", p.name) if len(x) <= 3]
+    if gn and pn and set(gn) != set(pn):
+        if re.sub(r"\d{1,3}", "#", g.key) == re.sub(r"\d{1,3}", "#", p.key):
+            return 0.20, "شمارهٔ متفاوت"
+
+    # ۲) نام یکسان
+    if g.key and p.key and g.key == p.key:
+        return 0.99, "نام لاتین یکسان"
+    if g.flat and p.flat and g.flat == p.flat:
+        return 0.98, "نام یکسان"
+    if g.key and p.fak and M.fa_key(g.key) == p.fak and len(p.fak) >= 6:
+        return 0.96, "نام فارسی یکسان"
+
+    # تناقض نوع مکان
+    gt, pt = place_types(g.body), place_types(p.name + " " + p.fa)
+    conflict = bool(gt and pt and not (gt & pt))
+
+    stop = {w for w, c in (df or {}).items() if c >= df_cut}
+    gsig, psig = g.sig - stop, p.sig - stop
+    inter = gsig & psig
+
+    same_city = False
+    if g.city:
+        ck = M.city_key(g.city)
+        if ck and (ck == p.cityk or ck in p.flat or ck in p.fak):
+            same_city = True
+    if not same_city and p.cityk and p.cityk in g.flat:
+        same_city = True
+
+    # ۳) زیررشته (نام کوتاه‌شده)
+    if g.flat and p.flat and len(g.flat) >= 5:
+        if g.flat in p.flat or p.flat in g.flat:
+            return (0.92 if same_city else 0.89), "نام کوتاه‌شده (زیررشته)"
+
+    # ۴) واژه‌های کلیدی
+    if len(inter) >= 2:
+        if conflict:
+            return 0.55, "تناقض نوع مکان"
+        return 0.95, "چند واژهٔ کلیدی مشترک"
+    if len(inter) == 1:
+        if conflict:
+            return 0.50, "تناقض نوع مکان"
+        w = next(iter(inter))
+        if len(gsig - psig) >= 2 or len(psig - gsig) >= 2:
+            return 0.35, "واژه‌های متناقض"
+        # یک واژهٔ مشترک فقط وقتی شاهد است که هیچ واژهٔ شاخص متفاوتی نباشد.
+        # «Supermarket bagheri» ↔ «SuperMarket-Yahya» یک نقطه نیستند،
+        # «Etehadiye ... Froshesh» ↔ «Etehadiye-gajkaran» هم نه.
+        diff = (gsig - psig) | (psig - gsig)
+        if diff:
+            return 0.40, "یک واژهٔ مشترک + نام شاخص متفاوت"
+        if len(w) >= 7:
+            return (0.90 if same_city else 0.86), "یک واژهٔ بلند مشترک"
+        if len(w) >= 5:
+            return (0.86 if same_city else 0.52), "یک واژهٔ ۵+ حرفی"
+        return 0.30, "واژهٔ کوتاه"
+
+    # ۵) تشابه کل رشته بدون علائم (NOC می‌چسباند)
+    gf = re.sub(r"[^a-z0-9]", "", g.flat.lower())
+    pf = re.sub(r"[^a-z0-9]", "", p.key.lower())
+    if len(gf) >= 6 and len(pf) >= 6:
+        r = fuzz.ratio(gf, pf) / 100
+        if r >= 0.86 and (not g.city or not p.cityk or M.city_key(g.city) == p.cityk):
+            return (0.93 if r >= 0.94 else 0.89), f"املای چسبیده ({r:.2f})"
+
+    ts = fuzz.token_set_ratio(g.key, p.key) / 100 if g.key and p.key else 0
+    if ts >= 0.90:
+        if max((len(w) for w in gsig), default=0) >= 5 and \
+           max((len(w) for w in psig), default=0) >= 5:
+            return (0.88 if same_city else 0.83), "املای نزدیک"
+    return max(ts * 0.4, 0.0), "بدون شاهد"
+
+
+@dataclass
+class Pair:
+    gid: str
     point_index: int
     score: float
     how: str
 
 
-def match_master_noc(points: list[Point], noc: list[M.NocRow]):
-    import mobinnet_nocmatch as NM
-    groups = NM.group_noc(noc)
-    pairs = NM.match(points, groups)
-    return pairs, groups
+def match(points: list[Point], groups: list[NocGroup]) -> list[Pair]:
+    idx_sig: dict[str, list[int]] = defaultdict(list)
+    idx_key: dict[str, list[int]] = defaultdict(list)
+    idx_flat: dict[str, list[int]] = defaultdict(list)
+    idx_code: dict[str, list[int]] = defaultdict(list)
+    for gi, g in enumerate(groups):
+        for w in g.sig:
+            idx_sig[w].append(gi)
+        if g.key:
+            idx_key[g.key].append(gi)
+        if g.flat:
+            idx_flat[g.flat].append(gi)
+        for c in g.cod:
+            if len(c) >= 4:
+                idx_code[c].append(gi)
+
+    df: dict[str, int] = defaultdict(int)
+    for p in points:
+        for w in p.sig:
+            df[w] += 1
+    for g in groups:
+        for w in g.sig:
+            df[w] += 1
+
+    cand: list[tuple[float, int, int, str]] = []
+    for pi, p in enumerate(points):
+        gis: set[int] = set()
+        if p.key in idx_key:
+            gis.update(idx_key[p.key])
+        if p.flat in idx_flat:
+            gis.update(idx_flat[p.flat])
+        for w in p.sig:
+            gis.update(idx_sig.get(w, ()))
+        for c in p.cod:
+            if len(c) >= 4:
+                gis.update(idx_code.get(c, ()))
+        if not gis:
+            continue
+        best = (0.0, -1, "")
+        for gi in gis:
+            s, why = score(p, groups[gi], df)
+            if s > best[0]:
+                best = (s, gi, why)
+        if best[1] >= 0 and best[0] >= TH_REVIEW:
+            cand.append((best[0], pi, best[1], best[2]))
+
+    cand.sort(key=lambda t: (-t[0], t[1]))
+    used_g: set[int] = set()
+    out: list[Pair] = []
+    for s, pi, gi, why in cand:
+        if gi in used_g:
+            continue
+        used_g.add(gi)
+        out.append(Pair(groups[gi].gid, pi, s, why))
+
+    # ── پاس دوم: باقی‌مانده‌ها با تشابه رشتهٔ کامل ──────────────────────
+    used_p = {p.point_index for p in out}
+    left_p = [i for i in range(len(points)) if i not in used_p]
+    left_g = [gi for gi in range(len(groups)) if gi not in used_g]
+    if left_p and left_g:
+        gf = [re.sub(r"[^a-z0-9]", "", (groups[gi].flat or "").lower())
+              for gi in left_g]
+        for pi in left_p:
+            p = points[pi]
+            pf = re.sub(r"[^a-z0-9]", "", p.flat.lower())
+            if len(pf) < 8:
+                continue
+            best_c = (0.0, -1)
+            for _m, sc_raw, pos in (process.extract(
+                    pf, gf, scorer=fuzz.ratio, limit=5,
+                    score_cutoff=86.0) or []):
+                gi = left_g[pos]
+                g = groups[gi]
+                if gi in used_g:
+                    continue
+                if g.city and p.cityk and M.city_key(g.city) != p.cityk:
+                    continue
+                L = _lcs(gf[pos], pf)
+                if len(L) < 6 or len(L) / max(len(pf), len(gf[pos])) < 0.42:
+                    continue
+                sc = float(sc_raw) / 100.0
+                if sc > best_c[0]:
+                    best_c = (sc, gi)
+            if best_c[1] >= 0:
+                used_g.add(best_c[1])
+                used_p.add(pi)
+                out.append(Pair(groups[best_c[1]].gid, pi,
+                                0.92 if best_c[0] >= 0.94 else 0.88,
+                                f"تشابه کل رشته ({best_c[0]:.2f})"))
+    return out
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Area
+# ─────────────────────────────────────────────────────────────────────────────
+def point_area(p: Point) -> str:
+    a = M.area_of_prov(p.prov)
+    return a or "بدون منطقه"
+
+
+def learn_city_area(noc: list[NocRow], points: list[Point],
+                    min_share: float = 0.60) -> dict[str, str]:
+    """شهر → Area، با رأی‌گیری از نقطه‌های ملاک، وگرنه از شیت NOC."""
+    votes: dict[str, Counter] = defaultdict(Counter)
+    for p in points:
+        ck = p.cityk
+        a = M.area_of_prov(p.prov)
+        if ck and a:
+            votes[ck][a] += 1
+    sheet_votes: dict[str, Counter] = defaultdict(Counter)
+    for n in noc:
+        ck = M.city_key(n.city)
+        if ck and n.area:
+            sheet_votes[ck][n.area] += 1
+    out: dict[str, str] = {}
+    for ck, cnt in votes.items():
+        a, n = cnt.most_common(1)[0]
+        if n / sum(cnt.values()) >= min_share:
+            out[ck] = a
+    for ck, cnt in sheet_votes.items():
+        if ck not in out:
+            out[ck] = cnt.most_common(1)[0][0]
+    return out
+
+
+def noc_area(g: NocGroup, city_area: dict[str, str]) -> tuple[str, str]:
+    ck = M.city_key(g.city)
+    if ck and ck in city_area:
+        return city_area[ck], "شهر"
+    if g.primary.area:
+        return g.primary.area, "شیت NOC"
+    return "بدون منطقه", "—"
