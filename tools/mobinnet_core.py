@@ -207,7 +207,10 @@ class CompanyRow:
     def __post_init__(self):
         self.key = name_key(self.sid)
         self.flat = flat_key(self.sid)
-        self.fak = fa_key(self.branch)
+        # «نام شعبه» در فایل اکسل جدید کد کوتاه است (Backup HQ-M / MW HQ)،
+        # نه نام فارسی نقطه. فقط اگر فارسی واقعی باشد معیار تطبیق می‌شود.
+        b = self.branch or ""
+        self.fak = fa_key(b) if len(re.findall(r"[آ-ی]", b)) >= 4 else ""
 
     @property
     def last(self) -> Event | None:

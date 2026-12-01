@@ -175,8 +175,10 @@ def build_part_a(ours, comp, pts, stats):
         t = M.name_key(x).replace("melal", "").replace("mellal", "")
         return re.sub(r"[^a-z0-9آ-ی]", "", t)
 
-    # نقطه‌های فقط-شرکتی
+    # نقطه‌های فقط-شرکتی — همان تعریف only_c، فقط در قالب Point
     pts_only_comp = [p for p in pts if p.src == "شرکت"]
+    assert len(pts_only_comp) == len(only_c), (
+        f"ناسازگاری: {len(pts_only_comp)} نقطهٔ شرکت-فقط ولی {len(only_c)} ردیف شرکت")
     pts_net = [p for p in pts if p.src == "شبکه"]
     pts_col = [p for p in pts if p.src == "جمع‌آوری"]
 
@@ -382,7 +384,7 @@ def main():
         ("ردیف‌های فایل شرکت", len(comp), "فایل excel-file (1).xlsx", "ℹ"),
         ("وصل‌شده (تاریخ/هزینه از شرکت)", len(A["matched_c"]),
          f"{pct(len(A['matched_c']) / max(len(comp), 1))} از فایل شرکت", "✅"),
-        ("فقط در فایل شرکت (نقطهٔ تازه)", len(A["only_c"]),
+        ("فقط در فایل شرکت (نقطهٔ تازه)", len(A["pts_only_comp"]),
          "به ملاک اضافه شدند", "✅"),
         ("اختلاف نام", len(A["diffs"]), "همان نقطه، دو املای متفاوت", "⚠"),
         ("اختلاف استان/شهر", len(A["pc"]), "استان یا شهر دو فایل یکی نیست", "⚠"),
