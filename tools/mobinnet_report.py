@@ -6,7 +6,7 @@
 
 گام ۱: ساختن «فایل درست» از روی دو فایل
    data/Mobinne/mobinnet-melal.xlsx      (فایل ما — جزئیات و نقاطی که شرکت ندارد)
-   data/Mobinne/Mobinnet-compani-.xls    (فایل شرکت — تاریخچهٔ رویداد هر نقطه)
+   data/Mobinne/excel-file (1).xlsx      (فایل شرکت — ۱۹ ستون، تاریخ تحویل + LAN IP)
    →  reports/Mobinnet-melal-from-company.xlsx   (ملاک: هر نقطه با وضعیت واقعی)
 
 گام ۲: مقایسهٔ ملاک با NOC
@@ -124,8 +124,10 @@ def write_master(points) -> None:
     headers = ["ردیف", "وضعیت", "بخش", "استان", "شهر", "نام دستگاه (لاتین)",
                "نام نقطه (فارسی)", "نوع کاربری", "IP", "پهنای باند",
                "تاریخ نصب", "تاریخ جمع‌آوری", "هزینه ماهیانه", "منبع",
-               "ردیف در فایل ما", "ردیف در فایل شرکت", "نام در فایل شرکت"]
-    widths = [7, 13, 15, 16, 16, 44, 32, 12, 20, 13, 12, 13, 14, 15, 15, 11, 38]
+               "ردیف در فایل ما", "ردیف در فایل شرکت", "نام در فایل شرکت",
+               "نام شعبه", "کد شعبه", "WAN IP", "Mac-Address", "آدرس"]
+    widths = [7, 13, 15, 16, 16, 44, 32, 12, 20, 13, 12, 13, 14, 15, 15, 11,
+              38, 26, 16, 16, 15, 50]
 
     for j, h in enumerate(headers, 1):
         c = ws.cell(1, j, h)
@@ -146,12 +148,16 @@ def write_master(points) -> None:
         vals = [
             i, p.status_fa, p.section, p.province, p.city, p.name, p.fa,
             p.service, p.ip, p.bandwidth, p.install_date, p.collect_date,
-            p.cost, p.src_fa, p.ours_row, p.company_row or None, p.company_sid,
+            p.cost, p.src_fa, p.ours_rows_fa, p.company_rows_fa, p.company_sid,
+            p.company_branch, getattr(p, "company_code", ""),
+            getattr(p, "company_wan", ""), getattr(p, "company_mac", ""),
+            getattr(p, "company_addr", ""),
         ]
         for j, v in enumerate(vals, 1):
             c = ws.cell(r, j, v)
             c.font = BODY
-            c.alignment = RTL if j in (3, 4, 5, 6, 7, 8, 9, 17) else CENTER
+            c.alignment = RTL if j in (3, 4, 5, 6, 7, 8, 9, 17, 18, 19, 20,
+                                       21, 22) else CENTER
             c.border = BORDER
             c.number_format = "@"
             if p.status == "COLLECTED":
@@ -192,7 +198,7 @@ def write_master(points) -> None:
     coll = [p for p in pts if p.status == "COLLECTED"]
     for i, p in enumerate(coll, 1):
         vals = [i, p.province, p.city, p.name, p.fa, p.collect_date,
-                p.src_fa, p.ours_row, p.company_row or None]
+                p.src_fa, p.ours_rows_fa, p.company_rows_fa]
         for j, v in enumerate(vals, 1):
             c = ws2.cell(i + 1, j, v)
             c.font = BODY
@@ -350,10 +356,12 @@ def write_report(data) -> None:
 
     stats = data["stats"]
     notes = [
-        ("ملاک", "فایل Mobinnet-melal-from-company.xlsx — ساخته‌شده از فایل ما + فایل شرکت"),
-        ("وضعیت", "در فایل شرکت، ستون «توضیحات» تاریخچهٔ رویداد هر نقطه است؛ "
-                  "آخرین رویداد تعیین می‌کند: Roundup = جمع‌آوری‌شده، بقیه = فعال. "
-                  "ستون «هزینه جمع آوری» هم در ۲۶ ردیف پر است و هر ۲۶ ردیف Roundup‌اند."),
+        ("ملاک", "فایل Mobinnet-melal-from-company.xlsx — از فایل ما + excel-file (1).xlsx"),
+        ("وضعیت", "فایل شرکت (excel-file (1).xlsx) هیچ ردیفی را جمع‌آوری‌شده علامت "
+                  "نزده — هر ۱۱۳۱ ردیف «فعال» است. پس جمع‌آوری‌شده‌ها فقط از شیت "
+                  "«جمع‌آوری» خودمان می‌آید و ۳۴۹ نقطه می‌ماند."),
+        ("استان", "در فایل ما ۱۱۶ نقطه ستون استانشان غلط بود (مثلاً «تهران» با شهر "
+                  "«Zahedan»). استانِ درست از روی شهر و با رأی فایل شرکت اصلاح شد."),
         ("تعداد", f"ملاک: {stats['total']} نقطه — فعال {stats['active']} / "
                   f"جمع‌آوری‌شده {stats['collected']}   "
                   f"(فایل ما: {stats['ours_net']} شبکه + {stats['ours_col']} جمع‌آوری، "

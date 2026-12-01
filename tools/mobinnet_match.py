@@ -26,6 +26,8 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from rapidfuzz import fuzz
+
 import mobinnet_core as M
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -54,12 +56,21 @@ class Point:
     company_sid: str = ""
     company_branch: str = ""
     company_status: str = ""         # ACTIVE / COLLECTED / UNKNOWN
+    company_code: str = ""           # کد شعبه
+    company_wan: str = ""            # WAN IP
+    company_mac: str = ""            # Mac-Address
+    company_addr: str = ""           # آدرس
+    company_kind: str = ""           # نوع کاربری شرکت
+    link_how: str = ""               # چطور به ردیف شرکت وصل شد
     key: str = ""
     flat: str = ""
     fak: str = ""
     cityk: str = ""
     sig: set[str] = field(default_factory=set)
     cod: set[str] = field(default_factory=set)
+    ours_row_extra: list[str] = field(default_factory=list)   # ردیف‌های ما که ادغام شدند
+    company_row_extra: list[int] = field(default_factory=list)  # ردیف‌های شرکت که ادغام شدند
+    link_how: str = ""            # چطور به ردیف شرکت وصل شد
 
     def __post_init__(self):
         self.key = M.name_key(self.name)
@@ -72,6 +83,18 @@ class Point:
     @property
     def status_fa(self) -> str:
         return "جمع‌آوری‌شده" if self.status == "COLLECTED" else "فعال"
+
+    @property
+    def ours_rows_fa(self) -> str:
+        """همهٔ ردیف‌های فایل ما که این نقطه را می‌سازند (با ادغام‌شده‌ها)."""
+        rows = ([self.ours_row] if self.ours_row else []) + list(self.ours_row_extra)
+        return " + ".join(rows) if rows else "—"
+
+    @property
+    def company_rows_fa(self) -> str:
+        rows = ([str(self.company_row)] if self.company_row else []) + \
+               [str(r) for r in self.company_row_extra]
+        return " + ".join(rows) if rows else "—"
 
     @property
     def src_fa(self) -> str:
@@ -139,6 +162,7 @@ def build_master() -> tuple[list[Point], list[M.MasterRow], list[M.CompanyRow], 
     c_by_key: dict[str, list[int]] = defaultdict(list)
     c_by_flat: dict[str, list[int]] = defaultdict(list)
     c_by_fak: dict[str, list[int]] = defaultdict(list)
+    c_by_lan: dict[str, list[int]] = defaultdict(list)
     for i, c in enumerate(comp):
         if c.key:
             c_by_key[c.key].append(i)
@@ -146,15 +170,65 @@ def build_master() -> tuple[list[Point], list[M.MasterRow], list[M.CompanyRow], 
             c_by_flat[c.flat].append(i)
         if c.fak:
             c_by_fak[c.fak].append(i)
+        if c.lan_ip:
+            c_by_lan[c.lan_ip].append(i)
+
+    taken_c: set[int] = set()
+    how: list[str] = [""]   # آخرین مسیر تطبیق
+
+    # ── نگهبان «نام کوتاه‌شده» ──
+    #   `strip_sub_id` عدد انتهایی ≥۴ رقم را به‌عنوان شمارهٔ اشتراک می‌بُرد،
+    #   ولی «melal-doorkari301» عدد سه‌رقمیِ شناسهٔ واحد است؛ بعد از بُردن
+    #   کلید هر دو طرف «doorkari»/«دورکاری» می‌شد و هر مودم دورکاری به
+    #   هر مودم دیگر می‌چسبید. پس اگر کلید هر دو طرف کمتر از ۵ نویسهٔ
+    #   معنادار باشد، این تطبیق پذیرفته نمی‌شود.
+    def _too_thin(a: str, b: str) -> bool:
+        ca = re.sub(r"[^a-zآ-ی]", "", a)
+        cb = re.sub(r"[^a-zآ-ی]", "", b)
+        return len(ca) < 5 or len(cb) < 5
 
     def find_company(o: M.MasterRow) -> int | None:
-        """پیدا کردن ردیف متناظر شرکت برای یک ردیف از فایل ما."""
-        for idx in c_by_fak.get(o.fak, []) if o.fak else []:
+        """پیدا کردن ردیف متناظر شرکت — هر ردیف شرکت فقط یک بار مصرف می‌شود.
+
+        قبلاً یک ردیف شرکت می‌توانست به چند ردیف ما بچسبد (مثلاً
+        «melal-Doorkari-310» به هر سه ردیف دورکاری-309/310/311) و
+        تاریخ و هزینه‌اش سه بار تکرار می‌شد.
+        """
+        def _first(seq):
+            for idx in seq:
+                if idx not in taken_c:
+                    return idx
+            return None
+
+        for pool, mine in ((c_by_fak.get(o.fak, []) if o.fak else [], o.fak),
+                           (c_by_key.get(o.key, []) if o.key else [], o.key),
+                           (c_by_flat.get(o.flat, []) if o.flat else [], o.flat)):
+            idx = _first(pool)
+            if idx is None:
+                continue
+            other = comp[idx].fak if pool and mine is o.fak else (
+                comp[idx].key if mine is o.key else comp[idx].flat)
+            if _too_thin(mine, other):
+                continue
+            taken_c.add(idx)
+            how[0] = ("نام فارسی" if pool is c_by_fak or mine is o.fak
+                      else ("نام لاتین" if mine is o.key else "نام بدون فاصله"))
             return idx
-        for idx in c_by_key.get(o.key, []) if o.key else []:
-            return idx
-        for idx in c_by_flat.get(o.flat, []) if o.flat else []:
-            return idx
+
+        # ── لایهٔ IP: همان LAN IP ──
+        #   فقط IP های عمومی/اختصاصیِ مشتری (6.3.x). استخر 172.16.x
+        #   مودم‌های دورکاری مشترک است و شمارهٔ واحد با شمارهٔ اشتراک
+        #   جابه‌جا می‌شود (doorkari301 ↛ «دورکاری 300»)، پس کنار گذاشته شد.
+        if o.ip and o.ip.startswith("6.3."):
+            for idx in c_by_lan.get(o.ip, []) if o.ip else []:
+                if idx in taken_c:
+                    continue
+                c = comp[idx]
+                if c.kind and o.service and c.kind.lower() != o.service.lower():
+                    continue      # ATM ≠ Cashless ⇒ ریسک، وصل نکن
+                taken_c.add(idx)
+                how[0] = "IP یکسان"
+                return idx
         return None
 
     used_c: set[int] = set()
@@ -168,8 +242,11 @@ def build_master() -> tuple[list[Point], list[M.MasterRow], list[M.CompanyRow], 
         c = comp[ci] if ci is not None else None
         if ci is not None:
             used_c.add(ci)
+        link = how[0] if ci is not None else ""
+        how[0] = ""
         p = Point(
             name=o.name, fa=o.fa, province=M.prov_fa(o.province), city=o.city,
+            link_how=link,
             ip=o.ip, service=o.service, bandwidth=o.bandwidth,
             section=o.section, status="ACTIVE", src="شبکه",
             ours_row=f"{o.sheet}:{o.row}", cost=o.cost,
@@ -177,6 +254,11 @@ def build_master() -> tuple[list[Point], list[M.MasterRow], list[M.CompanyRow], 
             company_sid=c.sid if c else "",
             company_branch=c.branch if c else "",
             company_status=c.status if c else "",
+            company_code=c.sid_code if c else "",
+            company_wan=c.wan_ip if c else "",
+            company_mac=c.mac if c else "",
+            company_addr=c.address if c else "",
+            company_kind=c.kind if c else "",
             collect_date=c.collect_date if c else "",
             install_date=c.first_install if c else "",
         )
@@ -198,8 +280,10 @@ def build_master() -> tuple[list[Point], list[M.MasterRow], list[M.CompanyRow], 
         c = comp[ci] if ci is not None else None
         if ci is not None:
             used_c.add(ci)
+        link = how[0] if ci is not None else ""
+        how[0] = ""
         p = Point(
-            name=o.name, fa=o.fa, ip=o.ip, service=o.service,
+            name=o.name, fa=o.fa, ip=o.ip, service=o.service, link_how=link,
             bandwidth=o.bandwidth, section="جمع‌آوری", status="COLLECTED",
             src="جمع‌آوری", ours_row=f"{o.sheet}:{o.row}",
             collect_date=c.collect_date if c else "",
@@ -208,22 +292,56 @@ def build_master() -> tuple[list[Point], list[M.MasterRow], list[M.CompanyRow], 
             company_sid=c.sid if c else "",
             company_branch=c.branch if c else "",
             company_status=c.status if c else "",
+            company_code=c.sid_code if c else "",
+            company_wan=c.wan_ip if c else "",
+            company_mac=c.mac if c else "",
+            company_addr=c.address if c else "",
+            company_kind=c.kind if c else "",
         )
         if c:
             p.province = M.prov_fa(c.province)
             p.city = c.city
         points.append(p)
 
+    # ── ادغام به‌جای حذف ──
+    #   قاعدهٔ کار: «هیچ ردیفی از فایل ما گم نمی‌شود». وقتی دو ردیف یک نقطه‌اند
+    #   نباید دومی را دور انداخت؛ باید ردیف‌های هر دو در ستون «ردیف در فایل ما»
+    #   بماند و فیلدهای خالی هم‌دیگر را پر کنند.
+    def merge_into(dst: "Point", src: "Point") -> None:
+        for f in ("province", "city", "ip", "service", "bandwidth", "install_date",
+                  "collect_date", "cost", "company_sid", "company_branch"):
+            if not getattr(dst, f) and getattr(src, f):
+                setattr(dst, f, getattr(src, f))
+        if not dst.company_row and src.company_row:
+            dst.company_row = src.company_row
+            dst.company_status = src.company_status
+        # ردیف شرکتِ دومِ همان نقطه را هم نگه دار (نقطه یکی است، ردیف‌ها دو)
+        if src.company_row and src.company_row != dst.company_row:
+            if not hasattr(dst, "company_row_extra"):
+                dst.company_row_extra = []
+            if src.company_row not in dst.company_row_extra:
+                dst.company_row_extra.append(src.company_row)
+        for r in ([src.ours_row] if src.ours_row else []) + \
+                 list(getattr(src, "ours_row_extra", []) or []):
+            if r and r not in dst.ours_row_extra:
+                dst.ours_row_extra.append(r)
+        dst.__post_init__()
+
     # ── B2) درون «جمع‌آوری» هم نام تکراری هست (همان نقطه دو بار ثبت شده) ──
-    seen_key: set[str] = set()
     keep: list[Point] = []
+    seen: dict[str, "Point"] = {}
+    merged_in = 0
     for p in points:
         if p.src == "جمع‌آوری" and p.flat:
-            if p.flat in seen_key:
+            if p.flat in seen:
+                merge_into(seen[p.flat], p)
+                merged_in += 1
                 continue
-            seen_key.add(p.flat)
+            seen[p.flat] = p
         keep.append(p)
     points = keep
+    if merged_in:
+        print(f"  · {merged_in} ردیف تکراری جمع‌آوری در ردیف اولش ادغام شد")
 
     # ── B2) یک نقطه که هم در «شبکه» و هم در «جمع‌آوری» آمده: جمع‌آوری برنده است ──
     #   (اگر همان IP یا همان کلید نام باشد، دو نقطه نیست؛ یک نقطه است که جمع شده)
@@ -246,10 +364,25 @@ def build_master() -> tuple[list[Point], list[M.MasterRow], list[M.CompanyRow], 
         if same:
             drop.append(i)
     if drop:
-        dropped = [points[i] for i in drop]
+        # «شبکه» در «جمع‌آوری» ادغام می‌شود (نه حذف) — ردیف‌های هر دو می‌مانند
+        col_of_key = {p.flat: p for p in points if p.src == "جمع‌آوری" and p.flat}
+        col_of_fak = {p.fak: p for p in points if p.src == "جمع‌آوری" and p.fak}
+        merged_net = 0
+        for i in drop:
+            p = points[i]
+            tgt = (col_of_key.get(p.flat) if p.flat else None) or \
+                  (col_of_fak.get(p.fak) if p.fak else None)
+            if tgt is None:
+                continue          # جایی برای ادغام نیست ⇒ حذفش نکن
+            merge_into(tgt, p)
+            merged_net += 1
+        drop = [i for i, p in enumerate(points)
+                if p.src == "شبکه" and (
+                    (p.flat and p.flat in col_key) or (p.fak and p.fak in col_fak))]
+        if merged_net:
+            print(f"  · {merged_net} ردیف شبکه در ردیف جمع‌آوری‌اش ادغام شد")
         for i in reversed(drop):
             del points[i]
-        print(f"  · {len(dropped)} نقطه که هم «فعال» و هم «جمع‌آوری» بود → جمع‌آوری ثبت شد")
 
     # ── C) نقاط فقط-شرکتی که در فایل ما نیستند ──
     for idx, c in enumerate(comp):
@@ -269,7 +402,8 @@ def build_master() -> tuple[list[Point], list[M.MasterRow], list[M.CompanyRow], 
         else:
             section = "خودپرداز"
         points.append(Point(
-            name=c.sid, fa=c.branch, province=M.prov_fa(c.province),
+            # نام نقطه: ستون «نام نقطه» (کامل‌ترین شکل)، نه «نام شعبه» که کد است
+            name=c.sid, fa="", province=M.prov_fa(c.province),
             city=c.city, bandwidth=c.bandwidth, section=section,
             status="ACTIVE" if c.status != "COLLECTED" else "COLLECTED",
             collect_date=c.collect_date, install_date=c.first_install,
@@ -277,6 +411,19 @@ def build_master() -> tuple[list[Point], list[M.MasterRow], list[M.CompanyRow], 
             src="شرکت", company_row=c.row, company_sid=c.sid,
             company_branch=c.branch, company_status=c.status,
         ))
+
+    # ── تصحیح استان از روی شهر (یادگرفته از فایل شرکت) ──
+    #   در فایل ما ۱۰۰+ نقطه ستون استانشان «تهران» است ولی شهرشان
+    #   «Zahedan»/«Kazerun»/«Karaj» است. ستون شهر درست است، استان نه.
+    city_prov = M.learn_city_province(comp)
+    fixed_prov = 0
+    for p in points:
+        new, changed = M.fix_province(p.province, p.city, city_prov)
+        if changed:
+            p.province = new
+            fixed_prov += 1
+    if fixed_prov:
+        print(f"  · استانِ {fixed_prov} نقطه از روی شهرشان تصحیح شد")
 
     # ── منبع پیش‌فرض برای بخش‌هایی که ستون استان ندارند ──
     #   لینک‌های پرظرفیت و «شبکه اینترنت» همگی مراکز داده/ساختمان‌های مرکزی
