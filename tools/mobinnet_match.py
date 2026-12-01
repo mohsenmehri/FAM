@@ -54,6 +54,12 @@ class Point:
     company_sid: str = ""
     company_branch: str = ""
     company_status: str = ""         # ACTIVE / COLLECTED / UNKNOWN
+    company_code: str = ""           # کد شعبه
+    company_wan: str = ""            # WAN IP
+    company_mac: str = ""            # Mac-Address
+    company_addr: str = ""           # آدرس
+    company_kind: str = ""           # نوع کاربری شرکت
+    link_how: str = ""               # چطور به ردیف شرکت وصل شد
     key: str = ""
     flat: str = ""
     fak: str = ""
@@ -139,6 +145,7 @@ def build_master() -> tuple[list[Point], list[M.MasterRow], list[M.CompanyRow], 
     c_by_key: dict[str, list[int]] = defaultdict(list)
     c_by_flat: dict[str, list[int]] = defaultdict(list)
     c_by_fak: dict[str, list[int]] = defaultdict(list)
+    c_by_lan: dict[str, list[int]] = defaultdict(list)
     for i, c in enumerate(comp):
         if c.key:
             c_by_key[c.key].append(i)
@@ -146,15 +153,65 @@ def build_master() -> tuple[list[Point], list[M.MasterRow], list[M.CompanyRow], 
             c_by_flat[c.flat].append(i)
         if c.fak:
             c_by_fak[c.fak].append(i)
+        if c.lan_ip:
+            c_by_lan[c.lan_ip].append(i)
+
+    taken_c: set[int] = set()
+    how: list[str] = [""]   # آخرین مسیر تطبیق
+
+    # ── نگهبان «نام کوتاه‌شده» ──
+    #   `strip_sub_id` عدد انتهایی ≥۴ رقم را به‌عنوان شمارهٔ اشتراک می‌بُرد،
+    #   ولی «melal-doorkari301» عدد سه‌رقمیِ شناسهٔ واحد است؛ بعد از بُردن
+    #   کلید هر دو طرف «doorkari»/«دورکاری» می‌شد و هر مودم دورکاری به
+    #   هر مودم دیگر می‌چسبید. پس اگر کلید هر دو طرف کمتر از ۵ نویسهٔ
+    #   معنادار باشد، این تطبیق پذیرفته نمی‌شود.
+    def _too_thin(a: str, b: str) -> bool:
+        ca = re.sub(r"[^a-zآ-ی]", "", a)
+        cb = re.sub(r"[^a-zآ-ی]", "", b)
+        return len(ca) < 5 or len(cb) < 5
 
     def find_company(o: M.MasterRow) -> int | None:
-        """پیدا کردن ردیف متناظر شرکت برای یک ردیف از فایل ما."""
-        for idx in c_by_fak.get(o.fak, []) if o.fak else []:
+        """پیدا کردن ردیف متناظر شرکت — هر ردیف شرکت فقط یک بار مصرف می‌شود.
+
+        قبلاً یک ردیف شرکت می‌توانست به چند ردیف ما بچسبد (مثلاً
+        «melal-Doorkari-310» به هر سه ردیف دورکاری-309/310/311) و
+        تاریخ و هزینه‌اش سه بار تکرار می‌شد.
+        """
+        def _first(seq):
+            for idx in seq:
+                if idx not in taken_c:
+                    return idx
+            return None
+
+        for pool, mine in ((c_by_fak.get(o.fak, []) if o.fak else [], o.fak),
+                           (c_by_key.get(o.key, []) if o.key else [], o.key),
+                           (c_by_flat.get(o.flat, []) if o.flat else [], o.flat)):
+            idx = _first(pool)
+            if idx is None:
+                continue
+            other = comp[idx].fak if pool and mine is o.fak else (
+                comp[idx].key if mine is o.key else comp[idx].flat)
+            if _too_thin(mine, other):
+                continue
+            taken_c.add(idx)
+            how[0] = ("نام فارسی" if pool is c_by_fak or mine is o.fak
+                      else ("نام لاتین" if mine is o.key else "نام بدون فاصله"))
             return idx
-        for idx in c_by_key.get(o.key, []) if o.key else []:
-            return idx
-        for idx in c_by_flat.get(o.flat, []) if o.flat else []:
-            return idx
+
+        # ── لایهٔ IP: همان LAN IP ──
+        #   فقط IP های عمومی/اختصاصیِ مشتری (6.3.x). استخر 172.16.x
+        #   مودم‌های دورکاری مشترک است و شمارهٔ واحد با شمارهٔ اشتراک
+        #   جابه‌جا می‌شود (doorkari301 ↛ «دورکاری 300»)، پس کنار گذاشته شد.
+        if o.ip and o.ip.startswith("6.3."):
+            for idx in c_by_lan.get(o.ip, []) if o.ip else []:
+                if idx in taken_c:
+                    continue
+                c = comp[idx]
+                if c.kind and o.service and c.kind.lower() != o.service.lower():
+                    continue      # ATM ≠ Cashless ⇒ ریسک، وصل نکن
+                taken_c.add(idx)
+                how[0] = "IP یکسان"
+                return idx
         return None
 
     used_c: set[int] = set()
@@ -168,8 +225,11 @@ def build_master() -> tuple[list[Point], list[M.MasterRow], list[M.CompanyRow], 
         c = comp[ci] if ci is not None else None
         if ci is not None:
             used_c.add(ci)
+        link = how[0] if ci is not None else ""
+        how[0] = ""
         p = Point(
             name=o.name, fa=o.fa, province=M.prov_fa(o.province), city=o.city,
+            link_how=link,
             ip=o.ip, service=o.service, bandwidth=o.bandwidth,
             section=o.section, status="ACTIVE", src="شبکه",
             ours_row=f"{o.sheet}:{o.row}", cost=o.cost,
@@ -177,6 +237,11 @@ def build_master() -> tuple[list[Point], list[M.MasterRow], list[M.CompanyRow], 
             company_sid=c.sid if c else "",
             company_branch=c.branch if c else "",
             company_status=c.status if c else "",
+            company_code=c.sid_code if c else "",
+            company_wan=c.wan_ip if c else "",
+            company_mac=c.mac if c else "",
+            company_addr=c.address if c else "",
+            company_kind=c.kind if c else "",
             collect_date=c.collect_date if c else "",
             install_date=c.first_install if c else "",
         )
@@ -198,8 +263,10 @@ def build_master() -> tuple[list[Point], list[M.MasterRow], list[M.CompanyRow], 
         c = comp[ci] if ci is not None else None
         if ci is not None:
             used_c.add(ci)
+        link = how[0] if ci is not None else ""
+        how[0] = ""
         p = Point(
-            name=o.name, fa=o.fa, ip=o.ip, service=o.service,
+            name=o.name, fa=o.fa, ip=o.ip, service=o.service, link_how=link,
             bandwidth=o.bandwidth, section="جمع‌آوری", status="COLLECTED",
             src="جمع‌آوری", ours_row=f"{o.sheet}:{o.row}",
             collect_date=c.collect_date if c else "",
@@ -208,6 +275,11 @@ def build_master() -> tuple[list[Point], list[M.MasterRow], list[M.CompanyRow], 
             company_sid=c.sid if c else "",
             company_branch=c.branch if c else "",
             company_status=c.status if c else "",
+            company_code=c.sid_code if c else "",
+            company_wan=c.wan_ip if c else "",
+            company_mac=c.mac if c else "",
+            company_addr=c.address if c else "",
+            company_kind=c.kind if c else "",
         )
         if c:
             p.province = M.prov_fa(c.province)
@@ -277,6 +349,19 @@ def build_master() -> tuple[list[Point], list[M.MasterRow], list[M.CompanyRow], 
             src="شرکت", company_row=c.row, company_sid=c.sid,
             company_branch=c.branch, company_status=c.status,
         ))
+
+    # ── تصحیح استان از روی شهر (یادگرفته از فایل شرکت) ──
+    #   در فایل ما ۱۰۰+ نقطه ستون استانشان «تهران» است ولی شهرشان
+    #   «Zahedan»/«Kazerun»/«Karaj» است. ستون شهر درست است، استان نه.
+    city_prov = M.learn_city_province(comp)
+    fixed_prov = 0
+    for p in points:
+        new, changed = M.fix_province(p.province, p.city, city_prov)
+        if changed:
+            p.province = new
+            fixed_prov += 1
+    if fixed_prov:
+        print(f"  · استانِ {fixed_prov} نقطه از روی شهرشان تصحیح شد")
 
     # ── منبع پیش‌فرض برای بخش‌هایی که ستون استان ندارند ──
     #   لینک‌های پرظرفیت و «شبکه اینترنت» همگی مراکز داده/ساختمان‌های مرکزی

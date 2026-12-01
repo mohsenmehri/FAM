@@ -571,6 +571,20 @@ def point_area(p) -> str:
     return "بدون منطقه"
 
 
+def group_area(g: "NocGroup", city_area: dict[str, str],
+               region_area: dict[str, str]) -> tuple[str, str]:
+    """(Area, شاهد) برای یک گروه NOC — روی نمایندهٔ گروه."""
+    a, ev = area_of_noc(g.primary, city_area, region_area)
+    if a != "بدون منطقه":
+        return a, ev
+    # اگر نمایندهٔ گروه شهر نداشت، بقیهٔ ردیف‌های همان گروه را امتحان کن
+    for r in g.rows:
+        a, ev = area_of_noc(r, city_area, region_area)
+        if a != "بدون منطقه":
+            return a, ev
+    return "بدون منطقه", "—"
+
+
 def area_of_noc(n: M.NocRow, city_area: dict[str, str],
                 region_area: dict[str, str]) -> tuple[str, str]:
     """(Area, شاهد) برای یک ردیف NOC."""
