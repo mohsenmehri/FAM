@@ -26,6 +26,8 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from rapidfuzz import fuzz
+
 import mobinnet_core as M
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -318,7 +320,20 @@ def build_master() -> tuple[list[Point], list[M.MasterRow], list[M.CompanyRow], 
         if same:
             drop.append(i)
     if drop:
+        # اگر تنها بازنمایی همان ردیف شرکت را داریم حذفش نکن؛
+        # ردیف شرکت (با تاریخ/آدرس/LAN IP) باید در ملاک بماند.
+        keep_row = {p.company_row for p in points if p.company_row} - \
+                   {points[i].company_row for i in drop}
+        rescued = 0
+        for i in list(drop):
+            cr = points[i].company_row
+            if cr and cr not in keep_row:
+                drop.remove(i)
+                keep_row.add(cr)
+                rescued += 1
         dropped = [points[i] for i in drop]
+        if rescued:
+            print(f"  · {rescued} ردیف شرکت که تنها بازنمایی نقطه بود حفظ شد")
         for i in reversed(drop):
             del points[i]
         print(f"  · {len(dropped)} نقطه که هم «فعال» و هم «جمع‌آوری» بود → جمع‌آوری ثبت شد")
@@ -341,7 +356,8 @@ def build_master() -> tuple[list[Point], list[M.MasterRow], list[M.CompanyRow], 
         else:
             section = "خودپرداز"
         points.append(Point(
-            name=c.sid, fa=c.branch, province=M.prov_fa(c.province),
+            # نام نقطه: ستون «نام نقطه» (کامل‌ترین شکل)، نه «نام شعبه» که کد است
+            name=c.sid, fa="", province=M.prov_fa(c.province),
             city=c.city, bandwidth=c.bandwidth, section=section,
             status="ACTIVE" if c.status != "COLLECTED" else "COLLECTED",
             collect_date=c.collect_date, install_date=c.first_install,
