@@ -17,9 +17,10 @@
   • دفترچهٔ «نام گره» وجود ندارد؛ همهٔ ردیف‌ها مشتری‌اند.
   • NOC خودش ردیف تکراری دارد ⇒ با group_noc گروه می‌شود.
 
-خروجی:
-  reports/NOC-Mobinnet-Report-<date>.xlsx
-  reports/csv-noc-mobinnet/*.csv
+خروجی (کنار فایل‌های مبین‌نت، نه در reports/):
+  data/Mobinne/NOC-Mobinnet-Report-<date>.xlsx
+  data/Mobinne/NOC-Mobinnet-Simple.xlsx
+  data/Mobinne/csv-noc-mobinnet/*.csv
 """
 from __future__ import annotations
 
@@ -41,7 +42,7 @@ import mobinnet_match as MM
 ROOT = Path(__file__).resolve().parents[1]
 MASTER = ROOT / "data" / "Mobinne" / "mobinnet-melal-from-company.xlsx"
 NOC = ROOT / "data" / "Mobinne" / "mobinnet-noc.xlsx"
-OUTDIR = ROOT / "reports"
+OUTDIR = ROOT / "data" / "Mobinne"
 OUT_CSV = OUTDIR / "csv-noc-mobinnet"
 STAMP = "1405-09-10"
 OUT_XLSX = OUTDIR / f"NOC-Mobinnet-Report-{STAMP}.xlsx"

@@ -43,8 +43,8 @@
 پس این شیت فقط سرصفحه‌هایش را نگه می‌دارد.
 
 خروجی:
-  data/Mobinne/mobinnet-melal-from-company.xlsx
-  reports/Mobinnet-melal-from-company.xlsx
+  data/Mobinne/mobinnet-melal-from-company.xlsx        (نام فنی، برای NOC)
+  data/Mobinne/Mobinnet-melal-from-company.xlsx        (نام تحویلی)
 """
 from __future__ import annotations
 
@@ -64,7 +64,7 @@ ROOT = Path(__file__).resolve().parents[1]
 TEMPLATE = ROOT / "data" / "Mobinne" / "mobinnet-melal.xlsx"
 SRC = ROOT / "data" / "Mobinne" / "excel-file (1).xlsx"
 OUT_DATA = ROOT / "data" / "Mobinne" / "mobinnet-melal-from-company.xlsx"
-OUT_REPORT = ROOT / "reports" / "Mobinnet-melal-from-company.xlsx"
+OUT_REPORT = ROOT / "data" / "Mobinne" / "Mobinnet-melal-from-company.xlsx"
 
 SHEET_NET = "شبکه مبین نت 2"
 SHEET_COL = "14050610جمع آوری مبین نت"
