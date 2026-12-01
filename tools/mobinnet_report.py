@@ -6,7 +6,7 @@
 
 گام ۱: ساختن «فایل درست» از روی دو فایل
    data/Mobinne/mobinnet-melal.xlsx      (فایل ما — جزئیات و نقاطی که شرکت ندارد)
-   data/Mobinne/Mobinnet-compani-.xls    (فایل شرکت — تاریخچهٔ رویداد هر نقطه)
+   data/Mobinne/excel-file (1).xlsx      (فایل شرکت — ۱۹ ستون، تاریخ تحویل + LAN IP)
    →  reports/Mobinnet-melal-from-company.xlsx   (ملاک: هر نقطه با وضعیت واقعی)
 
 گام ۲: مقایسهٔ ملاک با NOC
@@ -148,7 +148,7 @@ def write_master(points) -> None:
         vals = [
             i, p.status_fa, p.section, p.province, p.city, p.name, p.fa,
             p.service, p.ip, p.bandwidth, p.install_date, p.collect_date,
-            p.cost, p.src_fa, p.ours_row, p.company_row or None, p.company_sid,
+            p.cost, p.src_fa, p.ours_rows_fa, p.company_rows_fa, p.company_sid,
             p.company_branch, getattr(p, "company_code", ""),
             getattr(p, "company_wan", ""), getattr(p, "company_mac", ""),
             getattr(p, "company_addr", ""),
@@ -198,7 +198,7 @@ def write_master(points) -> None:
     coll = [p for p in pts if p.status == "COLLECTED"]
     for i, p in enumerate(coll, 1):
         vals = [i, p.province, p.city, p.name, p.fa, p.collect_date,
-                p.src_fa, p.ours_row, p.company_row or None]
+                p.src_fa, p.ours_rows_fa, p.company_rows_fa]
         for j, v in enumerate(vals, 1):
             c = ws2.cell(i + 1, j, v)
             c.font = BODY

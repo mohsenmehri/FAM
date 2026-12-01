@@ -68,6 +68,9 @@ class Point:
     cityk: str = ""
     sig: set[str] = field(default_factory=set)
     cod: set[str] = field(default_factory=set)
+    ours_row_extra: list[str] = field(default_factory=list)   # ردیف‌های ما که ادغام شدند
+    company_row_extra: list[int] = field(default_factory=list)  # ردیف‌های شرکت که ادغام شدند
+    link_how: str = ""            # چطور به ردیف شرکت وصل شد
 
     def __post_init__(self):
         self.key = M.name_key(self.name)
@@ -80,6 +83,18 @@ class Point:
     @property
     def status_fa(self) -> str:
         return "جمع‌آوری‌شده" if self.status == "COLLECTED" else "فعال"
+
+    @property
+    def ours_rows_fa(self) -> str:
+        """همهٔ ردیف‌های فایل ما که این نقطه را می‌سازند (با ادغام‌شده‌ها)."""
+        rows = ([self.ours_row] if self.ours_row else []) + list(self.ours_row_extra)
+        return " + ".join(rows) if rows else "—"
+
+    @property
+    def company_rows_fa(self) -> str:
+        rows = ([str(self.company_row)] if self.company_row else []) + \
+               [str(r) for r in self.company_row_extra]
+        return " + ".join(rows) if rows else "—"
 
     @property
     def src_fa(self) -> str:
@@ -288,16 +303,45 @@ def build_master() -> tuple[list[Point], list[M.MasterRow], list[M.CompanyRow], 
             p.city = c.city
         points.append(p)
 
+    # ── ادغام به‌جای حذف ──
+    #   قاعدهٔ کار: «هیچ ردیفی از فایل ما گم نمی‌شود». وقتی دو ردیف یک نقطه‌اند
+    #   نباید دومی را دور انداخت؛ باید ردیف‌های هر دو در ستون «ردیف در فایل ما»
+    #   بماند و فیلدهای خالی هم‌دیگر را پر کنند.
+    def merge_into(dst: "Point", src: "Point") -> None:
+        for f in ("province", "city", "ip", "service", "bandwidth", "install_date",
+                  "collect_date", "cost", "company_sid", "company_branch"):
+            if not getattr(dst, f) and getattr(src, f):
+                setattr(dst, f, getattr(src, f))
+        if not dst.company_row and src.company_row:
+            dst.company_row = src.company_row
+            dst.company_status = src.company_status
+        # ردیف شرکتِ دومِ همان نقطه را هم نگه دار (نقطه یکی است، ردیف‌ها دو)
+        if src.company_row and src.company_row != dst.company_row:
+            if not hasattr(dst, "company_row_extra"):
+                dst.company_row_extra = []
+            if src.company_row not in dst.company_row_extra:
+                dst.company_row_extra.append(src.company_row)
+        for r in ([src.ours_row] if src.ours_row else []) + \
+                 list(getattr(src, "ours_row_extra", []) or []):
+            if r and r not in dst.ours_row_extra:
+                dst.ours_row_extra.append(r)
+        dst.__post_init__()
+
     # ── B2) درون «جمع‌آوری» هم نام تکراری هست (همان نقطه دو بار ثبت شده) ──
-    seen_key: set[str] = set()
     keep: list[Point] = []
+    seen: dict[str, "Point"] = {}
+    merged_in = 0
     for p in points:
         if p.src == "جمع‌آوری" and p.flat:
-            if p.flat in seen_key:
+            if p.flat in seen:
+                merge_into(seen[p.flat], p)
+                merged_in += 1
                 continue
-            seen_key.add(p.flat)
+            seen[p.flat] = p
         keep.append(p)
     points = keep
+    if merged_in:
+        print(f"  · {merged_in} ردیف تکراری جمع‌آوری در ردیف اولش ادغام شد")
 
     # ── B2) یک نقطه که هم در «شبکه» و هم در «جمع‌آوری» آمده: جمع‌آوری برنده است ──
     #   (اگر همان IP یا همان کلید نام باشد، دو نقطه نیست؛ یک نقطه است که جمع شده)
@@ -320,23 +364,25 @@ def build_master() -> tuple[list[Point], list[M.MasterRow], list[M.CompanyRow], 
         if same:
             drop.append(i)
     if drop:
-        # اگر تنها بازنمایی همان ردیف شرکت را داریم حذفش نکن؛
-        # ردیف شرکت (با تاریخ/آدرس/LAN IP) باید در ملاک بماند.
-        keep_row = {p.company_row for p in points if p.company_row} - \
-                   {points[i].company_row for i in drop}
-        rescued = 0
-        for i in list(drop):
-            cr = points[i].company_row
-            if cr and cr not in keep_row:
-                drop.remove(i)
-                keep_row.add(cr)
-                rescued += 1
-        dropped = [points[i] for i in drop]
-        if rescued:
-            print(f"  · {rescued} ردیف شرکت که تنها بازنمایی نقطه بود حفظ شد")
+        # «شبکه» در «جمع‌آوری» ادغام می‌شود (نه حذف) — ردیف‌های هر دو می‌مانند
+        col_of_key = {p.flat: p for p in points if p.src == "جمع‌آوری" and p.flat}
+        col_of_fak = {p.fak: p for p in points if p.src == "جمع‌آوری" and p.fak}
+        merged_net = 0
+        for i in drop:
+            p = points[i]
+            tgt = (col_of_key.get(p.flat) if p.flat else None) or \
+                  (col_of_fak.get(p.fak) if p.fak else None)
+            if tgt is None:
+                continue          # جایی برای ادغام نیست ⇒ حذفش نکن
+            merge_into(tgt, p)
+            merged_net += 1
+        drop = [i for i, p in enumerate(points)
+                if p.src == "شبکه" and (
+                    (p.flat and p.flat in col_key) or (p.fak and p.fak in col_fak))]
+        if merged_net:
+            print(f"  · {merged_net} ردیف شبکه در ردیف جمع‌آوری‌اش ادغام شد")
         for i in reversed(drop):
             del points[i]
-        print(f"  · {len(dropped)} نقطه که هم «فعال» و هم «جمع‌آوری» بود → جمع‌آوری ثبت شد")
 
     # ── C) نقاط فقط-شرکتی که در فایل ما نیستند ──
     for idx, c in enumerate(comp):
