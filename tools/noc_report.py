@@ -53,9 +53,10 @@ OUT_XLSX = OUTDIR / f"NOC-Report-{STAMP}.xlsx"
 AREA_PROVINCES = {
     "Area 1": ["خراسان رضوی", "خراسان جنوبی", "خراسان شمالی", "گلستان",
                "رضوی", "سیستان و بلوچستان"],          # ← سیستان در NOC هست ولی در فهرست شما نبود
-    "Area 2": ["تهران", "البرز"],
+    "Area 2": ["تهران"],
     "Area 3": ["خوزستان", "اردبیل", "آذربایجان شرقی", "آذربایجان غربی", "کرمانشاه",
-               "ایلام", "کردستان", "همدان", "مرکزی", "لرستان", "قم", "قزوین", "زنجان"],
+               "ایلام", "کردستان", "همدان", "مرکزی", "لرستان", "قم", "قزوین", "زنجان",
+               "البرز"],
     "Area 4": ["اصفهان", "چهارمحال و بختیاری", "یزد", "کرمان", "هرمزگان", "فارس",
                "بوشهر", "کهگیلویه و بویراحمد", "سمنان", "مازندران", "گیلان"],
 }
@@ -99,6 +100,24 @@ CITY_TO_PROV = {
     "marvdasht": "فارس", "kazeron": "فارس", "sepan shahr": "اصفهان", "sepahan shahr": "اصفهان",
     "firozabad": "فارس", "gonbad": "گلستان", "gorgan ": "گلستان", "neka": "مازندران",
     "chaharmahal": "چهارمحال و بختیاری", "charmahal": "چهارمحال و بختیاری",
+    "garmsar": "سمنان", "malayer": "همدان", "esfarayen": "خراسان شمالی",
+    "qochan": "خراسان رضوی", "sabzevar": "خراسان رضوی", "neyshabur": "خراسان رضوی",
+    "neyshabor": "خراسان رضوی", "kashmar": "خراسان رضوی", "gonabad": "خراسان رضوی",
+    "torbat": "خراسان رضوی", "dargaz": "خراسان رضوی", "quchan": "خراسان رضوی",
+    "bojnurd": "خراسان شمالی", "shirvan": "خراسان شمالی", "gorgan": "گلستان",
+    "gonbad": "گلستان", "zahedan": "سیستان و بلوچستان", "zabol": "سیستان و بلوچستان",
+    "shahrud": "سمنان", "damghan": "سمنان", "semnan": "سمنان", "shahrood": "سمنان",
+    "araz": "قزوین", "takestan": "قزوین", "abhar": "زنجان", "khoramdare": "زنجان",
+    "arak": "مرکزی", "saveh": "مرکزی", "save": "مرکزی", "khomein": "مرکزی",
+    "dezful": "خوزستان", "shoshtar": "خوزستان", "ahvaz": "خوزستان", "behbahan": "خوزستان",
+    "borujerd": "لرستان", "aligudarz": "لرستان", "khorramabad": "لرستان", "dorud": "لرستان",
+    "hamedan": "همدان", "malayer": "همدان", "nahavand": "همدان", "tuyserkan": "همدان",
+    "maraghe": "آذربایجان شرقی", "tabriz": "آذربایجان شرقی", "marand": "آذربایجان شرقی",
+    "urmia": "آذربایجان غربی", "khoy": "آذربایجان غربی", "maku": "آذربایجان غربی",
+    "ardabil": "اردبیل", "khalkhal": "اردبیل", "meshkinshahr": "اردبیل", "parsabad": "اردبیل",
+    "ilam": "ایلام", "kermanshah": "کرمانشاه", "sanandaj": "کردستان", "qorveh": "کردستان",
+    "qom": "قم", "ghom": "قم", "zanjan": "زنجان", "qazvin": "قزوین", "ghazvin": "قزوین",
+    "karaj": "البرز", "eshtehard": "البرز", "nazarabad": "البرز", "savojbolagh": "البرز",
 }
 
 STOP = {
@@ -146,7 +165,8 @@ def base_name(s: str) -> str:
 
 
 def city_suffix(s: str) -> str:
-    m = re.search(r"-{2,}\s*(.+?)\s*-\s*(DSL|ATM)\s*ASIATECH\s*$", s, re.I)
+    """شهر از پسوند: هم «--City-DSL ASIATECH» و هم «-City-DSL ASIATECH»"""
+    m = re.search(r"-{1,}\s*([^-]+?)\s*-\s*(DSL|ATM)\s*ASIATECH\s*$", s, re.I)
     return m.group(1).strip() if m else ""
 
 
@@ -311,6 +331,56 @@ TH_REVIEW = 0.60
 TH_WEAK = 0.45     # زیر این، قطعاً حذف
 
 
+# شهرهای فارسی → استان (از فایل ملاک ساخته می‌شود)
+_CITY_FA_INDEX: dict[str, str] | None = None
+
+
+def city_fa_index() -> dict[str, str]:
+    """نقشهٔ شهر فارسی → استان، از خود فایل ملاک."""
+    global _CITY_FA_INDEX
+    if _CITY_FA_INDEX is not None:
+        return _CITY_FA_INDEX
+    idx: dict[str, str] = {}
+    try:
+        import openpyxl
+        wb = openpyxl.load_workbook(MASTER, data_only=True)
+        ws = wb["شبکه آسیاتک2"]
+        for r in range(2, ws.max_row + 1):
+            prov = norm(ws.cell(r, 2).value)
+            city = norm(ws.cell(r, 3).value)
+            if prov and city and len(city) >= 3:
+                idx.setdefault(city, re.sub(r"\s*-\s*BOT\s*$", "", prov, flags=re.I).strip())
+        wb.close()
+    except Exception:
+        pass
+    _CITY_FA_INDEX = idx
+    return idx
+
+
+def area_from_name(raw: str) -> str:
+    """حدس منطقه از نام خام: شهر فارسی داخل نام یا شهر لاتین داخل پسوند."""
+    low = raw.lower()
+    # ۱) پسوند لاتین --City
+    c = city_suffix(raw)
+    if c:
+        p = CITY_TO_PROV.get(c.strip().lower())
+        if p:
+            return PROV_TO_AREA.get(p, "")
+    # ۲) شهر لاتین داخل نام (مثل -Garmsar-DSL، Malayer، Semnan)
+    for city, prov in sorted(CITY_TO_PROV.items(), key=lambda kv: -len(kv[0])):
+        if city and len(city) >= 4 and re.search(rf"(?<![a-z]){re.escape(city)}(?![a-z])", low):
+            a = PROV_TO_AREA.get(prov, "")
+            if a:
+                return a
+    # ۳) شهر فارسی داخل نام (مثل «قوچان»، «شیراز»)
+    for city, prov in sorted(city_fa_index().items(), key=lambda kv: -len(kv[0])):
+        if city in raw:
+            a = PROV_TO_AREA.get(prov, "")
+            if a:
+                return a
+    return ""
+
+
 def NOC_AREA(n: "NocRow", fallback_prov: str = "") -> str:
     """
     منطقهٔ یک ردیف NOC:
@@ -319,6 +389,10 @@ def NOC_AREA(n: "NocRow", fallback_prov: str = "") -> str:
     """
     sh = n.sheet.strip()
     if sh in AREA_PROVINCES:
+        # شیت Area معتبر است مگر اینکه نام، شهرِ منطقهٔ دیگری را نشان دهد
+        a2 = area_from_name(n.raw)
+        if a2 and a2 != sh:
+            return a2
         return sh
     if n.city:
         p = CITY_TO_PROV.get(n.city.strip().lower())
@@ -326,8 +400,11 @@ def NOC_AREA(n: "NocRow", fallback_prov: str = "") -> str:
             return PROV_TO_AREA.get(p, "؟")
     if fallback_prov:
         p = re.sub(r"\s*-\s*BOT\s*$", "", fallback_prov, flags=re.I).strip()
-        return PROV_TO_AREA.get(p, "؟")
-    return "نامشخص"
+        a = PROV_TO_AREA.get(p, "")
+        if a:
+            return a
+    a = area_from_name(n.raw)
+    return a or "نامشخص"
 
 
 def load() -> tuple[list[Master], list[NocRow]]:
