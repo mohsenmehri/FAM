@@ -1,7 +1,7 @@
 // This source code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
 //@version=6
 // ═══════════════════════════════════════════════════════════════════════════════
-//  Wolf M-A  v4.1.3  |  Crypto & Gold      (نسخهٔ اصلاح‌شده و تست‌شده — بر پایهٔ v4.1.2)
+//  Wolf M-A  v4.2  |  Crypto & Gold        (ارتقای دقت موتور شکست ساختار و نقاط فیبوناچی)
 // ───────────────────────────────────────────────────────────────────────────────
 //  وضعیت نسخهٔ ۴.۱.۱ (نسبت به v4):
 //   • ماکرو ستون‌های TF: هر ستون پرچم‌های ماکرو خودِ تایم‌فریم را دارد
@@ -38,11 +38,20 @@
 //   • رفع off-by-one در f_safeHigh/Low، تلورانس پیش‌فرض eqHighTolerance (0.05%)، شرط Be Careful طلا
 //   • اصلاح بازنشانی بی‌پایان structChaseBars + var برای آرایه‌های فیبوناچی + مختصات na برای pool مخفی
 //   • آلرت‌های edge-triggered با محافظ na روی atrValue؛ حذف کد مرده و اصلاح تایپوها
+//  نسخهٔ ۴.۲ (دقت بالای شکست ساختار SMC و نقاط لنگر فیبوناچی):
+//   • موتور یکپارچهٔ O(1) شکست ساختار (f_stepStructure) بدون پنجرهٔ کور Len=25 و بدون حلقهٔ ۵۰۰تایی
+//   • حذف BOSهای کاذبِ کندل‌های متوالی در یک لگ (تأیید پولبک واقعی: زمان + شکست کندل سقف/کف + عمق % و ATR)
+//   • اصلاح شکست بدنه به close واقعی (حذف max(open,close) برای جلوگیری از BOS کاذب روی گپ و ریجکشن)
+//   • ردیابی دقیقِ Strong Swing (لنگر 1.0 فیبو) بین سوئینگ شکسته‌شده و کندل شکست (حتی در لگ‌های > ۵۰۰ کندل)
+//   • دو حالت ساختار (SMC Dealing Range و Confirmed Pivot Strict) + تفکیک سوییپ نقدینگی (×) از BOS
+//   • سه حالت لنگر فیبوناچی (Dealing Range، Confirmed Swings Only، Major Pivot ZigZag) + انتخاب Wick/Body
+//   • خط راهنمای مورّب و نقاط دقیق لنگر 1.0 ★ و 0.0 روی کندل واقعی + همگام‌سازی کامل چارت با ۴ تایم‌فریم جدول
+//   • افزودن ۴ alertcondition تأییدشده برای BOS و CHoCH صعودی/نزولی + پولیش نام _curTxtCol و prevMarket
 //  یادداشت: روی نمادهای طلای ۲۴/۷ (مثل PAXG/XAUT) در آخر هفته که DXY/US10Y/VIX بسته‌اند،
 //  دادهٔ فلت‌فیل‌شده باعث صاف‌شدن EMA می‌شود (ذاتیِ تفاوت ساعت بازارها).
 
 // ═══════════════════════════════════════════════════════════════
-indicator('Wolf M-A v4.1.3 | Crypto & Gold', overlay = true, max_bars_back = 700,
+indicator('Wolf M-A v4.2 | Crypto & Gold', overlay = true, max_bars_back = 700,
      max_lines_count = 500, max_labels_count = 500, max_boxes_count = 500,
      dynamic_requests = false)
 
@@ -98,8 +107,9 @@ confirmOnClose = input.bool(true, '✅ تأیید روی بسته شدن کند�
 // ═══════════════════════════════════════════════════════════════
 //                    CONSTANTS
 // ═══════════════════════════════════════════════════════════════
-MAX_HIST    = 500          // بیشینهٔ عمق تاریخ برای سطوح ساختار (کاهش حافظه)
-MAX_FVG_CNT = 20
+MAX_HIST      = 500          // بیشینهٔ عمق تاریخ برای OB
+MAX_DRAW_HIST = 4500         // بیشینهٔ فاصلهٔ رسم خط با xloc.bar_index (زیر سقف ۹۹۹۹ تریدینگ‌ویو)
+MAX_FVG_CNT   = 20
 
 // ═══════════════════════════════════════════════════════════════
 //   تابع کمکی سبک (باید قبل از ورودی‌های استایل تعریف شود)
@@ -120,23 +130,37 @@ structLookback = input.int(10, 'Structure Lookback', group = 'Trend Engine', min
 isFvgToShow            = input.bool(true,                        'Display FVG',          group = 'Fair Value Gap')
 bullishFvgColor        = input.color(color.new(color.green, 50), 'Bullish FVG Color',    group = 'Fair Value Gap')
 bearishFvgColor        = input.color(color.new(color.red,   50), 'Bearish FVG Color',    group = 'Fair Value Gap')
-fvgHistoryNbr          = input.int(5,                            'Number of FVG',        minval = 1, maxval = 20, group = 'Fair Value Gap')
+fvgHistoryNbr          = input.int(5,                            'Number of FVG',        minval = 1, maxval = 20, group = 'Fair Value Gap',
+     tooltip = 'تعداد FVGهای فعال اخیر که نگه داشته می‌شوند؛ در تایم‌فریم‌های بالا می‌توانید بیشتر بگذارید')
 isMitigatedFvgToReduce = input.bool(false,                       'Reduce mitigated FVG', group = 'Fair Value Gap')
 
 // ═══════════════════════════════════════════════════════════════
 //                    DISPLACEMENT / STRUCTURE INPUTS
 // ═══════════════════════════════════════════════════════════════
-useDisplacementFilter = input.bool(false, 'Use Displacement Filter', group = 'Structures', inline = 'disp')
-displacementMult      = input.float(1.5,  'ATR Multiplier',          group = 'Structures', inline = 'disp', minval = 0.1, step = 0.1)
-atrLen                = input.int(14,     'ATR Length',               group = 'Structures', inline = 'disp', minval = 1, maxval = 200)
-useBreakQuality       = input.bool(false, 'استفاده از Break Quality', group = 'Structures', inline = 'bq')
-breakQualityThresh    = input.float(0.3,  'حداقل Break Strength',     group = 'Structures', inline = 'bq', minval = 0.0, step = 0.05)
+structMethod            = input.string('SMC Dealing Range', 'Structure Detection Mode',
+     options = ['SMC Dealing Range', 'Confirmed Pivot (Strict)'], group = 'Structures',
+     tooltip = 'SMC Dealing Range: سریع و دقیق با تأیید پولبک واقعی (IDM + عمق % و ATR) | Confirmed Pivot: فقط با فراکتال پیوت متقارن چپ/راست')
+structPivotLen          = input.int(5,    'Swing Pivot Length',     minval = 2, maxval = 100, group = 'Structures',
+     tooltip = 'طول پیوت برای مقداردهی اولیه ساختار، حالت Confirmed Pivot (Strict) و فیبوناچی Major Pivot (ZigZag)')
+structPbBars            = input.int(2,    'Min Pullback Bars',      minval = 1, maxval = 30,  group = 'Structures',
+     tooltip = 'حداقل تعداد کندل پس از ثبت سقف/کف جدید پیش از تأیید آن به‌عنوان هدف BOS (جلوگیری از BOS کاذب در کندل‌های متوالی)')
+structMinPbPct          = input.float(15.0, 'Min Pullback % of Leg', minval = 0.0, maxval = 60.0, step = 1.0, group = 'Structures',
+     tooltip = 'حداقل درصد اصلاح نسبت به طول لگ فعلی برای تأیید پولبک واقعی (پیشنهادی ۱۵ تا ۲۳.۶ درصد)')
+structMinPbAtr          = input.float(0.5,  'Min Pullback (ATR)',    minval = 0.0, maxval = 5.0,  step = 0.1, group = 'Structures',
+     tooltip = 'حداقل عمق اصلاح بر حسب ATR برای حذف نویزهای ریز در بازارهای فشرده')
+useDisplacementFilter   = input.bool(false, 'Use Displacement Filter', group = 'Structures', inline = 'disp')
+displacementMult        = input.float(1.5,  'ATR Multiplier',          group = 'Structures', inline = 'disp', minval = 0.1, step = 0.1)
+atrLen                  = input.int(14,     'ATR Length',               group = 'Structures', inline = 'disp', minval = 1, maxval = 200)
+useBreakQuality         = input.bool(false, 'استفاده از Break Quality', group = 'Structures', inline = 'bq')
+breakQualityThresh      = input.float(0.3,  'حداقل Break Strength',     group = 'Structures', inline = 'bq', minval = 0.0, step = 0.05)
 
-Len                     = input.int(25,    'Structure Pivot Length', minval = 2, maxval = 500, group = 'Structures',
-     tooltip = 'بازهٔ جست‌وجوی سقف/کف ساختار جدید پس از هر BOS/CHoCH (قبلاً با نام len FVG بود)')
-isStructBodyCandleBreak = input.bool(true, 'Break with candle body', group = 'Structures')
-structChaseBars         = input.int(3,     'Structure Chase Bars',   group = 'Structures', minval = 1, maxval = 20,
-     tooltip = 'سطح ساختار حداکثر تا این تعداد کندل پس از تشکیل ساق، «تعقیب» می‌شود (از مبدأ ثابت ساق)')
+isStructBodyCandleBreak = input.bool(true,  'Break with candle close',  group = 'Structures',
+     tooltip = 'فعال: شکست ساختار فقط با بسته شدن کندل (close) تأیید می‌شود و شدوها سوییپ نقدینگی محسوب می‌شوند | غیرفعال: شکست با شدو')
+sweepUpdatesTarget      = input.bool(false, 'Sweep shifts BOS target',  group = 'Structures',
+     tooltip = 'در حالت سخت‌گیرانهٔ ICT، اگر شدو سقف/کف را بزند و close داخل برگردد، سطح BOS به نوک شدوی سوییپ منتقل می‌شود (Strong Swing حفظ می‌شود)')
+showSweepMarks          = input.bool(true,  'Show Liquidity Sweep (×)', group = 'Structures',
+     tooltip = 'نمایش علامت × روی شدوهایی که هدف BOS را زده‌اند اما کندل داخل بسته شده است')
+sweepMarkColor          = input.color(color.orange, 'Sweep Mark Color', group = 'Structures')
 isCurrentStructToShow   = input.bool(true, 'Display current structure', group = 'Structures')
 bullishBosColor         = input.color(color.silver, 'Bullish BOS Color',       group = 'Structures')
 bearishBosColor         = input.color(color.silver, 'Bearish BOS Color',       group = 'Structures')
@@ -169,6 +193,13 @@ liqMaxCount     = input.int(5,       'Max Liquidity Levels',       group = 'Liqu
 // ═══════════════════════════════════════════════════════════════
 //                    FIBONACCI INPUTS
 // ═══════════════════════════════════════════════════════════════
+fiboAnchorMode      = input.string('Dealing Range (SMC)', 'Fibo Anchor Mode',
+     options = ['Dealing Range (SMC)', 'Confirmed Swings Only', 'Major Pivot (ZigZag)'], group = 'Structure Fibonacci',
+     tooltip = 'Dealing Range: از Strong Swing (1.0) تا بالاترین/پایین‌ترین نقطهٔ دقیق لگ فعلی (0.0) | Confirmed Swings: فقط پس از تأیید پولبک روی 0.0 جابه‌جا می‌شود | Major Pivot: پیوت‌های متناوب ZigZag')
+fiboPriceSource     = input.string('Wick', 'Fibo Anchor Source', options = ['Wick', 'Body'], group = 'Structure Fibonacci',
+     tooltip = 'Wick: دقیق‌ترین نوک شدو (high/low) | Body: بدنهٔ کندل (حذف شدوهای خبری)')
+showFiboAnchorGuide = input.bool(true, 'Show Anchor Diagonal & Points (1.0 → 0.0)', group = 'Structure Fibonacci',
+     tooltip = 'رسم خط راهنمای مورّب و نقاط دقیق روی دو کندل مبدأ (1.0 ★) و انتها (0.0) فیبوناچی')
 nn = input.int(3, 'Label Offset (bars)', minval = 0, maxval = 100, group = 'Structure Fibonacci', inline = 'Fasele')
 
 fibo1Value  = input.float(1.618, '', group = 'Structure Fibonacci', inline = 'Fibo1')
@@ -315,34 +346,6 @@ ticker4TFCustom = input.timeframe('1D', 'Time 4', display = display.none)
 //   و بتوانند داخل کانتکست request.security اجرا شوند.
 // ═══════════════════════════════════════════════════════════════════════════════
 
-get_structure_highest_bar(lookback) =>
-    int idx = 0
-    _lb = math.min(lookback, math.min(bar_index, MAX_HIST))
-    _lb := math.max(_lb, 1)
-    maxBar = ta.highestbars(high, _lb)
-    float bestHigh = na
-    for i = 0 to _lb - 1
-        if i + 2 <= _lb
-            if high[i+1] > high[i+2] and high[i] <= high[i+1] and (i+1)*-1 >= maxBar
-                if na(bestHigh) or high[i+1] >= bestHigh
-                    bestHigh := high[i+1]
-                    idx := (i+1)*-1
-    idx == 0 ? maxBar : idx
-
-get_structure_lowest_bar(lookback) =>
-    int idx = 0
-    _lb = math.min(lookback, math.min(bar_index, MAX_HIST))
-    _lb := math.max(_lb, 1)
-    minBar = ta.lowestbars(low, _lb)
-    float bestLow = na
-    for i = 0 to _lb - 1
-        if i + 2 <= _lb
-            if low[i+1] < low[i+2] and low[i] >= low[i+1] and (i+1)*-1 >= minBar
-                if na(bestLow) or low[i+1] <= bestLow
-                    bestLow := low[i+1]
-                    idx := (i+1)*-1
-    idx == 0 ? minBar : idx
-
 getTFLabel(string tf) =>
     string _t = tf == '' ? timeframe.period : tf
     float _mins = str.tonumber(_t)
@@ -357,25 +360,821 @@ getTFLabel(string tf) =>
 currentTF      = timeframe.period
 currentTFLabel = getTFLabel(currentTF)
 
-f_safeHigh(_offset) =>
-    _o = math.min(math.max(_offset, 0), MAX_HIST)
-    _o <= bar_index ? high[_o] : high
-
-f_safeLow(_offset) =>
-    _o = math.min(math.max(_offset, 0), MAX_HIST)
-    _o <= bar_index ? low[_o] : low
-
 f_safeDiv(float _num, float _den) =>
     (not na(_den) and _den > 0.0) ? _num / _den : 0.0
 
-f_clampStartIdx(_idx) =>
-    math.max(_idx, bar_index - MAX_HIST)
+f_clampDrawIdx(int _idx) =>
+    math.max(math.max(_idx, 0), bar_index - MAX_DRAW_HIST)
 
 _norm(v) => (v - 0.5) * 2.0
 
-// ── قاعدهٔ تعقیب سطح ساختار (قبلاً هاردکد «۳ کندل» بود)
-f_canChaseStructure(int _startIdx) =>
-    _startIdx <= 0 or not isStructBodyCandleBreak or (bar_index - _startIdx) <= structChaseBars
+// ═══════════════════════════════════════════════════════════════════════════════
+//   f_stepStructure() — موتور یکپارچه و O(1) شکست ساختار SMC و لنگر دقیق فیبوناچی
+//   • مشترک بین چارت و هر ۴ تایم‌فریم جدول (بدون متغیر global قابل‌تغییر و بدون حلقه ۵۰۰تایی)
+//   • در هر کندل دقیق‌ترین Strong Swing (لنگر 1.0) و Live Extreme (لنگر 0.0) را حفظ می‌کند
+//   • brkEvent: 0=هیچ | 1=Bear BOS | -1=Bear CHoCH | 2=Bull BOS | -2=Bull CHoCH | 3=Init Bull | -3=Init Bear
+//   • sweepEvent: 0=هیچ | 1=سوییپ سقف | -1=سوییپ کف (شدو بیرون، close داخل)
+// ═══════════════════════════════════════════════════════════════════════════════
+f_stepStructure(float _atr, bool _disp, float _rv, float _imp) =>
+    float _ph = ta.pivothigh(high, structPivotLen, structPivotLen)
+    float _pl = ta.pivotlow(low,   structPivotLen, structPivotLen)
+
+    float _hi   = high
+    float _lo   = low
+    float _bHi  = math.max(open, close)
+    float _bLo  = math.min(open, close)
+    float _atrE = (not na(_atr) and _atr > 0.0) ? _atr : 0.0
+    float _upSrc = isStructBodyCandleBreak ? close : _hi
+    float _dnSrc = isStructBodyCandleBreak ? close : _lo
+    float _minPbFrac = structMinPbPct / 100.0
+    bool  _isPivotMode = structMethod == 'Confirmed Pivot (Strict)'
+
+    // ── وضعیت پایدار این کانتکست (0=بدون ساختار، 1=نزولی، 2=صعودی)
+    var int   _sDir       = 0
+    // ردیاب پیوت‌های اولیه پیش از اولین شکست معتبر
+    var float _initH      = na
+    var int   _initHi     = 0
+    var float _initLowH   = na
+    var int   _initLowHi  = 0
+    var float _initLowHB  = na
+    var float _initPostH  = na
+    var int   _initPostHi = 0
+    var float _initPostHO = na
+    var float _initPostHB = na
+    var float _initRetrH  = na
+    var int   _initRetrHi = 0
+    var float _initRetrHB = na
+
+    var float _initL      = na
+    var int   _initLi     = 0
+    var float _initHiL    = na
+    var int   _initHiLi   = 0
+    var float _initHiLB   = na
+    var float _initPostL  = na
+    var int   _initPostLi = 0
+    var float _initPostLO = na
+    var float _initPostLB = na
+    var float _initRetrL  = na
+    var int   _initRetrLi = 0
+    var float _initRetrLB = na
+
+    // ردیاب دقیق Dealing Range فعال (O(1) بدون محدودیت طول لگ)
+    var float _strongP      = na
+    var int   _strongIdx    = 0
+    var float _strongBody   = na
+    var float _legP         = na
+    var int   _legIdx       = 0
+    var float _legBarOpp    = na
+    var float _legBody      = na
+
+    var bool  _weakConf     = false
+    var float _bosTgt       = na
+    var int   _bosTgtIdx    = 0
+    var bool  _sweptFlag    = false
+
+    var float _pbP          = na
+    var int   _pbIdx        = 0
+    var float _pbBody       = na
+    var float _postPbP      = na
+    var int   _postPbIdx    = 0
+    var float _postPbOpp    = na
+    var float _postPbBody   = na
+    var float _postRetr     = na
+    var int   _postRetrIdx  = 0
+    var float _postRetrBody = na
+
+    // ردیاب دقیقِ اکستریم مخالفِ پس از _legIdx (برای دقت ۱۰۰٪ لنگر 0.0 حتی وقتی CHoCH قبلاً سوییپ شده باشد)
+    var float _slOpp        = na
+    var int   _slOppIdx     = 0
+    var float _slOppBar     = na
+    var float _slOppBody    = na
+    var float _slBack       = na
+    var int   _slBackIdx    = 0
+    var float _slBackBody   = na
+
+    int   _brkEvent   = 0
+    int   _brkFromIdx = 0
+    float _brkPrice   = na
+    int   _sweepEvt   = 0
+    float _sweepPrice = na
+
+    // قدرت شکست نسبت به سطح فعال (هم برای Break Quality و هم Bias)
+    float _upRef = _sDir == 2 ? (_weakConf ? _bosTgt : _legP) : _sDir == 1 ? _strongP : _initH
+    float _dnRef = _sDir == 1 ? (_weakConf ? _bosTgt : _legP) : _sDir == 2 ? _strongP : _initL
+    float _upStr = not na(_upRef) ? f_safeDiv(math.max(0.0, _upSrc - _upRef), _atr) * math.min(_rv, 2.0) * math.min(_imp, 2.0) : 0.0
+    float _dnStr = not na(_dnRef) ? f_safeDiv(math.max(0.0, _dnRef - _dnSrc), _atr) * math.min(_rv, 2.0) * math.min(_imp, 2.0) : 0.0
+
+    bool _bosOk = not useDisplacementFilter or _disp
+    bool _upOk  = not useBreakQuality or _upStr >= breakQualityThresh
+    bool _dnOk  = not useBreakQuality or _dnStr >= breakQualityThresh
+
+    if _sDir == 0
+        // به‌روزرسانی ردیاب بین آخرین پیوت تأییدشده و کندل فعلی
+        if not na(_initH)
+            if _lo <= _initLowH
+                _initLowH := _lo
+                _initLowHi := bar_index
+                _initPostH := _hi
+                _initPostHi := bar_index
+                _initPostHO := _lo
+                _initPostHB := _bHi
+                _initRetrH := _lo
+                _initRetrHi := bar_index
+                _initRetrHB := _bLo
+            else
+                if _hi >= _initPostH
+                    _initPostH := _hi
+                    _initPostHi := bar_index
+                    _initPostHO := _lo
+                    _initRetrH := _lo
+                    _initRetrHi := bar_index
+                    _initRetrHB := _bLo
+                else if _lo <= _initRetrH
+                    _initRetrH := _lo
+                    _initRetrHi := bar_index
+                _initRetrHB := math.min(_initRetrHB, _bLo)
+                _initPostHB := math.max(_initPostHB, _bHi)
+            _initLowHB := math.min(_initLowHB, _bLo)
+
+        if not na(_initL)
+            if _hi >= _initHiL
+                _initHiL := _hi
+                _initHiLi := bar_index
+                _initPostL := _lo
+                _initPostLi := bar_index
+                _initPostLO := _hi
+                _initPostLB := _bLo
+                _initRetrL := _hi
+                _initRetrLi := bar_index
+                _initRetrLB := _bHi
+            else
+                if _lo <= _initPostL
+                    _initPostL := _lo
+                    _initPostLi := bar_index
+                    _initPostLO := _hi
+                    _initRetrL := _hi
+                    _initRetrLi := bar_index
+                    _initRetrLB := _bHi
+                else if _hi >= _initRetrL
+                    _initRetrL := _hi
+                    _initRetrLi := bar_index
+                _initRetrLB := math.max(_initRetrLB, _bHi)
+                _initPostLB := math.min(_initPostLB, _bLo)
+            _initHiLB := math.max(_initHiLB, _bHi)
+
+        if not na(_ph)
+            int _cIdx = bar_index - structPivotLen
+            _initH  := _ph
+            _initHi := _cIdx
+            float _ml = low[structPivotLen]
+            int   _mli = _cIdx
+            float _mlb = math.min(open[structPivotLen], close[structPivotLen])
+            float _phAfter = high[structPivotLen]
+            int   _phAfterI = _cIdx
+            float _phAfterO = low[structPivotLen]
+            float _phAfterB = math.max(open[structPivotLen], close[structPivotLen])
+            float _rAfter = low[structPivotLen]
+            int   _rAfterI = _cIdx
+            float _rAfterB = _mlb
+            for _step = 1 to structPivotLen
+                int _k = structPivotLen - _step
+                int _bi = bar_index - _k
+                float _lk = low[_k]
+                float _hk = high[_k]
+                float _blk = math.min(open[_k], close[_k])
+                float _bhk = math.max(open[_k], close[_k])
+                if _lk <= _ml
+                    _ml := _lk
+                    _mli := _bi
+                    _phAfter := _hk
+                    _phAfterI := _bi
+                    _phAfterO := _lk
+                    _phAfterB := _bhk
+                    _rAfter := _lk
+                    _rAfterI := _bi
+                    _rAfterB := _blk
+                else
+                    if _hk >= _phAfter
+                        _phAfter := _hk
+                        _phAfterI := _bi
+                        _phAfterO := _lk
+                        _rAfter := _lk
+                        _rAfterI := _bi
+                        _rAfterB := _blk
+                    else if _lk <= _rAfter
+                        _rAfter := _lk
+                        _rAfterI := _bi
+                    _rAfterB := math.min(_rAfterB, _blk)
+                    _phAfterB := math.max(_phAfterB, _bhk)
+                _mlb := math.min(_mlb, _blk)
+            _initLowH := _ml
+            _initLowHi := _mli
+            _initLowHB := _mlb
+            _initPostH := _phAfter
+            _initPostHi := _phAfterI
+            _initPostHO := _phAfterO
+            _initPostHB := _phAfterB
+            _initRetrH := _rAfter
+            _initRetrHi := _rAfterI
+            _initRetrHB := _rAfterB
+
+        if not na(_pl)
+            int _cIdx = bar_index - structPivotLen
+            _initL  := _pl
+            _initLi := _cIdx
+            float _mh = high[structPivotLen]
+            int   _mhi = _cIdx
+            float _mhb = math.max(open[structPivotLen], close[structPivotLen])
+            float _plAfter = low[structPivotLen]
+            int   _plAfterI = _cIdx
+            float _plAfterO = high[structPivotLen]
+            float _plAfterB = math.min(open[structPivotLen], close[structPivotLen])
+            float _rAfter = high[structPivotLen]
+            int   _rAfterI = _cIdx
+            float _rAfterB = _mhb
+            for _step = 1 to structPivotLen
+                int _k = structPivotLen - _step
+                int _bi = bar_index - _k
+                float _lk = low[_k]
+                float _hk = high[_k]
+                float _blk = math.min(open[_k], close[_k])
+                float _bhk = math.max(open[_k], close[_k])
+                if _hk >= _mh
+                    _mh := _hk
+                    _mhi := _bi
+                    _plAfter := _lk
+                    _plAfterI := _bi
+                    _plAfterO := _hk
+                    _plAfterB := _blk
+                    _rAfter := _hk
+                    _rAfterI := _bi
+                    _rAfterB := _bhk
+                else
+                    if _lk <= _plAfter
+                        _plAfter := _lk
+                        _plAfterI := _bi
+                        _plAfterO := _hk
+                        _rAfter := _hk
+                        _rAfterI := _bi
+                        _rAfterB := _bhk
+                    else if _hk >= _rAfter
+                        _rAfter := _hk
+                        _rAfterI := _bi
+                    _rAfterB := math.max(_rAfterB, _bhk)
+                    _plAfterB := math.min(_plAfterB, _blk)
+                _mhb := math.max(_mhb, _bhk)
+            _initHiL := _mh
+            _initHiLi := _mhi
+            _initHiLB := _mhb
+            _initPostL := _plAfter
+            _initPostLi := _plAfterI
+            _initPostLO := _plAfterO
+            _initPostLB := _plAfterB
+            _initRetrL := _rAfter
+            _initRetrLi := _rAfterI
+            _initRetrLB := _rAfterB
+
+        bool _bUp0 = not na(_initH) and _upSrc > _initH and bar_index > _initHi and _bosOk and _upOk
+        bool _bDn0 = not na(_initL) and _dnSrc < _initL and bar_index > _initLi and _bosOk and _dnOk
+        bool _pDn0 = _bDn0 and (not _bUp0 or close < open or (close == open and _dnStr >= _upStr))
+        bool _pUp0 = _bUp0 and not _pDn0
+
+        if _pUp0
+            _brkEvent   := 3
+            _brkFromIdx := _initHi
+            _brkPrice   := _initH
+            _sDir       := 2
+            _strongP    := _initLowH
+            _strongIdx  := _initLowHi
+            _strongBody := _initLowHB
+            _legP       := _initPostH
+            _legIdx     := _initPostHi
+            _legBarOpp  := _initPostHO
+            _legBody    := _initPostHB
+            _pbP        := _initRetrH
+            _pbIdx      := _initRetrHi
+            _pbBody     := _initRetrHB
+            _postPbP    := _hi
+            _postPbIdx  := bar_index
+            _postPbOpp  := _lo
+            _postPbBody := _bHi
+            _postRetr   := _lo
+            _postRetrIdx  := bar_index
+            _postRetrBody := _bLo
+            _weakConf   := false
+            _bosTgt     := na
+            _bosTgtIdx  := bar_index
+            _sweptFlag  := false
+            _slOpp      := _initRetrH
+            _slOppIdx   := _initRetrHi
+            _slOppBar   := _initRetrHi == bar_index ? _hi : _initPostH
+            _slOppBody  := _initRetrHB
+            _slBack     := _hi
+            _slBackIdx  := bar_index
+            _slBackBody := _bHi
+        else if _pDn0
+            _brkEvent   := -3
+            _brkFromIdx := _initLi
+            _brkPrice   := _initL
+            _sDir       := 1
+            _strongP    := _initHiL
+            _strongIdx  := _initHiLi
+            _strongBody := _initHiLB
+            _legP       := _initPostL
+            _legIdx     := _initPostLi
+            _legBarOpp  := _initPostLO
+            _legBody    := _initPostLB
+            _pbP        := _initRetrL
+            _pbIdx      := _initRetrLi
+            _pbBody     := _initRetrLB
+            _postPbP    := _lo
+            _postPbIdx  := bar_index
+            _postPbOpp  := _hi
+            _postPbBody := _bLo
+            _postRetr   := _hi
+            _postRetrIdx  := bar_index
+            _postRetrBody := _bHi
+            _weakConf   := false
+            _bosTgt     := na
+            _bosTgtIdx  := bar_index
+            _sweptFlag  := false
+            _slOpp      := _initRetrL
+            _slOppIdx   := _initRetrLi
+            _slOppBar   := _initRetrLi == bar_index ? _lo : _initPostL
+            _slOppBody  := _initRetrLB
+            _slBack     := _lo
+            _slBackIdx  := bar_index
+            _slBackBody := _bLo
+
+    else if _sDir == 2
+        // ── روند صعودی فعال: strongP = Strong Low (1.0)، legP = Live High (0.0)
+        bool _chochDn = _dnSrc < _strongP and bar_index > _strongIdx and _bosOk and _dnOk
+        bool _bosUp   = _weakConf and _upSrc > _bosTgt and bar_index > _bosTgtIdx and _bosOk and _upOk
+        bool _prefDn  = _chochDn and (not _bosUp or close < open or (close == open and _dnStr >= _upStr))
+        bool _prefUp  = _bosUp and not _prefDn
+
+        if _prefDn
+            float _newSH  = _hi >= _legP ? _hi : _legP
+            int   _newSHi = _hi >= _legP ? bar_index : _legIdx
+            float _newSHB = math.max(_legBody, _bHi)
+            float _newLL  = _lo
+            int   _newLLi = bar_index
+            float _newLLO = _hi
+            float _newLLB = _bLo
+            float _newPb  = _hi
+            int   _newPbi = bar_index
+            float _newPbB = _bHi
+            if _hi < _legP
+                _newLLB := math.min(_slOppBody, _bLo)
+                if _slOpp < _lo
+                    _newLL  := _slOpp
+                    _newLLi := _slOppIdx
+                    _newLLO := _slOppBar
+                    _newPb  := _hi >= _slBack ? _hi : _slBack
+                    _newPbi := _hi >= _slBack ? bar_index : _slBackIdx
+                    _newPbB := math.max(_slBackBody, _bHi)
+            _brkEvent     := -1
+            _brkFromIdx   := _strongIdx
+            _brkPrice     := _strongP
+            _sDir         := 1
+            _strongP      := _newSH
+            _strongIdx    := _newSHi
+            _strongBody   := _newSHB
+            _legP         := _newLL
+            _legIdx       := _newLLi
+            _legBarOpp    := _newLLO
+            _legBody      := _newLLB
+            _weakConf     := false
+            _bosTgt       := na
+            _bosTgtIdx    := bar_index
+            _sweptFlag    := false
+            _pbP          := _newPb
+            _pbIdx        := _newPbi
+            _pbBody       := _newPbB
+            _postPbP      := _lo
+            _postPbIdx    := bar_index
+            _postPbOpp    := _hi
+            _postPbBody   := _bLo
+            _postRetr     := _hi
+            _postRetrIdx  := bar_index
+            _postRetrBody := _bHi
+            _slOpp        := _newPb
+            _slOppIdx     := _newPbi
+            _slOppBar     := _lo
+            _slOppBody    := _newPbB
+            _slBack       := _lo
+            _slBackIdx    := bar_index
+            _slBackBody   := _bLo
+        else if _prefUp
+            float _newSL   = _pbP
+            int   _newSLi  = _pbIdx
+            float _newSLB  = math.min(_pbBody, _bLo)
+            float _newLH   = _hi
+            int   _newLHi  = bar_index
+            float _newLHO  = _lo
+            float _newLHB  = _bHi
+            float _newPb   = _lo
+            int   _newPbi  = bar_index
+            float _newPbB  = _bLo
+            if _lo <= _pbP
+                _newSL  := _lo
+                _newSLi := bar_index
+            else
+                _newLHB := math.max(_postPbBody, _bHi)
+                if _postPbP > _hi
+                    _newLH  := _postPbP
+                    _newLHi := _postPbIdx
+                    _newLHO := _postPbOpp
+                    _newPb  := _lo <= _postRetr ? _lo : _postRetr
+                    _newPbi := _lo <= _postRetr ? bar_index : _postRetrIdx
+                    _newPbB := math.min(_postRetrBody, _bLo)
+            _brkEvent     := 2
+            _brkFromIdx   := _bosTgtIdx
+            _brkPrice     := _bosTgt
+            _sDir         := 2
+            _strongP      := _newSL
+            _strongIdx    := _newSLi
+            _strongBody   := _newSLB
+            _legP         := _newLH
+            _legIdx       := _newLHi
+            _legBarOpp    := _newLHO
+            _legBody      := _newLHB
+            _weakConf     := false
+            _bosTgt       := na
+            _bosTgtIdx    := bar_index
+            _sweptFlag    := false
+            _pbP          := _newPb
+            _pbIdx        := _newPbi
+            _pbBody       := _newPbB
+            _postPbP      := _hi
+            _postPbIdx    := bar_index
+            _postPbOpp    := _lo
+            _postPbBody   := _bHi
+            _postRetr     := _lo
+            _postRetrIdx  := bar_index
+            _postRetrBody := _bLo
+            _slOpp        := _newPb
+            _slOppIdx     := _newPbi
+            _slOppBar     := _hi
+            _slOppBody    := _newPbB
+            _slBack       := _hi
+            _slBackIdx    := bar_index
+            _slBackBody   := _bHi
+        else
+            if _hi >= _legP
+                _slOpp      := _lo
+                _slOppIdx   := bar_index
+                _slOppBar   := _hi
+                _slOppBody  := _bLo
+                _slBack     := _hi
+                _slBackIdx  := bar_index
+                _slBackBody := _bHi
+            else
+                if _lo <= _slOpp
+                    _slOpp      := _lo
+                    _slOppIdx   := bar_index
+                    _slOppBar   := _hi
+                    _slBack     := _hi
+                    _slBackIdx  := bar_index
+                    _slBackBody := _bHi
+                else
+                    if _hi >= _slBack
+                        _slBack    := _hi
+                        _slBackIdx := bar_index
+                    _slBackBody := math.max(_slBackBody, _bHi)
+                _slOppBody := math.min(_slOppBody, _bLo)
+            if not _weakConf
+                if _hi >= _legP
+                    _legP         := _hi
+                    _legIdx       := bar_index
+                    _legBarOpp    := _lo
+                    _pbP          := _lo
+                    _pbIdx        := bar_index
+                    _pbBody       := _bLo
+                    _postPbP      := _hi
+                    _postPbIdx    := bar_index
+                    _postPbOpp    := _lo
+                    _postPbBody   := _bHi
+                    _postRetr     := _lo
+                    _postRetrIdx  := bar_index
+                    _postRetrBody := _bLo
+                else
+                    if _lo <= _pbP
+                        _pbP          := _lo
+                        _pbIdx        := bar_index
+                        _postPbP      := _hi
+                        _postPbIdx    := bar_index
+                        _postPbOpp    := _lo
+                        _postPbBody   := _bHi
+                        _postRetr     := _lo
+                        _postRetrIdx  := bar_index
+                        _postRetrBody := _bLo
+                    else
+                        if _hi >= _postPbP
+                            _postPbP      := _hi
+                            _postPbIdx    := bar_index
+                            _postPbOpp    := _lo
+                            _postRetr     := _lo
+                            _postRetrIdx  := bar_index
+                            _postRetrBody := _bLo
+                        else if _lo <= _postRetr
+                            _postRetr    := _lo
+                            _postRetrIdx := bar_index
+                        _postRetrBody := math.min(_postRetrBody, _bLo)
+                        _postPbBody   := math.max(_postPbBody, _bHi)
+                    _pbBody := math.min(_pbBody, _bLo)
+                _legBody := math.max(_legBody, _bHi)
+
+                float _legRng   = math.max(_legP - _strongP, 0.0)
+                float _pbDepth  = _legP - _pbP
+                int   _elapsed  = bar_index - _legIdx
+                bool  _idmOk    = _pbP < _legBarOpp
+                bool  _confirmH = false
+                if _isPivotMode
+                    bool _pivHit  = not na(_ph) and (bar_index - structPivotLen) == _legIdx
+                    bool _flatHit = _elapsed >= structPivotLen and _idmOk
+                    _confirmH := (_pivHit or _flatHit) and _legRng > 0.0 and _pbDepth >= _atrE * structMinPbAtr
+                else
+                    _confirmH := _elapsed >= structPbBars and _idmOk and _legRng > 0.0 and _pbDepth >= _legRng * _minPbFrac and _pbDepth >= _atrE * structMinPbAtr
+                if _confirmH
+                    _weakConf  := true
+                    _bosTgt    := _legP
+                    _bosTgtIdx := _legIdx
+                    _sweptFlag := false
+            else
+                if isStructBodyCandleBreak and _hi > _bosTgt
+                    if not _sweptFlag or _hi > _legP
+                        _sweepEvt   := 1
+                        _sweepPrice := _hi
+                    _sweptFlag := true
+                    if sweepUpdatesTarget and _hi > _bosTgt
+                        _bosTgt    := _hi
+                        _bosTgtIdx := bar_index
+                if _hi >= _legP
+                    _legP      := _hi
+                    _legIdx    := bar_index
+                    _legBarOpp := _lo
+                _legBody := math.max(_legBody, _bHi)
+                if _lo <= _pbP
+                    _pbP          := _lo
+                    _pbIdx        := bar_index
+                    _postPbP      := _hi
+                    _postPbIdx    := bar_index
+                    _postPbOpp    := _lo
+                    _postPbBody   := _bHi
+                    _postRetr     := _lo
+                    _postRetrIdx  := bar_index
+                    _postRetrBody := _bLo
+                else
+                    if _hi >= _postPbP
+                        _postPbP      := _hi
+                        _postPbIdx    := bar_index
+                        _postPbOpp    := _lo
+                        _postRetr     := _lo
+                        _postRetrIdx  := bar_index
+                        _postRetrBody := _bLo
+                    else if _lo <= _postRetr
+                        _postRetr    := _lo
+                        _postRetrIdx := bar_index
+                    _postRetrBody := math.min(_postRetrBody, _bLo)
+                    _postPbBody   := math.max(_postPbBody, _bHi)
+                _pbBody := math.min(_pbBody, _bLo)
+
+    else
+        // ── روند نزولی فعال: strongP = Strong High (1.0)، legP = Live Low (0.0)
+        bool _chochUp = _upSrc > _strongP and bar_index > _strongIdx and _bosOk and _upOk
+        bool _bosDn   = _weakConf and _dnSrc < _bosTgt and bar_index > _bosTgtIdx and _bosOk and _dnOk
+        bool _prefUp  = _chochUp and (not _bosDn or close > open or (close == open and _upStr >= _dnStr))
+        bool _prefDn  = _bosDn and not _prefUp
+
+        if _prefUp
+            float _newSL  = _lo <= _legP ? _lo : _legP
+            int   _newSLi = _lo <= _legP ? bar_index : _legIdx
+            float _newSLB = math.min(_legBody, _bLo)
+            float _newLH  = _hi
+            int   _newLHi = bar_index
+            float _newLHO = _lo
+            float _newLHB = _bHi
+            float _newPb  = _lo
+            int   _newPbi = bar_index
+            float _newPbB = _bLo
+            if _lo > _legP
+                _newLHB := math.max(_slOppBody, _bHi)
+                if _slOpp > _hi
+                    _newLH  := _slOpp
+                    _newLHi := _slOppIdx
+                    _newLHO := _slOppBar
+                    _newPb  := _lo <= _slBack ? _lo : _slBack
+                    _newPbi := _lo <= _slBack ? bar_index : _slBackIdx
+                    _newPbB := math.min(_slBackBody, _bLo)
+            _brkEvent     := -2
+            _brkFromIdx   := _strongIdx
+            _brkPrice     := _strongP
+            _sDir         := 2
+            _strongP      := _newSL
+            _strongIdx    := _newSLi
+            _strongBody   := _newSLB
+            _legP         := _newLH
+            _legIdx       := _newLHi
+            _legBarOpp    := _newLHO
+            _legBody      := _newLHB
+            _weakConf     := false
+            _bosTgt       := na
+            _bosTgtIdx    := bar_index
+            _sweptFlag    := false
+            _pbP          := _newPb
+            _pbIdx        := _newPbi
+            _pbBody       := _newPbB
+            _postPbP      := _hi
+            _postPbIdx    := bar_index
+            _postPbOpp    := _lo
+            _postPbBody   := _bHi
+            _postRetr     := _lo
+            _postRetrIdx  := bar_index
+            _postRetrBody := _bLo
+            _slOpp        := _newPb
+            _slOppIdx     := _newPbi
+            _slOppBar     := _hi
+            _slOppBody    := _newPbB
+            _slBack       := _hi
+            _slBackIdx    := bar_index
+            _slBackBody   := _bHi
+        else if _prefDn
+            float _newSH   = _pbP
+            int   _newSHi  = _pbIdx
+            float _newSHB  = math.max(_pbBody, _bHi)
+            float _newLL   = _lo
+            int   _newLLi  = bar_index
+            float _newLLO  = _hi
+            float _newLLB  = _bLo
+            float _newPb   = _hi
+            int   _newPbi  = bar_index
+            float _newPbB  = _bHi
+            if _hi >= _pbP
+                _newSH  := _hi
+                _newSHi := bar_index
+            else
+                _newLLB := math.min(_postPbBody, _bLo)
+                if _postPbP < _lo
+                    _newLL  := _postPbP
+                    _newLLi := _postPbIdx
+                    _newLLO := _postPbOpp
+                    _newPb  := _hi >= _postRetr ? _hi : _postRetr
+                    _newPbi := _hi >= _postRetr ? bar_index : _postRetrIdx
+                    _newPbB := math.max(_postRetrBody, _bHi)
+            _brkEvent     := 1
+            _brkFromIdx   := _bosTgtIdx
+            _brkPrice     := _bosTgt
+            _sDir         := 1
+            _strongP      := _newSH
+            _strongIdx    := _newSHi
+            _strongBody   := _newSHB
+            _legP         := _newLL
+            _legIdx       := _newLLi
+            _legBarOpp    := _newLLO
+            _legBody      := _newLLB
+            _weakConf     := false
+            _bosTgt       := na
+            _bosTgtIdx    := bar_index
+            _sweptFlag    := false
+            _pbP          := _newPb
+            _pbIdx        := _newPbi
+            _pbBody       := _newPbB
+            _postPbP      := _lo
+            _postPbIdx    := bar_index
+            _postPbOpp    := _hi
+            _postPbBody   := _bLo
+            _postRetr     := _hi
+            _postRetrIdx  := bar_index
+            _postRetrBody := _bHi
+            _slOpp        := _newPb
+            _slOppIdx     := _newPbi
+            _slOppBar     := _lo
+            _slOppBody    := _newPbB
+            _slBack       := _lo
+            _slBackIdx    := bar_index
+            _slBackBody   := _bLo
+        else
+            if _lo <= _legP
+                _slOpp      := _hi
+                _slOppIdx   := bar_index
+                _slOppBar   := _lo
+                _slOppBody  := _bHi
+                _slBack     := _lo
+                _slBackIdx  := bar_index
+                _slBackBody := _bLo
+            else
+                if _hi >= _slOpp
+                    _slOpp      := _hi
+                    _slOppIdx   := bar_index
+                    _slOppBar   := _lo
+                    _slBack     := _lo
+                    _slBackIdx  := bar_index
+                    _slBackBody := _bLo
+                else
+                    if _lo <= _slBack
+                        _slBack    := _lo
+                        _slBackIdx := bar_index
+                    _slBackBody := math.min(_slBackBody, _bLo)
+                _slOppBody := math.max(_slOppBody, _bHi)
+            if not _weakConf
+                if _lo <= _legP
+                    _legP         := _lo
+                    _legIdx       := bar_index
+                    _legBarOpp    := _hi
+                    _pbP          := _hi
+                    _pbIdx        := bar_index
+                    _pbBody       := _bHi
+                    _postPbP      := _lo
+                    _postPbIdx    := bar_index
+                    _postPbOpp    := _hi
+                    _postPbBody   := _bLo
+                    _postRetr     := _hi
+                    _postRetrIdx  := bar_index
+                    _postRetrBody := _bHi
+                else
+                    if _hi >= _pbP
+                        _pbP          := _hi
+                        _pbIdx        := bar_index
+                        _postPbP      := _lo
+                        _postPbIdx    := bar_index
+                        _postPbOpp    := _hi
+                        _postPbBody   := _bLo
+                        _postRetr     := _hi
+                        _postRetrIdx  := bar_index
+                        _postRetrBody := _bHi
+                    else
+                        if _lo <= _postPbP
+                            _postPbP      := _lo
+                            _postPbIdx    := bar_index
+                            _postPbOpp    := _hi
+                            _postRetr     := _hi
+                            _postRetrIdx  := bar_index
+                            _postRetrBody := _bHi
+                        else if _hi >= _postRetr
+                            _postRetr    := _hi
+                            _postRetrIdx := bar_index
+                        _postRetrBody := math.max(_postRetrBody, _bHi)
+                        _postPbBody   := math.min(_postPbBody, _bLo)
+                    _pbBody := math.max(_pbBody, _bHi)
+                _legBody := math.min(_legBody, _bLo)
+
+                float _legRng   = math.max(_strongP - _legP, 0.0)
+                float _pbDepth  = _pbP - _legP
+                int   _elapsed  = bar_index - _legIdx
+                bool  _idmOk    = _pbP > _legBarOpp
+                bool  _confirmL = false
+                if _isPivotMode
+                    bool _pivHit  = not na(_pl) and (bar_index - structPivotLen) == _legIdx
+                    bool _flatHit = _elapsed >= structPivotLen and _idmOk
+                    _confirmL := (_pivHit or _flatHit) and _legRng > 0.0 and _pbDepth >= _atrE * structMinPbAtr
+                else
+                    _confirmL := _elapsed >= structPbBars and _idmOk and _legRng > 0.0 and _pbDepth >= _legRng * _minPbFrac and _pbDepth >= _atrE * structMinPbAtr
+                if _confirmL
+                    _weakConf  := true
+                    _bosTgt    := _legP
+                    _bosTgtIdx := _legIdx
+                    _sweptFlag := false
+            else
+                if isStructBodyCandleBreak and _lo < _bosTgt
+                    if not _sweptFlag or _lo < _legP
+                        _sweepEvt   := -1
+                        _sweepPrice := _lo
+                    _sweptFlag := true
+                    if sweepUpdatesTarget and _lo < _bosTgt
+                        _bosTgt    := _lo
+                        _bosTgtIdx := bar_index
+                if _lo <= _legP
+                    _legP      := _lo
+                    _legIdx    := bar_index
+                    _legBarOpp := _hi
+                _legBody := math.min(_legBody, _bLo)
+                if _hi >= _pbP
+                    _pbP          := _hi
+                    _pbIdx        := bar_index
+                    _postPbP      := _lo
+                    _postPbIdx    := bar_index
+                    _postPbOpp    := _hi
+                    _postPbBody   := _bLo
+                    _postRetr     := _hi
+                    _postRetrIdx  := bar_index
+                    _postRetrBody := _bHi
+                else
+                    if _lo <= _postPbP
+                        _postPbP      := _lo
+                        _postPbIdx    := bar_index
+                        _postPbOpp    := _hi
+                        _postRetr     := _hi
+                        _postRetrIdx  := bar_index
+                        _postRetrBody := _bHi
+                    else if _hi >= _postRetr
+                        _postRetr    := _hi
+                        _postRetrIdx := bar_index
+                    _postRetrBody := math.max(_postRetrBody, _bHi)
+                    _postPbBody   := math.min(_postPbBody, _bLo)
+                _pbBody := math.max(_pbBody, _bHi)
+
+    [_sDir, _strongP, _strongIdx, _legP, _legIdx, _strongBody, _legBody, _weakConf, _bosTgt, _bosTgtIdx, _brkEvent, _brkFromIdx, _brkPrice, _sweepEvt, _sweepPrice, _upStr, _dnStr]
 
 // ═══════════════════════════════════════════════════════════════
 //   قواعد ماکرو — تنها یک‌بار تعریف می‌شوند (ضدّ ناهماهنگی)
@@ -541,30 +1340,9 @@ f_tfState() =>
         _rLL := not na(_gL) and _swL < _gL
         _gL  := _swL
 
-    // ── ساختار (با مبدأ ثابت برای structChaseBars + ضدّ قفل‌شدن هنگام فیلتر)
-    var float _sHigh       = na
-    var float _sLow        = na
-    var int   _sHighIdx    = 0
-    var int   _sLowIdx     = 0
-    var int   _sHighOrigin = 0
-    var int   _sLowOrigin  = 0
-    var int   _sDir        = 0
-    var bool  _loPending   = false
-    var bool  _hiPending   = false
-    if bar_index == 0
-        _sHigh := high
-        _sLow  := low
-
-    _sMaxBar = math.max(bar_index + get_structure_highest_bar(Len), bar_index - MAX_HIST)
-    _sMinBar = math.max(bar_index + get_structure_lowest_bar(Len),  bar_index - MAX_HIST)
-
+    // ── ساختار (فراخوانی موتور یکپارچه و O(1) — هم‌تراز ۱۰۰٪ با چارت)
     _atr    = ta.atr(atrLen)
     _bodySz = math.abs(close - open)
-    _bodyHi = math.max(open, close)
-    _bodyLo = math.min(open, close)
-    _hiBrk  = isStructBodyCandleBreak ? _bodyHi : high
-    _loBrk  = isStructBodyCandleBreak ? _bodyLo : low
-
     _disp   = not na(_atr) and _atr > 0.0 and _bodySz > _atr * displacementMult
     _dispB  = _disp and close > open
     _dispS  = _disp and close < open
@@ -573,63 +1351,8 @@ f_tfState() =>
     _vol20 = ta.sma(volume, 20)
     _rv    = na(volume) or na(_vol20) or _vol20 <= 0.0 ? 1.0 : volume / _vol20
     _imp   = f_safeDiv(_bodySz, _atr)
-    _upStr = not na(_sHigh) ? f_safeDiv(math.max(0.0, _hiBrk - _sHigh), _atr) * math.min(_rv, 2.0) * math.min(_imp, 2.0) : 0.0
-    _dnStr = not na(_sLow)  ? f_safeDiv(math.max(0.0, _sLow - _loBrk),  _atr) * math.min(_rv, 2.0) * math.min(_imp, 2.0) : 0.0
 
-    _hasFilter = useDisplacementFilter or useBreakQuality
-    _bosOk   = not useDisplacementFilter or _disp
-    _upOk    = not useBreakQuality or _upStr >= breakQualityThresh
-    _dnOk    = not useBreakQuality or _dnStr >= breakQualityThresh
-    _loClean = _loBrk[1] >= _sLow  and _loBrk[2] >= _sLow  and _loBrk[3] >= _sLow
-    _hiClean = _hiBrk[1] <= _sHigh and _hiBrk[2] <= _sHigh and _hiBrk[3] <= _sHigh
-    _rawDn   = not na(_sLow)  and _loBrk < _sLow  and bar_index > _sLowIdx
-    _rawUp   = not na(_sHigh) and _hiBrk > _sHigh and bar_index > _sHighIdx
-    _brokeDn = _rawDn and _bosOk and _dnOk and (_loClean or (_hasFilter and _loPending))
-    _brokeUp = _rawUp and _bosOk and _upOk and (_hiClean or (_hasFilter and _hiPending))
-
-    // حل تساوی شکست دوطرفه (Outside bar) بر اساس جهت کندل و سپس قدرت شکست
-    bool _preferDn = _brokeDn and (not _brokeUp or close < open or (close == open and _dnStr >= _upStr))
-    bool _preferUp = _brokeUp and not _preferDn
-
-    if _preferDn
-        _sDir        := 1
-        _sLow        := low
-        _sLowIdx     := bar_index
-        _sLowOrigin  := bar_index
-        _sHighIdx    := _sMaxBar
-        _sHighOrigin := _sMaxBar
-        _sHigh       := f_safeHigh(bar_index - _sMaxBar)
-        _loPending   := false
-        _hiPending   := false
-    else if _preferUp
-        _sDir        := 2
-        _sHigh       := high
-        _sHighIdx    := bar_index
-        _sHighOrigin := bar_index
-        _sLowIdx     := _sMinBar
-        _sLowOrigin  := _sMinBar
-        _sLow        := f_safeLow(bar_index - _sMinBar)
-        _loPending   := false
-        _hiPending   := false
-    else
-        if _hasFilter
-            if _rawDn and _loClean
-                _loPending := true
-            else if not _rawDn and _loClean
-                _loPending := false
-            if _rawUp and _hiClean
-                _hiPending := true
-            else if not _rawUp and _hiClean
-                _hiPending := false
-        else
-            _loPending := false
-            _hiPending := false
-        if not na(_sHigh) and high > _sHigh and (_sDir == 0 or _sDir == 2) and f_canChaseStructure(_sHighOrigin)
-            _sHigh    := high
-            _sHighIdx := bar_index
-        if not na(_sLow) and low < _sLow and (_sDir == 0 or _sDir == 1) and f_canChaseStructure(_sLowOrigin)
-            _sLow    := low
-            _sLowIdx := bar_index
+    [_sDir, _tfSP, _tfSi, _tfLP, _tfLi, _tfSB, _tfLB, _tfWC, _tfBT, _tfBTi, _tfBrk, _tfBrkI, _tfBrkP, _tfSw, _tfSwP, _upStr, _dnStr] = f_stepStructure(_atr, _disp, _rv, _imp)
 
     // ── FVG
     _fvgEma  = ta.ema(close, 50)
@@ -847,152 +1570,216 @@ if not na(_swL)
 // ═══════════════════════════════════════════════════════════════
 var array<line>  structureLines  = array.new_line(0)
 var array<label> structureLabels = array.new_label(0)
+var array<label> sweepLabels     = array.new_label(0)
 
 var float structureHigh           = na
 var float structureLow            = na
-var int   structureHighStartIndex = 0
-var int   structureLowStartIndex  = 0
-var int   structureHighOriginIdx  = 0
-var int   structureLowOriginIdx   = 0
-var int   structureDirection      = 0
+var int   structureDirection      = 0    // 0 = بدون ساختار | 1 = نزولی | 2 = صعودی
 var line  structureHighLine       = na
 var line  structureLowLine        = na
 var label structureHighLabel      = na
 var label structureLowLabel       = na
+var line  fiboAnchorLine          = na
+var label fiboAnchor1Dot          = na
+var label fiboAnchor0Dot          = na
 var int   lastStructDir           = -999
-var bool  structureJustBroke      = false
-var bool  structureJustChased     = false
-var bool  _chartLowPending        = false
-var bool  _chartHighPending       = false
+var float lastFibHigh             = na
+var float lastFibLow              = na
+var int   lastFibA1Idx            = -1
+var int   lastFibA0Idx            = -1
+var int   lastFibDir              = -1
+var bool  lastFibConf             = false
 
-calcFib(level) =>
-    if structureDirection == 0
-        float(na)
-    else if structureDirection == 1
-        structureLow + (structureHigh - structureLow) * level
-    else
-        structureHigh - (structureHigh - structureLow) * level
+// وضعیت آخرین ساق تأییدشده (برای حالت Confirmed Swings Only فیبوناچی)
+var int   _confFibDir     = 0
+var float _confStrongP    = na
+var int   _confStrongIdx  = 0
+var float _confStrongBody = na
+var float _confWeakP      = na
+var int   _confWeakIdx    = 0
+var float _confWeakBody   = na
 
-if bar_index == 0
-    structureHighStartIndex := bar_index
-    structureLowStartIndex  := bar_index
-    structureHigh           := high
-    structureLow            := low
+// ردیاب متناوب پیوت‌های اصلی (برای حالت Major Pivot ZigZag فیبوناچی)
+_zzPh = ta.pivothigh(high, structPivotLen, structPivotLen)
+_zzPl = ta.pivotlow(low,   structPivotLen, structPivotLen)
+var int   _zzDir      = 0     // 2 = آخرین پیوت سقف (لگ صعودی) | 1 = آخرین پیوت کف (لگ نزولی)
+var float _zzHigh     = na
+var int   _zzHighIdx  = 0
+var float _zzHighBody = na
+var float _zzLow      = na
+var int   _zzLowIdx   = 0
+var float _zzLowBody  = na
 
-structureMaxBar = math.max(bar_index + get_structure_highest_bar(Len), bar_index - MAX_HIST)
-structureMinBar = math.max(bar_index + get_structure_lowest_bar(Len),  bar_index - MAX_HIST)
-
-_bodyHigh = math.max(open, close)
-_bodyLow  = math.min(open, close)
-
-lowStructBreakPrice  = isStructBodyCandleBreak ? _bodyLow  : low
-highStructBreakPrice = isStructBodyCandleBreak ? _bodyHigh : high
-
-bosValid = useDisplacementFilter ? isDisplacement : true
+if not na(_zzPh) or not na(_zzPl)
+    int   _zzBar   = bar_index - structPivotLen
+    float _zzBHi   = math.max(open[structPivotLen], close[structPivotLen])
+    float _zzBLo   = math.min(open[structPivotLen], close[structPivotLen])
+    bool  _hasBoth = not na(_zzPh) and not na(_zzPl)
+    if _hasBoth
+        if _zzDir == 2
+            _zzDir      := 1
+            _zzLow      := _zzPl
+            _zzLowIdx   := _zzBar
+            _zzLowBody  := _zzBLo
+        else
+            _zzDir      := 2
+            _zzHigh     := _zzPh
+            _zzHighIdx  := _zzBar
+            _zzHighBody := _zzBHi
+    else if not na(_zzPh)
+        if _zzDir != 2
+            _zzDir      := 2
+            _zzHigh     := _zzPh
+            _zzHighIdx  := _zzBar
+            _zzHighBody := _zzBHi
+        else if _zzPh >= _zzHigh
+            _zzHigh     := _zzPh
+            _zzHighIdx  := _zzBar
+            _zzHighBody := _zzBHi
+    else if not na(_zzPl)
+        if _zzDir != 1
+            _zzDir      := 1
+            _zzLow      := _zzPl
+            _zzLowIdx   := _zzBar
+            _zzLowBody  := _zzBLo
+        else if _zzPl <= _zzLow
+            _zzLow      := _zzPl
+            _zzLowIdx   := _zzBar
+            _zzLowBody  := _zzBLo
 
 // محاسبهٔ بدون شرط ta.sma برای حذف هشدار کامپایلر و برابری کامل با f_tfState
 _chartVol20 = ta.sma(volume, 20)
 _relVol     = na(volume) or na(_chartVol20) or _chartVol20 <= 0.0 ? 1.0 : volume / _chartVol20
 _impulse    = f_safeDiv(math.abs(close - open), atrValue)
 
-breakUpStrength = not na(structureHigh) ? f_safeDiv(math.max(0.0, highStructBreakPrice - structureHigh), atrValue) * math.min(_relVol, 2.0) * math.min(_impulse, 2.0) : 0.0
-breakDnStrength = not na(structureLow)  ? f_safeDiv(math.max(0.0, structureLow - lowStructBreakPrice),  atrValue) * math.min(_relVol, 2.0) * math.min(_impulse, 2.0) : 0.0
+// اجرای موتور یکپارچه و دقیق شکست ساختار (دقیقاً یکسان با ۴ تایم‌فریم جدول)
+[_cDir, _cStrongP, _cStrongIdx, _cLegP, _cLegIdx, _cStrongBody, _cLegBody, _cWeakConf, _cBosTgt, _cBosTgtIdx, _cBrkEvent, _cBrkFromIdx, _cBrkPrice, _cSweepEvt, _cSweepPrice, breakUpStrength, breakDnStrength] = f_stepStructure(atrValue, isDisplacement, _relVol, _impulse)
 
-_chartHasFilter = useDisplacementFilter or useBreakQuality
-_breakUpOk      = not useBreakQuality or breakUpStrength >= breakQualityThresh
-_breakDnOk      = not useBreakQuality or breakDnStrength >= breakQualityThresh
+structureDirection := _cDir
+if _cDir == 2
+    structureHigh := _cLegP
+    structureLow  := _cStrongP
+else if _cDir == 1
+    structureHigh := _cStrongP
+    structureLow  := _cLegP
 
-// شرط «۳ کندل قبل سطح را نشکسته بودند» + ضدّ قفل‌شدن هنگام رد شکست کوچک توسط فیلتر
-_chartLowClean  = lowStructBreakPrice[1] >= structureLow  and lowStructBreakPrice[2] >= structureLow  and lowStructBreakPrice[3] >= structureLow
-_chartHighClean = highStructBreakPrice[1] <= structureHigh and highStructBreakPrice[2] <= structureHigh and highStructBreakPrice[3] <= structureHigh
-_chartRawDn     = not na(structureLow)  and lowStructBreakPrice  < structureLow  and bar_index > structureLowStartIndex
-_chartRawUp     = not na(structureHigh) and highStructBreakPrice > structureHigh and bar_index > structureHighStartIndex
+// ثبت اسنپ‌شات آخرین ساق تأییدشده برای حالت Confirmed Swings Only
+if _cWeakConf and _cDir != 0 and not na(_cStrongP) and not na(_cBosTgt)
+    _confFibDir     := _cDir
+    _confStrongP    := _cStrongP
+    _confStrongIdx  := _cStrongIdx
+    _confStrongBody := _cStrongBody
+    _confWeakP      := _cBosTgt
+    _confWeakIdx    := _cBosTgtIdx
+    _confWeakBody   := _cLegBody
 
-isStructureLowBroken  = _chartRawDn and bosValid and _breakDnOk and (_chartLowClean  or (_chartHasFilter and _chartLowPending))
-isStructureHighBroken = _chartRawUp and bosValid and _breakUpOk and (_chartHighClean or (_chartHasFilter and _chartHighPending))
+// رسم خطوط دقیق BOS / CHoCH روی کندل شکست
+bool chartBullBos   = _cBrkEvent == 2 or _cBrkEvent == 3
+bool chartBearBos   = _cBrkEvent == 1 or _cBrkEvent == -3
+bool chartBullChoch = _cBrkEvent == -2
+bool chartBearChoch = _cBrkEvent == -1
 
-// حل تساوی شکست دوطرفه (Outside bar) بر اساس جهت کندل و سپس قدرت شکست
-_chartPreferDn = isStructureLowBroken  and (not isStructureHighBroken or close < open or (close == open and breakDnStrength >= breakUpStrength))
-_chartPreferUp = isStructureHighBroken and not _chartPreferDn
-
-structureJustBroke  := false
-structureJustChased := false
-
-if _chartPreferDn
-    structureJustBroke := true
+if _cBrkEvent != 0 and not na(_cBrkPrice)
     while array.size(structureLines) >= structHistoryNbr
         line.delete(array.get(structureLines, 0))
         label.delete(array.get(structureLabels, 0))
         array.remove(structureLines, 0)
         array.remove(structureLabels, 0)
-    _safeStructLowStart = f_clampStartIdx(structureLowStartIndex)
-    if structureDirection == 1
-        array.push(structureLines,  line.new(_safeStructLowStart, structureLow, bar_index, structureLow, xloc = xloc.bar_index, extend = extend.none, color = bearishBosColor,  style = bosLineStyle,   width = bosLineWidth))
-        array.push(structureLabels, label.new(int(math.round((bar_index + _safeStructLowStart) / 2.0)), structureLow, text = 'BOS',   style = label.style_none, textcolor = bearishBosColor))
-    else
-        array.push(structureLines,  line.new(_safeStructLowStart, structureLow, bar_index, structureLow, xloc = xloc.bar_index, extend = extend.none, color = bearishChochColor, style = chochLineStyle, width = chochLineWidth))
-        array.push(structureLabels, label.new(int(math.round((bar_index + _safeStructLowStart) / 2.0)), structureLow, text = 'CHoCH', style = label.style_none, textcolor = bearishChochColor))
-    _newHighStart           = structureMaxBar
-    structureDirection      := 1
-    structureHighStartIndex := f_clampStartIdx(_newHighStart)
-    structureHighOriginIdx  := _newHighStart
-    structureLowStartIndex  := bar_index
-    structureLowOriginIdx   := bar_index
-    structureHigh           := f_safeHigh(bar_index - _newHighStart)
-    structureLow            := low
-    _chartLowPending        := false
-    _chartHighPending       := false
+    int    _safeBrkX = f_clampDrawIdx(_cBrkFromIdx)
+    int    _midX     = int(math.round((bar_index + _safeBrkX) / 2.0))
+    bool   _isChoch  = chartBullChoch or chartBearChoch
+    bool   _isBullB  = chartBullBos or chartBullChoch
+    string _brkTxt   = _isChoch ? 'CHoCH' : 'BOS'
+    color  _brkClr   = _isBullB ? (_isChoch ? bullishChochColor : bullishBosColor) : (_isChoch ? bearishChochColor : bearishBosColor)
+    _brkSty          = _isChoch ? chochLineStyle : bosLineStyle
+    int    _brkWdt   = _isChoch ? chochLineWidth : bosLineWidth
+    array.push(structureLines,  line.new(_safeBrkX, _cBrkPrice, bar_index, _cBrkPrice, xloc = xloc.bar_index, extend = extend.none, color = _brkClr, style = _brkSty, width = _brkWdt))
+    array.push(structureLabels, label.new(_midX, _cBrkPrice, text = _brkTxt, style = label.style_none, textcolor = _brkClr))
 
-else if _chartPreferUp
-    structureJustBroke := true
-    while array.size(structureLines) >= structHistoryNbr
-        line.delete(array.get(structureLines, 0))
-        label.delete(array.get(structureLabels, 0))
-        array.remove(structureLines, 0)
-        array.remove(structureLabels, 0)
-    _safeStructHighStart = f_clampStartIdx(structureHighStartIndex)
-    if structureDirection == 2
-        array.push(structureLines,  line.new(_safeStructHighStart, structureHigh, bar_index, structureHigh, xloc = xloc.bar_index, extend = extend.none, color = bullishBosColor,  style = bosLineStyle,   width = bosLineWidth))
-        array.push(structureLabels, label.new(int(math.round((bar_index + _safeStructHighStart) / 2.0)), structureHigh, text = 'BOS',   style = label.style_none, textcolor = bullishBosColor))
-    else
-        array.push(structureLines,  line.new(_safeStructHighStart, structureHigh, bar_index, structureHigh, xloc = xloc.bar_index, extend = extend.none, color = bullishChochColor, style = chochLineStyle, width = chochLineWidth))
-        array.push(structureLabels, label.new(int(math.round((bar_index + _safeStructHighStart) / 2.0)), structureHigh, text = 'CHoCH', style = label.style_none, textcolor = bullishChochColor))
-    _newLowStart            = structureMinBar
-    structureDirection      := 2
-    structureHighStartIndex := bar_index
-    structureHighOriginIdx  := bar_index
-    structureLowStartIndex  := f_clampStartIdx(_newLowStart)
-    structureLowOriginIdx   := _newLowStart
-    structureHigh           := high
-    structureLow            := f_safeLow(bar_index - _newLowStart)
-    _chartLowPending        := false
-    _chartHighPending       := false
+// نمایش علامت × برای سوییپ نقدینگی (شدویی که هدف BOS را زده اما close داخل برگشته)
+if showSweepMarks and _cSweepEvt != 0 and not na(_cSweepPrice)
+    while array.size(sweepLabels) >= math.max(structHistoryNbr * 2, 10)
+        label.delete(array.get(sweepLabels, 0))
+        array.remove(sweepLabels, 0)
+    array.push(sweepLabels, label.new(bar_index, _cSweepPrice, text = '×',
+         style = _cSweepEvt == 1 ? label.style_label_down : label.style_label_up,
+         color = color.new(sweepMarkColor, 100), textcolor = sweepMarkColor, size = size.small))
 
-else
-    if _chartHasFilter
-        if _chartRawDn and _chartLowClean
-            _chartLowPending := true
-        else if not _chartRawDn and _chartLowClean
-            _chartLowPending := false
-        if _chartRawUp and _chartHighClean
-            _chartHighPending := true
-        else if not _chartRawUp and _chartHighClean
-            _chartHighPending := false
-    else
-        _chartLowPending  := false
-        _chartHighPending := false
-    if not na(structureHigh) and high > structureHigh and (structureDirection == 0 or structureDirection == 2) and f_canChaseStructure(structureHighOriginIdx)
-        structureHigh           := high
-        structureHighStartIndex := bar_index
-        structureJustChased     := true
-    if not na(structureLow) and low < structureLow and (structureDirection == 0 or structureDirection == 1) and f_canChaseStructure(structureLowOriginIdx)
-        structureLow           := low
-        structureLowStartIndex := bar_index
-        structureJustChased    := true
+// ── انتخاب دقیق لنگرهای فعال فیبوناچی (1.0 = مبدأ / Strong ، 0.0 = انتها / Extreme)
+bool  _useBodyFib = fiboPriceSource == 'Body'
+int   fibDir      = 0
+float fibHigh     = na
+float fibLow      = na
+int   fibA1Idx    = 0
+float fibA1Price  = na
+int   fibA0Idx    = 0
+float fibA0Price  = na
+bool  fibTipConf  = false
 
-structureChanged = structureDirection != lastStructDir or structureJustBroke or structureJustChased
+if fiboAnchorMode == 'Major Pivot (ZigZag)' and _zzDir != 0 and not na(_zzHigh) and not na(_zzLow)
+    float _zh = _useBodyFib ? _zzHighBody : _zzHigh
+    float _zl = _useBodyFib ? _zzLowBody  : _zzLow
+    if _zh > _zl
+        fibDir     := _zzDir
+        fibHigh    := _zh
+        fibLow     := _zl
+        fibTipConf := true
+        if _zzDir == 2
+            fibA1Idx   := _zzLowIdx
+            fibA1Price := _zl
+            fibA0Idx   := _zzHighIdx
+            fibA0Price := _zh
+        else
+            fibA1Idx   := _zzHighIdx
+            fibA1Price := _zh
+            fibA0Idx   := _zzLowIdx
+            fibA0Price := _zl
+else if fiboAnchorMode == 'Confirmed Swings Only' and _confFibDir != 0 and not na(_confStrongP) and not na(_confWeakP)
+    float _sp = _useBodyFib ? _confStrongBody : _confStrongP
+    float _wp = _useBodyFib ? _confWeakBody   : _confWeakP
+    float _hi = math.max(_sp, _wp)
+    float _lo = math.min(_sp, _wp)
+    if _hi > _lo
+        fibDir     := _confFibDir
+        fibHigh    := _hi
+        fibLow     := _lo
+        fibA1Idx   := _confStrongIdx
+        fibA1Price := _confFibDir == 2 ? _lo : _hi
+        fibA0Idx   := _confWeakIdx
+        fibA0Price := _confFibDir == 2 ? _hi : _lo
+        fibTipConf := true
+else if _cDir != 0 and not na(_cStrongP) and not na(_cLegP)
+    float _sp = _useBodyFib ? _cStrongBody : _cStrongP
+    float _lp = _useBodyFib ? _cLegBody    : _cLegP
+    float _hi = math.max(_sp, _lp)
+    float _lo = math.min(_sp, _lp)
+    if _hi > _lo
+        fibDir     := _cDir
+        fibHigh    := _hi
+        fibLow     := _lo
+        fibA1Idx   := _cStrongIdx
+        fibA1Price := _cDir == 2 ? _lo : _hi
+        fibA0Idx   := _cLegIdx
+        fibA0Price := _cDir == 2 ? _hi : _lo
+        fibTipConf := _cWeakConf
+
+calcFib(level) =>
+    if fibDir == 0 or na(fibHigh) or na(fibLow) or fibHigh <= fibLow
+        float(na)
+    else if fibDir == 1
+        fibLow + (fibHigh - fibLow) * level
+    else
+        fibHigh - (fibHigh - fibLow) * level
+
+structureChanged = structureDirection != lastStructDir or _cBrkEvent != 0 or fibDir != lastFibDir or fibHigh != lastFibHigh or fibLow != lastFibLow or fibA1Idx != lastFibA1Idx or fibA0Idx != lastFibA0Idx or fibTipConf != lastFibConf
 if structureDirection != lastStructDir
     lastStructDir := structureDirection
+lastFibDir   := fibDir
+lastFibHigh  := fibHigh
+lastFibLow   := fibLow
+lastFibA1Idx := fibA1Idx
+lastFibA0Idx := fibA0Idx
+lastFibConf  := fibTipConf
 
 // ═══════════════════════════════════════════════════════════════
 //          TREND ENGINE (CHART)
@@ -1192,7 +1979,7 @@ _alignCountBear = ((trendState == "Bear" or _structBearStrong) ? 1 : 0) + (liqSw
 // ═══════════════════════════════════════════════════════════════
 //   ZONE
 // ═══════════════════════════════════════════════════════════════
-midPoint   = structureDirection == 0 ? float(na) : calcFib(0.5)
+midPoint   = fibDir == 0 ? float(na) : calcFib(0.5)
 isPremium  = not na(midPoint) and price > midPoint
 isDiscount = not na(midPoint) and price <= midPoint
 
@@ -1553,42 +2340,88 @@ f_drawFiboLines(startIdx) =>
                 label.set_xy(_lb2, int(na), float(na))
                 label.set_text(_lb2, "")
 
-if isCurrentStructToShow and structureDirection != 0
+if isCurrentStructToShow and fibDir != 0 and not na(fibHigh) and not na(fibLow) and fibHigh > fibLow
     if not poolInit
         for _pi = 0 to 21
             array.push(poolFiboLines,  line.new(int(na), float(na), int(na), float(na), color = color.new(color.white, 100)))
             array.push(poolFiboLabels, label.new(int(na), float(na), '', style = label.style_none, textcolor = color.new(color.white, 100)))
+        structureHighLine  := line.new(int(na), float(na), int(na), float(na), xloc.bar_index, color = currentStructColor, style = currentStructLineStyle, width = currentStructLineWidth)
+        structureLowLine   := line.new(int(na), float(na), int(na), float(na), xloc.bar_index, color = currentStructColor, style = currentStructLineStyle, width = currentStructLineWidth)
+        structureHighLabel := label.new(int(na), float(na), '', style = label.style_none, textcolor = color.white)
+        structureLowLabel  := label.new(int(na), float(na), '', style = label.style_none, textcolor = color.white)
+        fiboAnchorLine     := line.new(int(na), float(na), int(na), float(na), xloc.bar_index, color = color.new(currentStructColor, 35), style = line.style_dotted, width = 1)
+        fiboAnchor1Dot     := label.new(int(na), float(na), '', style = label.style_circle, size = size.tiny, color = color.new(color.white, 100))
+        fiboAnchor0Dot     := label.new(int(na), float(na), '', style = label.style_circle, size = size.tiny, color = color.new(color.white, 100))
         poolInit := true
 
-    _safeHighStart = f_clampStartIdx(structureHighStartIndex)
-    _safeLowStart  = f_clampStartIdx(structureLowStartIndex)
-    startIdx = structureDirection == 1 ? _safeHighStart : _safeLowStart
+    int _safeA1X   = f_clampDrawIdx(fibA1Idx)
+    int _safeA0X   = f_clampDrawIdx(fibA0Idx)
+    int _safeHiX   = fibDir == 1 ? _safeA1X : _safeA0X
+    int _safeLoX   = fibDir == 2 ? _safeA1X : _safeA0X
+    int startIdx   = math.min(_safeA1X, _safeA0X)
+    string _tipTag = fibTipConf ? '0.0 ✓' : '0.0'
+    string _hiTxt  = (fibDir == 1 ? '1.0 ★' : _tipTag) + ' (' + str.tostring(fibHigh, format.mintick) + ')'
+    string _loTxt  = (fibDir == 2 ? '1.0 ★' : _tipTag) + ' (' + str.tostring(fibLow,  format.mintick) + ')'
 
     if structureChanged or barstate.islast
-        if not na(structureHighLine)
-            line.delete(structureHighLine)
-        if not na(structureLowLine)
-            line.delete(structureLowLine)
-        if not na(structureHighLabel)
-            label.delete(structureHighLabel)
-        if not na(structureLowLabel)
-            label.delete(structureLowLabel)
-        structureHighLine  := line.new(_safeHighStart, structureHigh, bar_index, structureHigh, xloc.bar_index, color = currentStructColor, style = currentStructLineStyle, width = currentStructLineWidth)
-        structureLowLine   := line.new(_safeLowStart,  structureLow,  bar_index, structureLow,  xloc.bar_index, color = currentStructColor, style = currentStructLineStyle, width = currentStructLineWidth)
-        structureHighLabel := label.new(bar_index+nn, structureHigh, text = str.tostring(structureHigh, format.mintick), style = label.style_none, textcolor = color.white)
-        structureLowLabel  := label.new(bar_index+nn, structureLow,  text = str.tostring(structureLow,  format.mintick), style = label.style_none, textcolor = color.white)
+        line.set_xy1(structureHighLine, _safeHiX, fibHigh)
+        line.set_xy2(structureHighLine, bar_index, fibHigh)
+        line.set_color(structureHighLine, currentStructColor)
+        line.set_style(structureHighLine, currentStructLineStyle)
+        line.set_width(structureHighLine, currentStructLineWidth)
+
+        line.set_xy1(structureLowLine, _safeLoX, fibLow)
+        line.set_xy2(structureLowLine, bar_index, fibLow)
+        line.set_color(structureLowLine, currentStructColor)
+        line.set_style(structureLowLine, currentStructLineStyle)
+        line.set_width(structureLowLine, currentStructLineWidth)
+
+        label.set_xy(structureHighLabel, bar_index + nn, fibHigh)
+        label.set_text(structureHighLabel, _hiTxt)
+        label.set_xy(structureLowLabel, bar_index + nn, fibLow)
+        label.set_text(structureLowLabel, _loTxt)
+
+        if showFiboAnchorGuide
+            color _a1Col = fibDir == 2 ? color.lime : color.red
+            line.set_xy1(fiboAnchorLine, _safeA1X, fibA1Price)
+            line.set_xy2(fiboAnchorLine, _safeA0X, fibA0Price)
+            line.set_color(fiboAnchorLine, color.new(currentStructColor, 35))
+            label.set_xy(fiboAnchor1Dot, _safeA1X, fibA1Price)
+            label.set_color(fiboAnchor1Dot, _a1Col)
+            label.set_xy(fiboAnchor0Dot, _safeA0X, fibA0Price)
+            label.set_color(fiboAnchor0Dot, currentStructColor)
+        else
+            line.set_xy1(fiboAnchorLine, int(na), float(na))
+            line.set_xy2(fiboAnchorLine, int(na), float(na))
+            label.set_xy(fiboAnchor1Dot, int(na), float(na))
+            label.set_xy(fiboAnchor0Dot, int(na), float(na))
+
         f_drawFiboLines(startIdx)
     else
-        if not na(structureHighLine)
-            line.set_x2(structureHighLine, bar_index)
-            label.set_x(structureHighLabel, bar_index+nn)
-        if not na(structureLowLine)
-            line.set_x2(structureLowLine, bar_index)
-            label.set_x(structureLowLabel, bar_index+nn)
+        line.set_x2(structureHighLine, bar_index)
+        label.set_x(structureHighLabel, bar_index + nn)
+        line.set_x2(structureLowLine, bar_index)
+        label.set_x(structureLowLabel, bar_index + nn)
         for _fi = 0 to 21
             if array.size(poolFiboLines) > _fi and array.get(_fsArr, _fi)
                 line.set_x2(array.get(poolFiboLines, _fi), bar_index)
                 label.set_x(array.get(poolFiboLabels, _fi), bar_index + nn)
+else if poolInit
+    line.set_xy1(structureHighLine, int(na), float(na))
+    line.set_xy2(structureHighLine, int(na), float(na))
+    line.set_xy1(structureLowLine, int(na), float(na))
+    line.set_xy2(structureLowLine, int(na), float(na))
+    label.set_xy(structureHighLabel, int(na), float(na))
+    label.set_xy(structureLowLabel, int(na), float(na))
+    line.set_xy1(fiboAnchorLine, int(na), float(na))
+    line.set_xy2(fiboAnchorLine, int(na), float(na))
+    label.set_xy(fiboAnchor1Dot, int(na), float(na))
+    label.set_xy(fiboAnchor0Dot, int(na), float(na))
+    for _fi = 0 to 21
+        if array.size(poolFiboLines) > _fi
+            line.set_xy1(array.get(poolFiboLines, _fi), int(na), float(na))
+            line.set_xy2(array.get(poolFiboLines, _fi), int(na), float(na))
+            label.set_xy(array.get(poolFiboLabels, _fi), int(na), float(na))
 
 // ═══════════════════════════════════════════════════════════════
 //          FVG DRAW
@@ -1943,11 +2776,12 @@ size1 = isMobile ? size.tiny : (sizefont1 == 'size auto' ? size.auto : sizefont1
 var table  tableInfo1 = na
 var string prevPos1   = ''
 var string prevMode   = ''
+var string prevMarket = ''
 
 _tblCols = 6
 _tblRows = isMobile ? 6 : 13
 
-if Stable1 and (prevPos1 != posInput1 or prevMode != displayMode or na(tableInfo1))
+if Stable1 and (prevPos1 != posInput1 or prevMode != displayMode or prevMarket != marketMode or na(tableInfo1))
     if not na(tableInfo1)
         table.delete(tableInfo1)
     tableInfo1 := table.new(pos1, _tblCols, _tblRows,
@@ -1956,8 +2790,9 @@ if Stable1 and (prevPos1 != posInput1 or prevMode != displayMode or na(tableInfo
          frame_color  = frameColor,
          border_width = 1,
          border_color = borderColor)
-    prevPos1 := posInput1
-    prevMode := displayMode
+    prevPos1   := posInput1
+    prevMode   := displayMode
+    prevMarket := marketMode
 
 f_cell(_col, _row, _txt, _clr, _bg) =>
     table.cell(tableInfo1, _col, _row, _txt, text_color = _clr, bgcolor = _bg, text_size = size1)
@@ -1965,8 +2800,8 @@ f_cell(_col, _row, _txt, _clr, _bg) =>
 f_cellnb(_col, _row, _txt, _clr) =>
     table.cell(tableInfo1, _col, _row, _txt, text_color = _clr, bgcolor = cellBg, text_size = size1)
 
-_curTxt = getTrendColor(CTL)
-_curBg  = getTrendBg(CTL)
+_curTxtCol = getTrendColor(CTL)
+_curBg     = getTrendBg(CTL)
 
 if shouldRender and Stable1
     if isMobile
@@ -1977,7 +2812,7 @@ if shouldRender and Stable1
         f_cell(2, 0, getTFLabel(ticker2TFCustom), color.rgb(140,200,255), hdrBg)
         f_cell(3, 0, getTFLabel(ticker3TFCustom), color.rgb(140,200,255), hdrBg)
         f_cell(4, 0, getTFLabel(ticker4TFCustom), color.rgb(140,200,255), hdrBg)
-        f_cell(5, 0, currentTFLabel,              _curTxt, _curBg)
+        f_cell(5, 0, currentTFLabel,              _curTxtCol, _curBg)
 
         f_cell(0, 1, "Tr", nameTxt, nameBg)
         f_cell(1, 1, f_shortTrend(CT1), getTrendColor(CT1), cellBg)
@@ -2017,12 +2852,12 @@ if shouldRender and Stable1
     else if isGoldMode
         table.clear(tableInfo1, 0, 0, 5, 12)
 
-        f_cell  (0, 0, "🏆 Wolf Gold v4.1.3",                hdrTxt, hdrBg)
+        f_cell  (0, 0, "🏆 Wolf Gold v4.2",                  hdrTxt, hdrBg)
         f_cell  (1, 0, "⏱ " + getTFLabel(ticker1TFCustom), color.rgb(140,200,255), hdrBg)
         f_cell  (2, 0, "⏱ " + getTFLabel(ticker2TFCustom), color.rgb(140,200,255), hdrBg)
         f_cell  (3, 0, "⏱ " + getTFLabel(ticker3TFCustom), color.rgb(140,200,255), hdrBg)
         f_cell  (4, 0, "⏱ " + getTFLabel(ticker4TFCustom), color.rgb(140,200,255), hdrBg)
-        f_cell  (5, 0, currentTFLabel,                      _curTxt, _curBg)
+        f_cell  (5, 0, currentTFLabel,                      _curTxtCol, _curBg)
 
         f_cell  (0, 1, syminfo.ticker, nameTxt, nameBg)
         f_cell  (1, 1, getTrendLabel(CT1), getTrendColor(CT1), getTrendBg(CT1))
@@ -2111,12 +2946,12 @@ if shouldRender and Stable1
     else
         table.clear(tableInfo1, 0, 0, 5, 12)
 
-        f_cell  (0, 0, "🐺 Wolf v4.1.3",                      hdrTxt, hdrBg)
+        f_cell  (0, 0, "🐺 Wolf v4.2",                        hdrTxt, hdrBg)
         f_cell  (1, 0, "⏱ " + getTFLabel(ticker1TFCustom), color.rgb(140,200,255), hdrBg)
         f_cell  (2, 0, "⏱ " + getTFLabel(ticker2TFCustom), color.rgb(140,200,255), hdrBg)
         f_cell  (3, 0, "⏱ " + getTFLabel(ticker3TFCustom), color.rgb(140,200,255), hdrBg)
         f_cell  (4, 0, "⏱ " + getTFLabel(ticker4TFCustom), color.rgb(140,200,255), hdrBg)
-        f_cell  (5, 0, currentTFLabel,                      _curTxt, _curBg)
+        f_cell  (5, 0, currentTFLabel,                      _curTxtCol, _curBg)
 
         f_cell  (0, 1, syminfo.ticker, nameTxt, nameBg)
         f_cell  (1, 1, getTrendLabel(CT1), getTrendColor(CT1), getTrendBg(CT1))
@@ -2213,10 +3048,14 @@ _aiShortEdge  = _aiShort     and not _aiShort[1]
 _sigLongEdge  = _sigLongCur  and not _sigLongCur[1]
 _sigShortEdge = _sigShortCur and not _sigShortCur[1]
 
-alertcondition(_aiLongEdge,   'AI Long Signal',          'Strong Buy Signal - AI Confirmed')
-alertcondition(_aiShortEdge,  'AI Short Signal',         'Strong Sell Signal - AI Confirmed')
-alertcondition(_sigLongEdge,  'Signal Long Current TF',  'سیگنال LONG در TF فعلی')
-alertcondition(_sigShortEdge, 'Signal Short Current TF', 'سیگنال SHORT در TF فعلی')
+alertcondition(_aiLongEdge,                       'AI Long Signal',          'Strong Buy Signal - AI Confirmed')
+alertcondition(_aiShortEdge,                      'AI Short Signal',         'Strong Sell Signal - AI Confirmed')
+alertcondition(_sigLongEdge,                      'Signal Long Current TF',  'سیگنال LONG در TF فعلی')
+alertcondition(_sigShortEdge,                     'Signal Short Current TF', 'سیگنال SHORT در TF فعلی')
+alertcondition(chartBullBos   and _barConfirmed,  'Bullish BOS',             'Bullish Break of Structure confirmed')
+alertcondition(chartBearBos   and _barConfirmed,  'Bearish BOS',             'Bearish Break of Structure confirmed')
+alertcondition(chartBullChoch and _barConfirmed,  'Bullish CHoCH',           'Bullish Change of Character confirmed')
+alertcondition(chartBearChoch and _barConfirmed,  'Bearish CHoCH',           'Bearish Change of Character confirmed')
 
 // آلرت‌های آماده (فقط روی کندل تأییدشده — ضد ری‌پینت و ایمن در برابر na روی ATR اولیه)
 // ── طرح معامله: استاپ بیرون ساختار با بافر ۰.۵ ATR؛ حداقل ریسک ۰.۵ ATR
