@@ -82,9 +82,12 @@ tdiv_min_prc  = input.float(0.15, "Min price step per leg (xATR)", step=0.05, mi
      tooltip="Each peak must beat the previous one by at least this many ATR, otherwise it is noise, not a divergence.")
 tdiv_min_rsi  = input.float(2.0,  "Min RSI step per leg", step=0.5, minval=0, group=grpTDiv,
      tooltip="Each RSI peak must differ from the previous one by at least this much.")
-tdiv_min_leg  = input.int(4,   "Min bars between peaks", minval=1, maxval=100, group=grpTDiv)
-tdiv_max_leg  = input.int(60,  "Max bars between peaks", minval=5, maxval=400, group=grpTDiv)
-tdiv_max_span = input.int(120, "Max bars peak 1→3",      minval=10, maxval=800, group=grpTDiv)
+tdiv_min_leg  = input.int(3,   "Min bars between peaks", minval=1, maxval=100, group=grpTDiv,
+     tooltip="v3.9e: lowered from 4 to 3. On a 1-minute chart two swing highs are often only 3 bars apart.")
+tdiv_max_leg  = input.int(150, "Max bars between peaks", minval=5, maxval=1000, group=grpTDiv,
+     tooltip="v3.9e: raised from 60. With Major pivots (Left=8) two swing highs are naturally 60-200 bars apart on a 1-minute chart; 60 rejected nearly everything.")
+tdiv_max_span = input.int(300, "Max bars peak 1→3",      minval=10, maxval=2000, group=grpTDiv,
+     tooltip="v3.9e: raised from 120 to match Max bars between peaks.")
 tdiv_require  = input.bool(false, "Require triple divergence for a signal", group=grpTDiv)
 tdiv_draw     = input.bool(true,  "Draw the 3 peaks on the chart", group=grpTDiv)
 tdiv_labels   = input.bool(true,  "Number the peaks 1-2-3", group=grpTDiv)
@@ -401,9 +404,36 @@ bPiv = ta.pivotlow (pBS, pL, pR)
 
 // FIX v3.7 (anti-repaint): a pivot is only stored on a CONFIRMED bar, with the
 // RSI read at the pivot bar that is itself already closed (bar_index - pR).
-if hh and barstate.isconfirmed and bar_index > pR and not na(tPiv) and rsi1[pR] >= price_rsi_hi_gate
+// FIX v3.9e: DEDUPE. ta.pivothigh() keeps returning the same pivot on several
+// consecutive bars, so without this the ring buffer filled with three copies of
+// the SAME bar and the triple test could never see three different pivots — the
+// reason nothing was ever drawn.
+// FIX v3.9e: the RSI gate (RSI Gate TOP/BOTTOM) is a SIGNAL filter, not a
+// pivot filter. Feeding the pivot buffer only through the gate meant the buffer
+// starved: a peak at RSI 58 was dropped, so the detector waited for three gated
+// peaks and often never got them. This second buffer keeps every confirmed
+// pivot, whatever its RSI, and only the triple detector reads it.
+var array<float> tP = array.new_float()
+var array<float> tR = array.new_float()
+var array<int>   tI = array.new_int()
+var array<float> uP = array.new_float()
+var array<float> uR = array.new_float()
+var array<int>   uI = array.new_int()
+
+bool isNewTPiv = not na(tPiv) and (array.size(sI) == 0 or bar_index[pR] != array.get(sI, array.size(sI) - 1))
+bool isNewBPiv = not na(bPiv) and (array.size(bI) == 0 or bar_index[pR] != array.get(bI, array.size(bI) - 1))
+
+if hh and barstate.isconfirmed and bar_index > pR and isNewTPiv and rsi1[pR] >= price_rsi_hi_gate
     f_push3(sP, sR, sI, pTS[pR], rsi1[pR], bar_index[pR])
-if hh and barstate.isconfirmed and bar_index > pR and not na(bPiv) and rsi1[pR] <= price_rsi_lo_gate
+
+// every confirmed pivot, no RSI gate — source of the triple detector
+bool isNewTPivU = not na(tPiv) and (array.size(tI) == 0 or bar_index[pR] != array.get(tI, array.size(tI) - 1))
+bool isNewBPivU = not na(bPiv) and (array.size(uI) == 0 or bar_index[pR] != array.get(uI, array.size(uI) - 1))
+if hh and barstate.isconfirmed and bar_index > pR and isNewTPivU
+    f_push3(tP, tR, tI, pTS[pR], rsi1[pR], bar_index[pR])
+if hh and barstate.isconfirmed and bar_index > pR and isNewBPivU
+    f_push3(uP, uR, uI, pBS[pR], rsi1[pR], bar_index[pR])
+if hh and barstate.isconfirmed and bar_index > pR and isNewBPiv and rsi1[pR] <= price_rsi_lo_gate
     f_push3(bP, bR, bI, pBS[pR], rsi1[pR], bar_index[pR])
 
 h2B = array.size(bP) >= 2
@@ -724,6 +754,15 @@ var int         chFb = 0
 var float bDivQFrozen   = 0.0
 var int   bDivKindFrozen = 0
 var int   bDivChainFrozen = 0
+// FIX v3.9e: a triple is an EVENT, not a state. okTB/okTS stay true for as long
+// as the three pivots stay in the buffer, which made the panel draw the same
+// pattern over and over on every new bar. These keep the last event key so each
+// pattern fires exactly once.
+var int   tdBEvtBar = na
+var int   tdSEvtBar = na
+var bool  tdBNew    = false
+var bool  tdSNew    = false
+
 var float tdBQFrozen = 0.0
 var int   tdBKFrozen = 0
 // the exact geometry that produced the detection (all three are pivots)
@@ -1173,17 +1212,37 @@ int   tdSK = 0
 // FIX v3.9c: THREE PIVOTS — slots 2, 1, 0 of the ring buffer (oldest → newest).
 // v3.9 used `low` / `rsi1` on the signal bar as the third point, which is not a
 // peak: on the chart it produced a "3" sitting mid-fall at RSI 41.4.
-h3B = array.size(bP) >= 3
-h3S = array.size(sP) >= 3
-float pb3 = h3B ? f_lf(bP, 2) : na
-float rb3 = h3B ? f_lf(bR, 2) : na
-int   ib3 = h3B ? f_li(bI, 2) : na
-float ps3 = h3S ? f_lf(sP, 2) : na
-float rs3 = h3S ? f_lf(sR, 2) : na
-int   is3 = h3S ? f_li(sI, 2) : na
+h3B = array.size(uP) >= 3
+h3S = array.size(tP) >= 3
+float pb3 = h3B ? f_lf(uP, 2) : na
+float rb3 = h3B ? f_lf(uR, 2) : na
+int   ib3 = h3B ? f_li(uI, 2) : na
+float ps3 = h3S ? f_lf(tP, 2) : na
+float rs3 = h3S ? f_lf(tR, 2) : na
+int   is3 = h3S ? f_li(tI, 2) : na
+float pb1 = array.size(uP) >= 1 ? f_lf(uP, 0) : na
+float rb1 = array.size(uR) >= 1 ? f_lf(uR, 0) : na
+int   ib1 = array.size(uI) >= 1 ? f_li(uI, 0) : na
+float pb2 = array.size(uP) >= 2 ? f_lf(uP, 1) : na
+float rb2 = array.size(uR) >= 2 ? f_lf(uR, 1) : na
+int   ib2 = array.size(uI) >= 2 ? f_li(uI, 1) : na
+float ps1 = array.size(tP) >= 1 ? f_lf(tP, 0) : na
+float rs1 = array.size(tR) >= 1 ? f_lf(tR, 0) : na
+int   is1 = array.size(tI) >= 1 ? f_li(tI, 0) : na
+float ps2 = array.size(tP) >= 2 ? f_lf(tP, 1) : na
+float rs2 = array.size(tR) >= 2 ? f_lf(tR, 1) : na
+int   is2 = array.size(tI) >= 2 ? f_li(tI, 1) : na
 
 [okTB, qTB, kTB] = f_tdiv(pb3, pb2, pb1, rb3, rb2, rb1, ib3, ib2, ib1, true)
 [okTS, qTS, kTS] = f_tdiv(ps3, ps2, ps1, rs3, rs2, rs1, is3, is2, is1, false)
+
+// one detection per pattern: keyed on the third pivot's bar index
+tdBNew := okTB and (na(tdBEvtBar) or tdB1I != tdBEvtBar) and not na(ib1)
+tdSNew := okTS and (na(tdSEvtBar) or tdS1I != tdSEvtBar) and not na(is1)
+if tdBNew
+    tdBEvtBar := ib1
+if tdSNew
+    tdSEvtBar := is1
 tdBQ := okTB ? qTB : 0.0
 tdBK := okTB ? kTB : 0
 tdSQ := okTS ? qTS : 0.0
@@ -1522,7 +1581,7 @@ var int   dtS3I = na
 var float dtS3P = na
 var float dtS3R = na
 
-if tdiv_draw and okTB and not na(ib3) and lastTdDrawB != ib1
+if tdiv_draw and tdBNew and not na(ib3) and lastTdDrawB != ib1
     lastTdDrawB := ib1
     dtB1I := ib3
     dtB1P := pb3
@@ -1534,7 +1593,7 @@ if tdiv_draw and okTB and not na(ib3) and lastTdDrawB != ib1
     dtB3P := pb1
     dtB3R := rb1
 
-if tdiv_draw and okTS and not na(is3) and lastTdDrawS != is1
+if tdiv_draw and tdSNew and not na(is3) and lastTdDrawS != is1
     lastTdDrawS := is1
     dtS1I := is3
     dtS1P := ps3
