@@ -745,7 +745,11 @@ var float tdS2R = na
 var float tdS3P = na
 var int   tdS3I = na
 var float tdS3R = na
-// dedupe: draw a given triple once, not on every bar that still sees it
+// FIX v3.9d: the triple is drawn from the detection itself, not only when a
+// signal fires. A triple is a geometric fact — tying its drawing to a signal
+// meant it stayed invisible whenever the score did not reach the threshold,
+// which is exactly what "the strategy drew a line but the RSI showed nothing"
+// looked like.
 var int   lastTdDrawB = na
 var int   lastTdDrawS = na
 var float tdSQFrozen = 0.0
@@ -1491,53 +1495,94 @@ if bFire and show_chain_lines and chFb >= 2 and array.size(chFx) >= 2
 //══════════════════════════════════════════════════════════════════
 //   TRIPLE DIVERGENCE — the three peaks, drawn so they are obvious
 //──────────────────────────────────────────────────────────────────
-//  FIX v3.9c: all THREE points are confirmed pivots (slots 2, 1, 0 of the pivot
-//  buffer). v3.9 used the live bar as point 3, so a "3" could land in the
-//  middle of an RSI collapse (41.4 in the screenshot) although it was not a
-//  peak at all. Now every drawn point is a real swing high/low, and each
-//  triple is drawn once (dedupe on the third pivot's bar index) instead of on
-//  every bar that still sees it.
-if tdiv_draw and bFire and tdBQFrozen > 0
-    if not na(tdB3I) and not na(tdB1I) and lastTdDrawB != tdB3I
-        lastTdDrawB := tdB3I
-        f_sL(line.new(lx(tdB1I), tdB1P, lx(tdB2I), tdB2P, xloc=xloc.bar_index,
-             color=tdiv_bull_col, width=tdiv_line_w))
-        f_sL(line.new(lx(tdB2I), tdB2P, lx(tdB3I), tdB3P, xloc=xloc.bar_index,
-             color=tdiv_bull_col, width=tdiv_line_w))
-        if tdiv_labels
-            f_sLb(label.new(lx(tdB1I), tdB1P, "1", xloc=xloc.bar_index, style=label.style_label_up,
-                 color=tdiv_bull_col, textcolor=color.black, size=size.small))
-            f_sLb(label.new(lx(tdB2I), tdB2P, "2", xloc=xloc.bar_index, style=label.style_label_up,
-                 color=tdiv_bull_col, textcolor=color.black, size=size.small))
-            f_sLb(label.new(lx(tdB3I), tdB3P, "3", xloc=xloc.bar_index, style=label.style_label_up,
-                 color=tdiv_bull_col, textcolor=color.black, size=size.small))
-            f_sLb(label.new(lx(tdB1I), tdB1P, str.tostring(f_nz(tdB1R, 0), "#.#"), xloc=xloc.bar_index,
-                 style=label.style_label_down, color=color.new(color.gray, 70), textcolor=color.white, size=size.tiny))
-            f_sLb(label.new(lx(tdB2I), tdB2P, str.tostring(f_nz(tdB2R, 0), "#.#"), xloc=xloc.bar_index,
-                 style=label.style_label_down, color=color.new(color.gray, 70), textcolor=color.white, size=size.tiny))
-            f_sLb(label.new(lx(tdB3I), tdB3P, str.tostring(f_nz(tdB3R, 0), "#.#"), xloc=xloc.bar_index,
-                 style=label.style_label_down, color=color.new(color.gray, 70), textcolor=color.white, size=size.tiny))
+//  FIX v3.9d: the triple is drawn when the pattern EXISTS, not only when a
+//  signal fires. A three-peak divergence is a geometric fact, and tying it to
+//  the signal made it invisible exactly when the score stayed below the
+//  threshold — which is what "the strategy drew something but the RSI showed
+//  nothing" looked like.
+//  All three points are confirmed pivots (slots 2, 1, 0 of the pivot buffer).
+//  Each triple is drawn once (dedupe on the third pivot's bar index).
 
-if tdiv_draw and sFire and tdSQFrozen > 0
-    if not na(tdS3I) and not na(tdS1I) and lastTdDrawS != tdS3I
-        lastTdDrawS := tdS3I
-        f_sL(line.new(lx(tdS1I), tdS1P, lx(tdS2I), tdS2P, xloc=xloc.bar_index,
-             color=tdiv_bear_col, width=tdiv_line_w))
-        f_sL(line.new(lx(tdS2I), tdS2P, lx(tdS3I), tdS3P, xloc=xloc.bar_index,
-             color=tdiv_bear_col, width=tdiv_line_w))
-        if tdiv_labels
-            f_sLb(label.new(lx(tdS1I), tdS1P, "1", xloc=xloc.bar_index, style=label.style_label_down,
-                 color=tdiv_bear_col, textcolor=color.white, size=size.small))
-            f_sLb(label.new(lx(tdS2I), tdS2P, "2", xloc=xloc.bar_index, style=label.style_label_down,
-                 color=tdiv_bear_col, textcolor=color.white, size=size.small))
-            f_sLb(label.new(lx(tdS3I), tdS3P, "3", xloc=xloc.bar_index, style=label.style_label_down,
-                 color=tdiv_bear_col, textcolor=color.white, size=size.small))
-            f_sLb(label.new(lx(tdS1I), tdS1P, str.tostring(f_nz(tdS1R, 0), "#.#"), xloc=xloc.bar_index,
-                 style=label.style_label_up, color=color.new(color.gray, 70), textcolor=color.white, size=size.tiny))
-            f_sLb(label.new(lx(tdS2I), tdS2P, str.tostring(f_nz(tdS2R, 0), "#.#"), xloc=xloc.bar_index,
-                 style=label.style_label_up, color=color.new(color.gray, 70), textcolor=color.white, size=size.tiny))
-            f_sLb(label.new(lx(tdS3I), tdS3P, str.tostring(f_nz(tdS3R, 0), "#.#"), xloc=xloc.bar_index,
-                 style=label.style_label_up, color=color.new(color.gray, 70), textcolor=color.white, size=size.tiny))
+var int   dtB1I = na
+var float dtB1P = na
+var float dtB1R = na
+var int   dtB2I = na
+var float dtB2P = na
+var float dtB2R = na
+var int   dtB3I = na
+var float dtB3P = na
+var float dtB3R = na
+var int   dtS1I = na
+var float dtS1P = na
+var float dtS1R = na
+var int   dtS2I = na
+var float dtS2P = na
+var float dtS2R = na
+var int   dtS3I = na
+var float dtS3P = na
+var float dtS3R = na
+
+if tdiv_draw and okTB and not na(ib3) and lastTdDrawB != ib1
+    lastTdDrawB := ib1
+    dtB1I := ib3
+    dtB1P := pb3
+    dtB1R := rb3
+    dtB2I := ib2
+    dtB2P := pb2
+    dtB2R := rb2
+    dtB3I := ib1
+    dtB3P := pb1
+    dtB3R := rb1
+
+if tdiv_draw and okTS and not na(is3) and lastTdDrawS != is1
+    lastTdDrawS := is1
+    dtS1I := is3
+    dtS1P := ps3
+    dtS1R := rs3
+    dtS2I := is2
+    dtS2P := ps2
+    dtS2R := rs2
+    dtS3I := is1
+    dtS3P := ps1
+    dtS3R := rs1
+
+if tdiv_draw and not na(dtB3I) and not na(dtB1I)
+    f_sL(line.new(lx(dtB1I), dtB1P, lx(dtB2I), dtB2P, xloc=xloc.bar_index,
+         color=tdiv_bull_col, width=tdiv_line_w))
+    f_sL(line.new(lx(dtB2I), dtB2P, lx(dtB3I), dtB3P, xloc=xloc.bar_index,
+         color=tdiv_bull_col, width=tdiv_line_w))
+    if tdiv_labels
+        f_sLb(label.new(lx(dtB1I), dtB1P, "1", xloc=xloc.bar_index, style=label.style_label_up,
+             color=tdiv_bull_col, textcolor=color.black, size=size.small))
+        f_sLb(label.new(lx(dtB2I), dtB2P, "2", xloc=xloc.bar_index, style=label.style_label_up,
+             color=tdiv_bull_col, textcolor=color.black, size=size.small))
+        f_sLb(label.new(lx(dtB3I), dtB3P, "3", xloc=xloc.bar_index, style=label.style_label_up,
+             color=tdiv_bull_col, textcolor=color.black, size=size.small))
+        f_sLb(label.new(lx(dtB1I), dtB1P, str.tostring(f_nz(dtB1R, 0), "#.#"), xloc=xloc.bar_index,
+             style=label.style_label_down, color=color.new(color.gray, 70), textcolor=color.white, size=size.tiny))
+        f_sLb(label.new(lx(dtB2I), dtB2P, str.tostring(f_nz(dtB2R, 0), "#.#"), xloc=xloc.bar_index,
+             style=label.style_label_down, color=color.new(color.gray, 70), textcolor=color.white, size=size.tiny))
+        f_sLb(label.new(lx(dtB3I), dtB3P, str.tostring(f_nz(dtB3R, 0), "#.#"), xloc=xloc.bar_index,
+             style=label.style_label_down, color=color.new(color.gray, 70), textcolor=color.white, size=size.tiny))
+
+if tdiv_draw and not na(dtS3I) and not na(dtS1I)
+    f_sL(line.new(lx(dtS1I), dtS1P, lx(dtS2I), dtS2P, xloc=xloc.bar_index,
+         color=tdiv_bear_col, width=tdiv_line_w))
+    f_sL(line.new(lx(dtS2I), dtS2P, lx(dtS3I), dtS3P, xloc=xloc.bar_index,
+         color=tdiv_bear_col, width=tdiv_line_w))
+    if tdiv_labels
+        f_sLb(label.new(lx(dtS1I), dtS1P, "1", xloc=xloc.bar_index, style=label.style_label_down,
+             color=tdiv_bear_col, textcolor=color.white, size=size.small))
+        f_sLb(label.new(lx(dtS2I), dtS2P, "2", xloc=xloc.bar_index, style=label.style_label_down,
+             color=tdiv_bear_col, textcolor=color.white, size=size.small))
+        f_sLb(label.new(lx(dtS3I), dtS3P, "3", xloc=xloc.bar_index, style=label.style_label_down,
+             color=tdiv_bear_col, textcolor=color.white, size=size.small))
+        f_sLb(label.new(lx(dtS1I), dtS1P, str.tostring(f_nz(dtS1R, 0), "#.#"), xloc=xloc.bar_index,
+             style=label.style_label_up, color=color.new(color.gray, 70), textcolor=color.white, size=size.tiny))
+        f_sLb(label.new(lx(dtS2I), dtS2P, str.tostring(f_nz(dtS2R, 0), "#.#"), xloc=xloc.bar_index,
+             style=label.style_label_up, color=color.new(color.gray, 70), textcolor=color.white, size=size.tiny))
+        f_sLb(label.new(lx(dtS3I), dtS3P, str.tostring(f_nz(dtS3R, 0), "#.#"), xloc=xloc.bar_index,
+             style=label.style_label_up, color=color.new(color.gray, 70), textcolor=color.white, size=size.tiny))
 
 if bFire and show_div_labels
     float fsc2 = bFrozenSc

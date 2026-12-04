@@ -706,7 +706,11 @@ var float tdS2R = na
 var float tdS3P = na
 var int   tdS3I = na
 var float tdS3R = na
-// dedupe: draw a given triple once, not on every bar that still sees it
+// FIX v3.9d: the triple is drawn from the detection itself, not only when a
+// signal fires. A triple is a geometric fact — tying its drawing to a signal
+// meant it stayed invisible whenever the score did not reach the threshold,
+// which is exactly what "the strategy drew a line but the RSI showed nothing"
+// looked like.
 var int   lastTdDrawB = na
 var int   lastTdDrawS = na
 var float tdSQFrozen = 0.0
@@ -1434,56 +1438,117 @@ fill(pZero, pLo,   color=show_zone_fill ? color.new(color.blue, 92) : na, title=
 fill(pHi,   pHund, color=show_zone_fill ? color.new(color.red, 92)  : na, title="Overbought zone")
 
 //══════════════════════════════════════════════════════════════════════════
-//        THE THREE RSI PEAKS — drawn on the RSI, one triple per signal
+//        THE THREE RSI PEAKS — drawn whenever the pattern EXISTS
 //──────────────────────────────────────────────────────────────────────────
-//  FIX v3.9c: all three points are CONFIRMED pivots (the frozen geometry of the
-//  detection), not the live bar. The old version put "3" on the signal bar,
-//  which could be mid-collapse at RSI 41.4 and was not a peak.
-//  Bearish: three RSI highs stepping DOWN. Bullish: three RSI lows stepping UP.
+//  FIX v3.9d: drawing is no longer tied to bFire / sFire. The triple is a
+//  geometric fact, so it is shown on the bar where it is detected, whether or
+//  not the score reached the threshold. That was the bug behind "the indicator
+//  above fired but the RSI pane showed nothing".
+//
+//  All three points are CONFIRMED pivots (the frozen geometry), never the live
+//  bar. Bearish: three RSI highs stepping down. Bullish: three lows stepping up.
+//  One triple is drawn once (dedupe on the third pivot bar).
 
-if show_td and sFire and tdSQFrozen > 0 and not na(tdS3I) and lastTdDrawS != tdS3I
-    lastTdDrawS := tdS3I
-    line.new(tdS1I, tdS1R, tdS2I, tdS2R, xloc=xloc.bar_index, color=bear_c, width=line_w2)
-    line.new(tdS2I, tdS2R, tdS3I, tdS3R, xloc=xloc.bar_index, color=bear_c, width=line_w2)
+var int   dtS1I = na
+var float dtS1R = na
+var int   dtS2I = na
+var float dtS2R = na
+var int   dtS3I = na
+var float dtS3R = na
+var int   dtB1I = na
+var float dtB1R = na
+var int   dtB2I = na
+var float dtB2R = na
+var int   dtB3I = na
+var float dtB3R = na
+
+if show_td and okTS and not na(is3) and lastTdDrawS != is1
+    lastTdDrawS := is1
+    dtS1I := is3
+    dtS1R := rs3
+    dtS2I := is2
+    dtS2R := rs2
+    dtS3I := is1
+    dtS3R := rs1
+
+if show_td and okTB and not na(ib3) and lastTdDrawB != ib1
+    lastTdDrawB := ib1
+    dtB1I := ib3
+    dtB1R := rb3
+    dtB2I := ib2
+    dtB2R := rb2
+    dtB3I := ib1
+    dtB3R := rb1
+
+// dashed help-lines make the three levels line up visually
+if show_td and not na(dtS3I) and not na(dtS1I)
+    line.new(dtS1I, dtS1R, bar_index, dtS1R, xloc=xloc.bar_index,
+         color=color.new(bear_c, 75), style=line.style_dashed, width=1)
+    line.new(dtS2I, dtS2R, bar_index, dtS2R, xloc=xloc.bar_index,
+         color=color.new(bear_c, 75), style=line.style_dashed, width=1)
+    line.new(dtS3I, dtS3R, bar_index, dtS3R, xloc=xloc.bar_index,
+         color=color.new(bear_c, 75), style=line.style_dashed, width=1)
+    line.new(dtS1I, dtS1R, dtS2I, dtS2R, xloc=xloc.bar_index, color=bear_c, width=line_w2)
+    line.new(dtS2I, dtS2R, dtS3I, dtS3R, xloc=xloc.bar_index, color=bear_c, width=line_w2)
     if show_numbers
-        label.new(tdS1I, tdS1R, "1", xloc=xloc.bar_index, style=label.style_label_down,
+        label.new(dtS1I, dtS1R, "1", xloc=xloc.bar_index, style=label.style_label_down,
              color=bear_c, textcolor=color.white, size=size.small)
-        label.new(tdS2I, tdS2R, "2", xloc=xloc.bar_index, style=label.style_label_down,
+        label.new(dtS2I, dtS2R, "2", xloc=xloc.bar_index, style=label.style_label_down,
              color=bear_c, textcolor=color.white, size=size.small)
-        label.new(tdS3I, tdS3R, "3", xloc=xloc.bar_index, style=label.style_label_down,
+        label.new(dtS3I, dtS3R, "3", xloc=xloc.bar_index, style=label.style_label_down,
              color=bear_c, textcolor=color.white, size=size.small)
     if show_rsi_txt
-        label.new(tdS1I, tdS1R, str.tostring(tdS1R, "#.#"), xloc=xloc.bar_index,
+        label.new(dtS1I, dtS1R, str.tostring(dtS1R, "#.#"), xloc=xloc.bar_index,
              style=label.style_label_up, color=color.new(color.gray, 70),
              textcolor=color.white, size=size.tiny)
-        label.new(tdS2I, tdS2R, str.tostring(tdS2R, "#.#"), xloc=xloc.bar_index,
+        label.new(dtS2I, dtS2R, str.tostring(dtS2R, "#.#"), xloc=xloc.bar_index,
              style=label.style_label_up, color=color.new(color.gray, 70),
              textcolor=color.white, size=size.tiny)
-        label.new(tdS3I, tdS3R, str.tostring(tdS3R, "#.#"), xloc=xloc.bar_index,
+        label.new(dtS3I, dtS3R, str.tostring(dtS3R, "#.#"), xloc=xloc.bar_index,
              style=label.style_label_up, color=color.new(color.gray, 70),
              textcolor=color.white, size=size.tiny)
 
-if show_td and bFire and tdBQFrozen > 0 and not na(tdB3I) and lastTdDrawB != tdB3I
-    lastTdDrawB := tdB3I
-    line.new(tdB1I, tdB1R, tdB2I, tdB2R, xloc=xloc.bar_index, color=bull_c, width=line_w2)
-    line.new(tdB2I, tdB2R, tdB3I, tdB3R, xloc=xloc.bar_index, color=bull_c, width=line_w2)
+if show_td and not na(dtB3I) and not na(dtB1I)
+    line.new(dtB1I, dtB1R, bar_index, dtB1R, xloc=xloc.bar_index,
+         color=color.new(bull_c, 75), style=line.style_dashed, width=1)
+    line.new(dtB2I, dtB2R, bar_index, dtB2R, xloc=xloc.bar_index,
+         color=color.new(bull_c, 75), style=line.style_dashed, width=1)
+    line.new(dtB3I, dtB3R, bar_index, dtB3R, xloc=xloc.bar_index,
+         color=color.new(bull_c, 75), style=line.style_dashed, width=1)
+    line.new(dtB1I, dtB1R, dtB2I, dtB2R, xloc=xloc.bar_index, color=bull_c, width=line_w2)
+    line.new(dtB2I, dtB2R, dtB3I, dtB3R, xloc=xloc.bar_index, color=bull_c, width=line_w2)
     if show_numbers
-        label.new(tdB1I, tdB1R, "1", xloc=xloc.bar_index, style=label.style_label_up,
+        label.new(dtB1I, dtB1R, "1", xloc=xloc.bar_index, style=label.style_label_up,
              color=bull_c, textcolor=color.black, size=size.small)
-        label.new(tdB2I, tdB2R, "2", xloc=xloc.bar_index, style=label.style_label_up,
+        label.new(dtB2I, dtB2R, "2", xloc=xloc.bar_index, style=label.style_label_up,
              color=bull_c, textcolor=color.black, size=size.small)
-        label.new(tdB3I, tdB3R, "3", xloc=xloc.bar_index, style=label.style_label_up,
+        label.new(dtB3I, dtB3R, "3", xloc=xloc.bar_index, style=label.style_label_up,
              color=bull_c, textcolor=color.black, size=size.small)
     if show_rsi_txt
-        label.new(tdB1I, tdB1R, str.tostring(tdB1R, "#.#"), xloc=xloc.bar_index,
+        label.new(dtB1I, dtB1R, str.tostring(dtB1R, "#.#"), xloc=xloc.bar_index,
              style=label.style_label_down, color=color.new(color.gray, 70),
              textcolor=color.white, size=size.tiny)
-        label.new(tdB2I, tdB2R, str.tostring(tdB2R, "#.#"), xloc=xloc.bar_index,
+        label.new(dtB2I, dtB2R, str.tostring(dtB2R, "#.#"), xloc=xloc.bar_index,
              style=label.style_label_down, color=color.new(color.gray, 70),
              textcolor=color.white, size=size.tiny)
-        label.new(tdB3I, tdB3R, str.tostring(tdB3R, "#.#"), xloc=xloc.bar_index,
+        label.new(dtB3I, dtB3R, str.tostring(dtB3R, "#.#"), xloc=xloc.bar_index,
              style=label.style_label_down, color=color.new(color.gray, 70),
              textcolor=color.white, size=size.tiny)
+
+//══════════════════════════════════════════════════════════════════════════
+//                        DIAGNOSTICS
+//──────────────────────────────────────────────────────────────────────────
+//  If a triple never shows up, this tells you WHY instead of leaving you to
+//  guess. Open "Data Window" on the chart (the values appear there).
+plot(pL, "pivot len left",  display=display.data_window)
+plot(pR, "pivot len right", display=display.data_window)
+plot(ib1, "last bull pivot bar",  display=display.data_window)
+plot(is1, "last bear pivot bar",  display=display.data_window)
+plot(array.size(bP), "bull pivots stored", display=display.data_window)
+plot(array.size(sP), "bear pivots stored", display=display.data_window)
+plot(tdBQ, "bull triple quality", display=display.data_window)
+plot(tdSQ, "bear triple quality", display=display.data_window)
+plot(atrv, "ATR", display=display.data_window)
 
 alertcondition(bFire, "Panel BUY",  "VA-RSI panel: BUY with triple divergence")
 alertcondition(sFire, "Panel SELL", "VA-RSI panel: SELL with triple divergence")
