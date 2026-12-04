@@ -32,6 +32,8 @@ compiling or that silently ruin its results:
                    is 0" (Pine runs one iteration even when size is 0)
   PINE-REDECL      the same identifier declared twice in the same scope →
                    "'name' is already defined" (hard compile error)
+  PINE-RETTYPE     'float f(...) =>' — a user function may not declare a return
+                   type → "'float' is not a valid method keyword"
   PINE-LAZYOR      'array.size(a) == 0 or array.get(a, array.size(a)-1)' →
                    RUNTIME crash "Index -1 is out of bounds, array size is 0".
                    Pine evaluates BOTH sides of or/and, so the guard never runs.
@@ -180,11 +182,11 @@ DECL_RE = re.compile(
     r"([A-Za-z_]\w*)\s*=(?!=)"
 )
 TUPLE_RE = re.compile(r"^\s*\[([^\]]+)\]\s*=\s*([\w.]+)\s*\(")
-# FIX: a declared return type in front of the name ("float f_tdivQ(...) =>")
-# made every such function invisible to this linter, so calls to it were
-# reported as "called but not declared" and it was not treated as a scope.
-FUNC_RE = re.compile(
-    r"^(?:[A-Za-z_][\w.]*(?:<[^>]*>)?\[?\]?\s+)?([A-Za-z_]\w*)\s*\(([^)]*)\)\s*=>")
+FUNC_RE = re.compile(r"^([A-Za-z_]\w*)\s*\(([^)]*)\)\s*=>")
+# Pine forbids a return type on a user function: "float f(...) =>" fails with
+# "'float' is not a valid method keyword". Parameter types are allowed.
+RETTYPE_RE = re.compile(
+    r"^(float|int|bool|string|color|void|line|label|box|table|array|matrix|map)\s+[A-Za-z_]\w*\s*\(")
 FOR_RE = re.compile(r"\bfor\s+([A-Za-z_]\w*)\s*=")
 # a line ending with one of these continues on the next line
 CONT_ENDS = ("+", "-", "*", "/", "?", "and", "or", "==", "!=", ">=", "<=",
@@ -545,6 +547,17 @@ def analyze(path: str, src: str) -> Report:
                     "tuple declaration inside a local block",
                     "Pine v5 only allows '[a, b] = f(...)' in the global scope; "
                     "move the call to column 0 and use the results inside the block.")
+
+    # 9a2b. a return type on a user function (hard compile error)
+    for i, c in enumerate(code, start=1):
+        if c.strip().startswith("//"):
+            continue
+        m = RETTYPE_RE.match(c.strip())
+        if m and c.rstrip().endswith("=>"):
+            rep.add(i, "PINE-RETTYPE", "ERROR",
+                    f"user function declares a return type ('{m.group(1)}')",
+                    "Pine only accepts types on the PARAMETERS. Write "
+                    "'f_x(float a) =>' without the leading type.")
 
     # 9a3. re-declaration in the same block ("'x' is already defined")
     #   Pine refuses two declarations of one name inside the SAME block. A

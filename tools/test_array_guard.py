@@ -188,10 +188,30 @@ def main():
                 lazy.append(f"{f}:{n}")
     check("no unsafe last-element read", lazy == [], lazy)
 
-    print("9) the linter recognises a function that declares a return type")
+    print("8b) PINE-RETTYPE: a return type on a user function is illegal")
+    tmp8 = ROOT / ".tmp_rettype.pine"
+    tmp8.write_text("float f_x(float a) =>\n    a * 2.0\n", encoding="utf-8")
+    try:
+        proc = run([sys.executable, str(ROOT / "tools" / "pine_lint.py"), str(tmp8)],
+                   capture_output=True, text=True)
+        caught = "PINE-RETTYPE" in proc.stdout
+    finally:
+        tmp8.unlink(missing_ok=True)
+    check("'float f(...) =>' is reported", caught)
+    tmp8b = ROOT / ".tmp_rettype2.pine"
+    tmp8b.write_text("f_x(float a) =>\n    a * 2.0\n", encoding="utf-8")
+    try:
+        proc = run([sys.executable, str(ROOT / "tools" / "pine_lint.py"), str(tmp8b)],
+                   capture_output=True, text=True)
+        clean = "PINE-RETTYPE" not in proc.stdout
+    finally:
+        tmp8b.unlink(missing_ok=True)
+    check("a typed parameter list is fine", clean)
+
+    print("9) the linter recognises a plain function with typed parameters")
     sample5 = ("f_a(x) =>\n"
                "    x\n"
-               "float f_b(float y) =>\n"
+               "f_b(float y) =>\n"
                "    y * 2.0\n"
                "z = f_b(1.0) + f_a(2.0)\n")
     tmp5 = ROOT / ".tmp_fntyper.pine"
