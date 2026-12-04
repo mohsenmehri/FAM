@@ -270,6 +270,18 @@ f_push3(array<float> pA, array<float> rA, array<int> iA, float p, float r, int b
     if array.size(iA) > 3
         array.shift(iA)
 
+// FIX v3.9g: READING THE LAST ELEMENT OF AN EMPTY ARRAY IS A RUNTIME ERROR.
+//   `n = array.size(a) == 0 or array.get(a, array.size(a) - 1)`
+// does NOT short-circuit in Pine: both sides of `or` are evaluated, so on the
+// first bar array.size(a) - 1 is -1 and array.get() throws
+//   "Index -1 is out of bounds, array size is 0".
+// f_lastI() does the size check in its own body, which is the only safe form.
+f_lastI(array<int> a, int d) =>
+    array.size(a) == 0 ? d : array.get(a, array.size(a) - 1)
+
+f_lastF(array<float> a, float d) =>
+    array.size(a) == 0 ? d : array.get(a, array.size(a) - 1)
+
 f_lf(array<float> a, int n) =>
     array.size(a) > n ? array.get(a, array.size(a)-1-n) : na
 
@@ -420,15 +432,15 @@ var array<float> uP = array.new_float()
 var array<float> uR = array.new_float()
 var array<int>   uI = array.new_int()
 
-bool isNewTPiv = not na(tPiv) and (array.size(sI) == 0 or bar_index[pR] != array.get(sI, array.size(sI) - 1))
-bool isNewBPiv = not na(bPiv) and (array.size(bI) == 0 or bar_index[pR] != array.get(bI, array.size(bI) - 1))
+bool isNewTPiv = not na(tPiv) and (bar_index[pR] != f_lastI(sI, -1))
+bool isNewBPiv = not na(bPiv) and (bar_index[pR] != f_lastI(bI, -1))
 
 if hh and barstate.isconfirmed and bar_index > pR and isNewTPiv and rsi1[pR] >= price_rsi_hi_gate
     f_push3(sP, sR, sI, pTS[pR], rsi1[pR], bar_index[pR])
 
 // every confirmed pivot, no RSI gate — source of the triple detector
-bool isNewTPivU = not na(tPiv) and (array.size(tI) == 0 or bar_index[pR] != array.get(tI, array.size(tI) - 1))
-bool isNewBPivU = not na(bPiv) and (array.size(uI) == 0 or bar_index[pR] != array.get(uI, array.size(uI) - 1))
+bool isNewTPivU = not na(tPiv) and (bar_index[pR] != f_lastI(tI, -1))
+bool isNewBPivU = not na(bPiv) and (bar_index[pR] != f_lastI(uI, -1))
 if hh and barstate.isconfirmed and bar_index > pR and isNewTPivU
     f_push3(tP, tR, tI, pTS[pR], rsi1[pR], bar_index[pR])
 if hh and barstate.isconfirmed and bar_index > pR and isNewBPivU

@@ -32,6 +32,9 @@ compiling or that silently ruin its results:
                    is 0" (Pine runs one iteration even when size is 0)
   PINE-REDECL      the same identifier declared twice in the same scope →
                    "'name' is already defined" (hard compile error)
+  PINE-LAZYOR      'array.size(a) == 0 or array.get(a, array.size(a)-1)' →
+                   RUNTIME crash "Index -1 is out of bounds, array size is 0".
+                   Pine evaluates BOTH sides of or/and, so the guard never runs.
 
 Usage:  python3 tools/pine_lint.py FILE.pine [--json]
 Exit:   0 when no ERROR, 1 otherwise.
@@ -585,6 +588,24 @@ def analyze(path: str, src: str) -> Report:
                     "collided with the signal buffer's) or drop the type keyword "
                     "to assign instead of re-declare.")
         seen.add(name)
+
+    # 9a3b. `or` / `and` do NOT short-circuit in Pine, so a "guarded" last-element
+    #   read still calls array.get() with index -1 and crashes at runtime.
+    for i, c in enumerate(code, start=1):
+        if c.strip().startswith("//"):
+            continue
+        for m in re.finditer(
+                r"array\.get\(\s*(\w+)\s*,\s*array\.size\(\s*\1\s*\)\s*-\s*1\s*\)", c):
+            # only the BRACE form ( `or array.get(...)` / `and array.get(...)` )
+            # is unsafe; a ternary guards correctly and `if array.size(a) > 0`
+            # outside the expression is a real fence.
+            unsafe = re.search(r"(\bor\b|\band\b)[^()]*array\.get\(\s*" + m.group(1), c)
+            if unsafe:
+                rep.add(i, "PINE-LAZYOR", "ERROR",
+                        f"guarded read of the last element of '{m.group(1)}' still evaluates",
+                        "Pine does not short-circuit or/and, so array.get(a, size-1) runs "
+                        "even when the array is empty and the index is -1. Move the size "
+                        "test into a helper: f_lastI(a, -1).")
 
     # 9a4. empty-array loop ranges (runtime crash, not compile time)
     #   `for i = 0 to array.size(a) - 1` executes once with i = 0 even when the

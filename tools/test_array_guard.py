@@ -149,6 +149,45 @@ def main():
         tmp2.unlink(missing_ok=True)
     check("a nested declaration is not reported", clean)
 
+    print("7) PINE-LAZYOR: 'or array.get(a, size-1)' on an empty array is unsafe")
+    sample3 = ("n = 5\n"
+               "a = array.new_int()\n"
+               "bool x = not (array.size(a) == 0 or 7 != array.get(a, array.size(a) - 1))\n")
+    tmp3 = ROOT / ".tmp_lazyor.pine"
+    tmp3.write_text(sample3, encoding="utf-8")
+    try:
+        proc = run([sys.executable, str(ROOT / "tools" / "pine_lint.py"), str(tmp3)],
+                   capture_output=True, text=True)
+        caught = "PINE-LAZYOR" in proc.stdout
+    finally:
+        tmp3.unlink(missing_ok=True)
+    check("the -1 index trap is reported", caught)
+
+    sample4 = ("a = array.new_int()\n"
+               "f_lastI(array<int> q, int d) =>\n"
+               "    array.size(q) == 0 ? d : array.get(q, array.size(q) - 1)\n")
+    tmp4 = ROOT / ".tmp_lazyor2.pine"
+    tmp4.write_text(sample4, encoding="utf-8")
+    try:
+        proc = run([sys.executable, str(ROOT / "tools" / "pine_lint.py"), str(tmp4)],
+                   capture_output=True, text=True)
+        clean = "PINE-LAZYOR" not in proc.stdout
+    finally:
+        tmp4.unlink(missing_ok=True)
+    check("the ternary helper is not reported", clean)
+
+    print("8) no live script reads a last element through or/and")
+    lazy = []
+    for f in ["MT5_VARSI_v3.8.pine", "MT5_VARSI_v3.9.pine",
+              "VA-RSI-Divergence-Panel.pine"]:
+        txt = (ROOT / "strategy" / f).read_text(encoding="utf-8")
+        for n, ln in enumerate(txt.split("\n"), 1):
+            if ln.strip().startswith("//"):
+                continue          # the warning comment itself quotes the pattern
+            if re.search(r"\b(or|and)\b[^()]*array\.get\([^)]*array\.size", ln):
+                lazy.append(f"{f}:{n}")
+    check("no unsafe last-element read", lazy == [], lazy)
+
     print()
     if FAILS:
         print(f"{len(FAILS)} FAILED: {FAILS}")
