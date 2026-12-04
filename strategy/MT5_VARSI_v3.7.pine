@@ -604,11 +604,6 @@ f_div_engine(float p1, float p2, float r1, float r2, float p3, float r3, bool is
     q := math.min(1.0, math.max(0.0, q))
     [kind != 0 and q > 0.0, q, kind]
 
-// FIX v3.7c: the engine is called in GLOBAL scope. Pine v5 does not allow a
-// tuple declaration (`[a, b] = f()`) inside a local block such as `if`.
-[bDivOk, bDivQ, bDivK] = f_div_engine(pb1, pb2, rb1, rb2, b3p, b3rsi, true, ib1, ib2, b3ix)
-[sDivOk, sDivQ, sDivK] = f_div_engine(ps1, ps2, rs1, rs2, s3p, s3rsi, false, is1, is2, s3ix)
-
 var float bDivQFrozen   = 0.0
 var int   bDivKindFrozen = 0
 var float sDivQFrozen   = 0.0
@@ -910,6 +905,18 @@ if sSweepOn and not sFired and barstate.isconfirmed
             sBosHit := true
     else
         sSweepOn := false
+
+//══════════════════════════════════════════════════════════════════
+//        DIVERGENCE v3.7 — evaluated from the current state
+//──────────────────────────────────────────────────────────────────
+// FIX v3.7d: this block MUST sit AFTER the state machine. Pine resolves names in
+// source order, so calling the engine above the `b3p / b3rsi / b3ix`
+// declarations is an "Undeclared identifier" error. Unlike the score components
+// (frozen into `sc_*` at fire time), the divergence is re-evaluated on every
+// closed bar and frozen only when the signal fires, so running it here — after
+// this bar's sweep state has been set — sees exactly the pair the signal uses.
+[bDivOk, bDivQ, bDivK] = f_div_engine(pb1, pb2, rb1, rb2, b3p, b3rsi, true, ib1, ib2, b3ix)
+[sDivOk, sDivQ, sDivK] = f_div_engine(ps1, ps2, rs1, rs2, s3p, s3rsi, false, is1, is2, s3ix)
 
 //══════════════════════════════════════════════════════════════════
 //     SCORE ENGINE

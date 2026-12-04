@@ -362,17 +362,40 @@ def analyze(path: str, src: str) -> Report:
                 f"({len(lines)} read(s))",
                 "TradingView: 'Undeclared identifier'.")
 
-    # 2. textual order: a UDF body may only see globals declared above it
+    # 2. textual order: nothing may read a name declared further down the file
+    #    (Pine resolves identifiers in source order — UDF bodies AND global code).
+    reported = set()
     for fname, fline, body in funcs:
         for ln, st in body:
             for tok in read_identifiers(st):
                 if tok in declared and declared[tok][0] > ln:
+                    reported.add((ln, tok))
                     rep.add(ln, "PINE-ORDER", "ERROR",
                             f"'{fname}()' reads '{tok}' declared later "
                             f"(line {declared[tok][0]})",
                             "Pine resolves names in textual order → "
                             "'Undeclared identifier'. Move the global above "
                             "the function.")
+    for i, c in enumerate(code, start=1):
+        st = c.strip()
+        if not st or (len(raw[i - 1]) - len(raw[i - 1].lstrip())) != 0:
+            continue                    # global scope only; locals are inside UDFs
+        if FUNC_RE.match(st):
+            continue
+        lm = re.match(r"^(?:var\s+)?(?:float|int|bool|string|color|line|label|table|"
+                      r"box|array<[^>]+>)?\s*\[?([A-Za-z_][\w, ]*)\]?\s*=(?!=)", st)
+        own = set()
+        if lm:
+            own = {t.strip() for t in lm.group(1).split(",")}
+        for tok in read_identifiers(c):
+            if tok in own or (i, tok) in reported:
+                continue
+            if tok in declared and declared[tok][0] > i:
+                rep.add(i, "PINE-ORDER", "ERROR",
+                        f"global code reads '{tok}' declared later "
+                        f"(line {declared[tok][0]})",
+                        "Pine resolves names in textual order → "
+                        "'Undeclared identifier'. Move the declaration above.")
 
     # 3. global-only calls inside a UDF
     for fname, fline, body in funcs:
