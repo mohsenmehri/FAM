@@ -1,0 +1,42 @@
+1) classic BULLISH regular divergence (lower low, higher RSI low)
+  PASS  detected
+  PASS  classified regular (kind 1)
+  PASS  quality in (0, 1]
+2) BEARISH mirror (higher high, lower RSI high)
+  PASS  detected
+  PASS  classified regular
+  PASS  exact mirror symmetry of the score
+3) REGRESSION — a 1-tick penetration is not a divergence
+  PASS  v3.5 scored the noise
+  PASS  v3.7 rejects it (break < Min price break)
+  PASS  a 0.15 ATR break is accepted
+4) the price side is anchored on the pivot pair (v3.5 anchored on P3)
+  PASS  v3.5 scores that sweep 0.85
+  PASS  v3.7 rejects it: P1 above P2 is not a lower low
+4b) 'Strict' is a real switch (off = thresholds only)
+  PASS  stricter structure ON rejects the sweep of an old low
+  PASS  structure OFF accepts it, thresholds still applied
+  PASS  …but a 1-tick break is still rejected with Strict off
+5) RSI must really improve (min lift / extra delta)
+  PASS  +3 RSI is below the lift threshold → rejected
+  PASS  +15 RSI is accepted
+  PASS  Min RSI delta raises the bar (+10 rejected at 15)
+6) HIDDEN (continuation) divergence — measured on the pivot pair
+  PASS  off by default
+  PASS  enabled → detected as hidden (kind 2)
+  PASS  hidden score <= hidden factor (discounted)
+  PASS  a regular pattern keeps kind 1 even when hidden is enabled
+7) structure guards
+  PASS  pivots closer than 'Min bars between pivots' → rejected
+  PASS  reference pivot older than 'Max pivot age' → rejected
+  PASS  P3 earlier than P1 (impossible ordering) → rejected
+  PASS  missing pivot data (na) → rejected
+8) ANTI-REPAINT: an unconfirmed bar can never produce a divergence
+  PASS  live bar → clean slate
+9) monotonicity — stricter thresholds never accept more
+  PASS  0.12 ATR break passes the loose threshold
+  PASS  …and fails the strict one
+  PASS  deeper break + bigger RSI delta scores higher
+  PASS  score never leaves [0, 1]
+
+all divergence tests passed

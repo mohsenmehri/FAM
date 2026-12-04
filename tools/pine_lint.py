@@ -340,7 +340,8 @@ def analyze(path: str, src: str) -> Report:
             if nm and nm not in WORDS:
                 declared.setdefault(nm, (i, "single"))
 
-        for tok in read_identifiers(c, names):
+        c_nocol = re.sub(r"#[0-9a-fA-F]{6,8}\b", " ", c)   # hexagonal colour literal
+        for tok in read_identifiers(c_nocol, names):
             occ[tok].append(i)
             if tok in declared and declared[tok][1] == "func":
                 calls[tok].append(i)

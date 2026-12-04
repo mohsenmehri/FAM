@@ -1,0 +1,68 @@
+1) level / break-even / target geometry — LONG
+  PASS  d = ATR x multiplier
+  PASS  L1 == entry
+  PASS  L2 = entry - 1d
+  PASS  L3 = entry - 3d (step spacing 2d)
+  PASS  L4 = entry - 6d (spacing 3d)
+  PASS  L5 = entry - 11d (spacing 5d)
+  PASS  levels strictly decreasing
+  PASS  BE2 formula
+  PASS  BE5 lies between L5 and L1
+  PASS  BE2 > BE3 > BE4 > BE5 (deeper = lower)
+  PASS  T1 = entry + 1d
+  PASS  T5 (BE avg mode) = BE5 + 1d
+  PASS  BE average  ==  volume-weighted average of the filled levels
+  PASS  BE-average mode: T2..T5 sit BELOW the entry (documented v3.5 trap)
+1b) 'Target from entry' mode — every TP on the profit side
+  PASS  long TP_k = entry + k*ATR
+  PASS  long TPs strictly increasing and all above entry
+  PASS  net result at TP_k is profitable for the whole stack
+2) mirrored geometry — SHORT
+  PASS  short levels strictly increasing
+  PASS  short BE5 between L1 and L5
+  PASS  short BE-average targets for step>=2 are above entry (a loss)
+  PASS  short 'target from entry' TPs all below entry
+  PASS  mirror symmetry of step 1 target
+3) step targets handed to f_target_for_steps(STx)
+  PASS  stored TP for 1 step(s) is on the profit side
+  PASS  stored TP for 2 step(s) is on the profit side
+  PASS  stored TP for 3 step(s) is on the profit side
+  PASS  stored TP for 4 step(s) is on the profit side
+  PASS  stored TP for 5 step(s) is on the profit side
+4) grade / threshold helpers
+  PASS  score A without BOS is demoted
+  PASS  score A with BOS is kept
+  PASS  score below A untouched
+  PASS  demotion is disabled by the input
+5) pivot zone filter
+  PASS  Don't Care always passes
+  PASS  na RSI fails a real config
+  PASS  bull in-zone needs RSI <= oversold
+  PASS  bull in-zone rejects RSI 40
+  PASS  bear in-zone needs RSI >= overbought
+  PASS  bear in-zone rejects RSI 60
+6) sweep quality normalisation
+  PASS  body reclaim + ideal depth = 1.0
+  PASS  close reclaim + ideal depth = 0.7 + bonus
+  PASS  close reclaim without depth bonus < body reclaim
+  PASS  too deep sweep is penalised
+  PASS  clipped to [0, 1]
+7) BOS proximity score
+  PASS  hit = 1.0
+  PASS  near zone = 0.6
+  PASS  just below the level (inside near zone) = 0.6
+  PASS  unhashed area above the level stays 0.0 (near zone is one-sided)
+  PASS  far away + recovery > 5 = 0.3
+  PASS  far away, no recovery = 0.0
+8) RSI recovery buckets / structure / HTF
+  PASS  RSI recovery buckets
+  PASS  structure normalisation
+  PASS  HTF off = 0
+  PASS  HTF aligned bonus
+  PASS  HTF against penalty
+  PASS  Hard Veto has no score effect
+9) min-bars-between throttle (bug fixed in v3.6)
+  PASS  throttle keeps signals >= 10 bars apart
+  PASS  without the update every candidate fires
+
+all level/score tests passed
