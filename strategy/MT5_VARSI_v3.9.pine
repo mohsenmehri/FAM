@@ -89,6 +89,10 @@ tdiv_require  = input.bool(false, "Require triple divergence for a signal", grou
 tdiv_draw     = input.bool(true,  "Draw the 3 peaks on the chart", group=grpTDiv)
 tdiv_labels   = input.bool(true,  "Number the peaks 1-2-3", group=grpTDiv)
 tdiv_line_w   = input.int(3, "Peak line width", minval=1, maxval=5, group=grpTDiv)
+tdiv_eq_atr   = input.float(0.05, "Equal-price tolerance (xATR)", step=0.01, minval=0, group=grpTDiv,
+     tooltip="Two peaks closer than this count as EQUAL. Classic divergence allows equal highs/lows (double top), so an equal step is accepted, only a wrong-direction step is rejected.")
+tdiv_eq_rsi   = input.float(0.6,  "Equal-RSI tolerance", step=0.1, minval=0, group=grpTDiv,
+     tooltip="Same idea for the RSI peaks: a step smaller than this is 'flat', not 'wrong direction'.")
 tdiv_bull_col = input.color(#00e5ff, "Bullish triple color", group=grpTDiv)
 tdiv_bear_col = input.color(#FF3D00, "Bearish triple color", group=grpTDiv)
 
@@ -656,6 +660,11 @@ f_div_engine(float p1, float p2, float r1, float r2, float p3, float r3, bool is
 //  Every leg needs a minimum step, otherwise two almost equal peaks would be
 //  called a divergence. Both indices and RSI are the stored values of the pivot
 //  bar, so nothing here can repaint.
+//  FIX v3.9c — the third point is a CONFIRMED PIVOT, never the live bar.
+//  In v3.9 it was `bar_index` / `rsi1`, i.e. whatever the RSI happened to be on
+//  the signal bar (41.4 while the RSI was falling), and the line was drawn to
+//  that point although it is not a peak at all. All three points now come from
+//  the pivot buffer, so all three are peaks by construction.
 f_tdiv(float p1, float p2, float p3, float r1, float r2, float r3, int i1, int i2, int i3, bool isBull) =>
     bool have = (tdiv_use and barstate.isconfirmed and atrv > 0 and
          not na(p1) and not na(p2) and not na(p3) and
@@ -678,18 +687,32 @@ f_tdiv(float p1, float p2, float p3, float r1, float r2, float r3, int i1, int i
             // RSI steps
             float dR21 = isBull ? (r2 - r1) : (r1 - r2)
             float dR32 = isBull ? (r3 - r2) : (r2 - r3)
-            bool  prReg = dP21 >= stepP and dP32 >= stepP
-            bool  rsReg = dR21 >= tdiv_min_rsi and dR32 >= tdiv_min_rsi
-            bool  prHid = -dP21 >= stepP and -dP32 >= stepP
-            bool  rsHid = -dR21 >= tdiv_min_rsi and -dR32 >= tdiv_min_rsi
+            // FIX v3.9c: classic divergence tolerates EQUAL peaks (a double top
+            // is the textbook case) and only rejects a step in the WRONG
+            // direction. Before, `>= stepP` silently required a strict step, so
+            // 70.0 → 70.0 → 69.5 was not a divergence while it is one.
+            float eqP  = tdiv_eq_atr * atrv
+            float eqR  = tdiv_eq_rsi
+            bool  prReg = dP21 >= -eqP and dP32 >= -eqP and (dP21 > 0 or dP32 > 0)
+            bool  rsReg = dR21 >= -eqR and dR32 >= -eqR and (dR21 > 0 or dR32 > 0)
+            bool  prHid = -dP21 >= -eqP and -dP32 >= -eqP and (dP21 < 0 or dP32 < 0)
+            bool  rsHid = -dR21 >= -eqR and -dR32 >= -eqR and (dR21 < 0 or dR32 < 0)
             if (tdiv_mode == "Regular" or tdiv_mode == "Both") and prReg and rsReg
                 kind := 1
             else if (tdiv_mode == "Hidden" or tdiv_mode == "Both") and prHid and rsHid
                 kind := 2
             if kind != 0
-                float pStr = stepP > 0 ? math.min(1.0, math.min(dP21, dP32) / stepP) : 1.0
-                float rStr = tdiv_min_rsi > 0 ? math.min(1.0, math.min(dR21, dR32) / tdiv_min_rsi) : 1.0
+                // strength: how far each leg goes past the minimum step
+                float pStr = stepP > 0 ? math.min(1.0, math.min(math.abs(dP21), math.abs(dP32)) / stepP) : 1.0
+                float rStr = tdiv_min_rsi > 0 ? math.min(1.0, math.min(math.abs(dR21), math.abs(dR32)) / tdiv_min_rsi) : 1.0
                 q := 0.5 * pStr + 0.5 * rStr
+                // shape: a textbook divergence (every leg a real step in the
+                // right direction) must outrank one that only works because two
+                // peaks are equal inside the tolerance.
+                bool clean = (dP21 > eqP and dP32 > eqP and dR21 > eqR and dR32 > eqR) or
+                             (dP21 < -eqP and dP32 < -eqP and dR21 < -eqR and dR32 < -eqR)
+                if not clean
+                    q := q * 0.85
                 if kind == 2
                     q := q * 0.7
                 q := math.min(1.0, math.max(0.0, q))
@@ -703,6 +726,28 @@ var int   bDivKindFrozen = 0
 var int   bDivChainFrozen = 0
 var float tdBQFrozen = 0.0
 var int   tdBKFrozen = 0
+// the exact geometry that produced the detection (all three are pivots)
+var float tdB1P = na
+var int   tdB1I = na
+var float tdB1R = na
+var float tdB2P = na
+var int   tdB2I = na
+var float tdB2R = na
+var float tdB3P = na
+var int   tdB3I = na
+var float tdB3R = na
+var float tdS1P = na
+var int   tdS1I = na
+var float tdS1R = na
+var float tdS2P = na
+var int   tdS2I = na
+var float tdS2R = na
+var float tdS3P = na
+var int   tdS3I = na
+var float tdS3R = na
+// dedupe: draw a given triple once, not on every bar that still sees it
+var int   lastTdDrawB = na
+var int   lastTdDrawS = na
 var float tdSQFrozen = 0.0
 var int   tdSKFrozen = 0
 var float sDivQFrozen   = 0.0
@@ -1121,8 +1166,20 @@ int   tdSK = 0
 // FIX v3.9: tuple declarations must sit in the GLOBAL scope — calling them
 // inside the `if` block is a hard compile error ("Cannot use tuple declaration
 // in a local scope"). f_tdiv() already gates itself on barstate.isconfirmed.
-[okTB, qTB, kTB] = f_tdiv(pb2, pb1, low, rb2, rb1, rsi1, ib2, ib1, bar_index, true)
-[okTS, qTS, kTS] = f_tdiv(ps2, ps1, high, rs2, rs1, rsi1, is2, is1, bar_index, false)
+// FIX v3.9c: THREE PIVOTS — slots 2, 1, 0 of the ring buffer (oldest → newest).
+// v3.9 used `low` / `rsi1` on the signal bar as the third point, which is not a
+// peak: on the chart it produced a "3" sitting mid-fall at RSI 41.4.
+h3B = array.size(bP) >= 3
+h3S = array.size(sP) >= 3
+float pb3 = h3B ? f_lf(bP, 2) : na
+float rb3 = h3B ? f_lf(bR, 2) : na
+int   ib3 = h3B ? f_li(bI, 2) : na
+float ps3 = h3S ? f_lf(sP, 2) : na
+float rs3 = h3S ? f_lf(sR, 2) : na
+int   is3 = h3S ? f_li(sI, 2) : na
+
+[okTB, qTB, kTB] = f_tdiv(pb3, pb2, pb1, rb3, rb2, rb1, ib3, ib2, ib1, true)
+[okTS, qTS, kTS] = f_tdiv(ps3, ps2, ps1, rs3, rs2, rs1, is3, is2, is1, false)
 tdBQ := okTB ? qTB : 0.0
 tdBK := okTB ? kTB : 0
 tdSQ := okTS ? qTS : 0.0
@@ -1338,6 +1395,15 @@ if bFire
     bDivChainFrozen := divChainB
     tdBQFrozen := tdBQ
     tdBKFrozen := tdBK
+    tdB1P := pb3
+    tdB1I := ib3
+    tdB1R := rb3
+    tdB2P := pb2
+    tdB2I := ib2
+    tdB2R := rb2
+    tdB3P := pb1
+    tdB3I := ib1
+    tdB3R := rb1
     while array.size(chFx) > 0
         array.shift(chFx)
     while array.size(chFy) > 0
@@ -1369,6 +1435,15 @@ if sFire
     sDivChainFrozen := divChainS
     tdSQFrozen := tdSQ
     tdSKFrozen := tdSK
+    tdS1P := ps3
+    tdS1I := is3
+    tdS1R := rs3
+    tdS2P := ps2
+    tdS2I := is2
+    tdS2R := rs2
+    tdS3P := ps1
+    tdS3I := is1
+    tdS3R := rs1
     while array.size(chFx) > 0
         array.shift(chFx)
     while array.size(chFy) > 0
@@ -1416,50 +1491,52 @@ if bFire and show_chain_lines and chFb >= 2 and array.size(chFx) >= 2
 //══════════════════════════════════════════════════════════════════
 //   TRIPLE DIVERGENCE — the three peaks, drawn so they are obvious
 //──────────────────────────────────────────────────────────────────
-//  A signal fires on the bar that completes the pattern, so the third peak is
-//  the confirmed pivot right before it (ib1 / is1) — the engine uses exactly
-//  that pair plus the live bar. The drawing therefore connects:
-//      peak 1 = ib2  (older pivot)   peak 2 = ib1                  peak 3 = now
-//  Lines run peak→peak along the price, numbered labels sit above/below, and a
-//  small "RSI" tag shows what the RSI did between the peaks.
+//  FIX v3.9c: all THREE points are confirmed pivots (slots 2, 1, 0 of the pivot
+//  buffer). v3.9 used the live bar as point 3, so a "3" could land in the
+//  middle of an RSI collapse (41.4 in the screenshot) although it was not a
+//  peak at all. Now every drawn point is a real swing high/low, and each
+//  triple is drawn once (dedupe on the third pivot's bar index) instead of on
+//  every bar that still sees it.
 if tdiv_draw and bFire and tdBQFrozen > 0
-    if not na(ib2) and not na(pb2) and not na(ib1) and not na(pb1)
-        f_sL(line.new(lx(ib2), pb2, lx(ib1), pb1, xloc=xloc.bar_index,
+    if not na(tdB3I) and not na(tdB1I) and lastTdDrawB != tdB3I
+        lastTdDrawB := tdB3I
+        f_sL(line.new(lx(tdB1I), tdB1P, lx(tdB2I), tdB2P, xloc=xloc.bar_index,
              color=tdiv_bull_col, width=tdiv_line_w))
-        f_sL(line.new(lx(ib1), pb1, lx(bar_index), low, xloc=xloc.bar_index,
+        f_sL(line.new(lx(tdB2I), tdB2P, lx(tdB3I), tdB3P, xloc=xloc.bar_index,
              color=tdiv_bull_col, width=tdiv_line_w))
         if tdiv_labels
-            f_sLb(label.new(lx(ib2), pb2, "1", xloc=xloc.bar_index, style=label.style_label_up,
+            f_sLb(label.new(lx(tdB1I), tdB1P, "1", xloc=xloc.bar_index, style=label.style_label_up,
                  color=tdiv_bull_col, textcolor=color.black, size=size.small))
-            f_sLb(label.new(lx(ib1), pb1, "2", xloc=xloc.bar_index, style=label.style_label_up,
+            f_sLb(label.new(lx(tdB2I), tdB2P, "2", xloc=xloc.bar_index, style=label.style_label_up,
                  color=tdiv_bull_col, textcolor=color.black, size=size.small))
-            f_sLb(label.new(bar_index, low, "3", xloc=xloc.bar_index, style=label.style_label_up,
+            f_sLb(label.new(lx(tdB3I), tdB3P, "3", xloc=xloc.bar_index, style=label.style_label_up,
                  color=tdiv_bull_col, textcolor=color.black, size=size.small))
-            f_sLb(label.new(lx(ib2), pb2, "RSI " + str.tostring(f_nz(rb2, 0), "#.#"), xloc=xloc.bar_index,
+            f_sLb(label.new(lx(tdB1I), tdB1P, str.tostring(f_nz(tdB1R, 0), "#.#"), xloc=xloc.bar_index,
                  style=label.style_label_down, color=color.new(color.gray, 70), textcolor=color.white, size=size.tiny))
-            f_sLb(label.new(lx(ib1), pb1, "RSI " + str.tostring(f_nz(rb1, 0), "#.#"), xloc=xloc.bar_index,
+            f_sLb(label.new(lx(tdB2I), tdB2P, str.tostring(f_nz(tdB2R, 0), "#.#"), xloc=xloc.bar_index,
                  style=label.style_label_down, color=color.new(color.gray, 70), textcolor=color.white, size=size.tiny))
-            f_sLb(label.new(bar_index, low, "RSI " + str.tostring(rsi1, "#.#"), xloc=xloc.bar_index,
+            f_sLb(label.new(lx(tdB3I), tdB3P, str.tostring(f_nz(tdB3R, 0), "#.#"), xloc=xloc.bar_index,
                  style=label.style_label_down, color=color.new(color.gray, 70), textcolor=color.white, size=size.tiny))
 
 if tdiv_draw and sFire and tdSQFrozen > 0
-    if not na(is2) and not na(ps2) and not na(is1) and not na(ps1)
-        f_sL(line.new(lx(is2), ps2, lx(is1), ps1, xloc=xloc.bar_index,
+    if not na(tdS3I) and not na(tdS1I) and lastTdDrawS != tdS3I
+        lastTdDrawS := tdS3I
+        f_sL(line.new(lx(tdS1I), tdS1P, lx(tdS2I), tdS2P, xloc=xloc.bar_index,
              color=tdiv_bear_col, width=tdiv_line_w))
-        f_sL(line.new(lx(is1), ps1, lx(bar_index), high, xloc=xloc.bar_index,
+        f_sL(line.new(lx(tdS2I), tdS2P, lx(tdS3I), tdS3P, xloc=xloc.bar_index,
              color=tdiv_bear_col, width=tdiv_line_w))
         if tdiv_labels
-            f_sLb(label.new(lx(is2), ps2, "1", xloc=xloc.bar_index, style=label.style_label_down,
+            f_sLb(label.new(lx(tdS1I), tdS1P, "1", xloc=xloc.bar_index, style=label.style_label_down,
                  color=tdiv_bear_col, textcolor=color.white, size=size.small))
-            f_sLb(label.new(lx(is1), ps1, "2", xloc=xloc.bar_index, style=label.style_label_down,
+            f_sLb(label.new(lx(tdS2I), tdS2P, "2", xloc=xloc.bar_index, style=label.style_label_down,
                  color=tdiv_bear_col, textcolor=color.white, size=size.small))
-            f_sLb(label.new(bar_index, high, "3", xloc=xloc.bar_index, style=label.style_label_down,
+            f_sLb(label.new(lx(tdS3I), tdS3P, "3", xloc=xloc.bar_index, style=label.style_label_down,
                  color=tdiv_bear_col, textcolor=color.white, size=size.small))
-            f_sLb(label.new(lx(is2), ps2, "RSI " + str.tostring(f_nz(rs2, 0), "#.#"), xloc=xloc.bar_index,
+            f_sLb(label.new(lx(tdS1I), tdS1P, str.tostring(f_nz(tdS1R, 0), "#.#"), xloc=xloc.bar_index,
                  style=label.style_label_up, color=color.new(color.gray, 70), textcolor=color.white, size=size.tiny))
-            f_sLb(label.new(lx(is1), ps1, "RSI " + str.tostring(f_nz(rs1, 0), "#.#"), xloc=xloc.bar_index,
+            f_sLb(label.new(lx(tdS2I), tdS2P, str.tostring(f_nz(tdS2R, 0), "#.#"), xloc=xloc.bar_index,
                  style=label.style_label_up, color=color.new(color.gray, 70), textcolor=color.white, size=size.tiny))
-            f_sLb(label.new(bar_index, high, "RSI " + str.tostring(rsi1, "#.#"), xloc=xloc.bar_index,
+            f_sLb(label.new(lx(tdS3I), tdS3P, str.tostring(f_nz(tdS3R, 0), "#.#"), xloc=xloc.bar_index,
                  style=label.style_label_up, color=color.new(color.gray, 70), textcolor=color.white, size=size.tiny))
 
 if bFire and show_div_labels

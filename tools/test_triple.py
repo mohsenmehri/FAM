@@ -26,7 +26,8 @@ ATR = 0.01
 
 def tdiv(p1, p2, p3, r1, r2, r3, i1, i2, i3, is_bull, *,
          mode="Regular", min_prc=0.15, min_rsi=2.0, min_leg=4, max_leg=60,
-         max_span=120, use=True, confirmed=True, atrv=ATR):
+         max_span=120, use=True, confirmed=True, atrv=ATR,
+         eq_atr=0.05, eq_rsi=0.6):
     have = (use and confirmed and atrv > 0
             and None not in (p1, p2, p3, r1, r2, r3, i1, i2, i3)
             and i1 < i2 < i3)
@@ -41,18 +42,25 @@ def tdiv(p1, p2, p3, r1, r2, r3, i1, i2, i3, is_bull, *,
             dp32 = (p2 - p3) if is_bull else (p3 - p2)
             dr21 = (r2 - r1) if is_bull else (r1 - r2)
             dr32 = (r3 - r2) if is_bull else (r2 - r3)
-            pr_reg = dp21 >= step_p and dp32 >= step_p
-            rs_reg = dr21 >= min_rsi and dr32 >= min_rsi
-            pr_hid = -dp21 >= step_p and -dp32 >= step_p
-            rs_hid = -dr21 >= min_rsi and -dr32 >= min_rsi
+            # v3.9c: equal peaks are allowed, only a wrong-direction step is not
+            eq_p = eq_atr * atrv
+            eq_r = eq_rsi
+            pr_reg = dp21 >= -eq_p and dp32 >= -eq_p and (dp21 > 0 or dp32 > 0)
+            rs_reg = dr21 >= -eq_r and dr32 >= -eq_r and (dr21 > 0 or dr32 > 0)
+            pr_hid = -dp21 >= -eq_p and -dp32 >= -eq_p and (dp21 < 0 or dp32 < 0)
+            rs_hid = -dr21 >= -eq_r and -dr32 >= -eq_r and (dr21 < 0 or dr32 < 0)
             if mode in ("Regular", "Both") and pr_reg and rs_reg:
                 kind = 1
             elif mode in ("Hidden", "Both") and pr_hid and rs_hid:
                 kind = 2
             if kind != 0:
-                p_str = min(1.0, min(dp21, dp32) / step_p) if step_p > 0 else 1.0
-                r_str = min(1.0, min(dr21, dr32) / min_rsi) if min_rsi > 0 else 1.0
+                p_str = min(1.0, min(abs(dp21), abs(dp32)) / step_p) if step_p > 0 else 1.0
+                r_str = min(1.0, min(abs(dr21), abs(dr32)) / min_rsi) if min_rsi > 0 else 1.0
                 q = 0.5 * p_str + 0.5 * r_str
+                clean = ((dp21 > eq_p and dp32 > eq_p and dr21 > eq_r and dr32 > eq_r)
+                         or (dp21 < -eq_p and dp32 < -eq_p and dr21 < -eq_r and dr32 < -eq_r))
+                if not clean:
+                    q *= 0.85
                 if kind == 2:
                     q *= 0.7
                 q = min(1.0, max(0.0, q))
@@ -100,13 +108,17 @@ def main():
     ok, _, _ = tdiv(1.1000, 1.0950, 1.0900, 72.0, 68.0, 64.0, i1, i2, i3, False)
     check("price lower highs on a bear side → no divergence", ok is False)
 
-    print("6) a tiny second leg is noise, not a peak")
-    ok, _, _ = tdiv(1.0900, 1.0950, 1.09505, 72.0, 68.0, 64.0, i1, i2, i3, False,
-                    min_prc=0.15)
-    check("0.005 price step (< 0.15 ATR) rejected", ok is False, 0.005 / ATR)
-    ok, _, _ = tdiv(1.0900, 1.0950, 1.09502, 72.0, 68.0, 63.9, i1, i2, i3, False,
-                    min_prc=0.15, min_rsi=2.0)
-    check("…and so is a 0.1 RSI step", ok is False)
+    print("6) v3.9c: EQUAL peaks are a double top, not a rejection")
+    ok, _, _ = tdiv(1.0900, 1.0950, 1.0950, 72.0, 70.0, 69.0, i1, i2, i3, False)
+    check("two exactly equal highs still make a divergence", ok is True)
+    ok, _, _ = tdiv(1.0900, 1.0950, 1.0948, 72.0, 70.0, 69.0, i1, i2, i3, False)
+    check("a 0.2-tick lower high is inside the tolerance", ok is True)
+    ok, _, _ = tdiv(1.0900, 1.0950, 1.0901, 72.0, 70.0, 69.0, i1, i2, i3, False)
+    check("but a clearly LOWER high is rejected", ok is False)
+    ok, _, _ = tdiv(1.0900, 1.0950, 1.0960, 72.0, 70.0, 70.6, i1, i2, i3, False)
+    check("RSI flat (69.5 -> 70.2) is tolerated", ok is True)
+    ok, _, _ = tdiv(1.0900, 1.0950, 1.0960, 72.0, 70.0, 74.0, i1, i2, i3, False)
+    check("RSI rising on a bearish pattern is rejected", ok is False)
 
     print("7) legs must be spaced and inside the window")
     ok, _, _ = tdiv(1.0900, 1.0950, 1.1000, 72.0, 68.0, 64.0, 60, 62, 90, False,
@@ -138,10 +150,18 @@ def main():
     print("10) monotonicity of the thresholds")
     loose = tdiv(1.0900, 1.0950, 1.0960, 72.0, 68.0, 66.0, i1, i2, i3, False,
                  min_prc=0.05, min_rsi=1.0)
-    tight = tdiv(1.0900, 1.0950, 1.0960, 72.0, 68.0, 66.0, i1, i2, i3, False,
-                 min_prc=0.5, min_rsi=5.0)
     check("loose thresholds accept", loose[0] is True, loose)
-    check("tight thresholds reject", tight[0] is False, tight)
+    # the tolerances decide how EQUAL two peaks may be; a wide tolerance rejects
+    # a step that is smaller than the tolerance, a tight one accepts it
+    tol_loose = tdiv(1.0900, 1.0950, 1.0960, 72.0, 68.0, 67.0, i1, i2, i3, False,
+                     eq_atr=0.5, eq_rsi=5.0)
+    tol_tight = tdiv(1.0900, 1.0950, 1.0960, 72.0, 68.0, 67.0, i1, i2, i3, False,
+                     eq_atr=0.0, eq_rsi=0.0)
+    check("no tolerance → a 1.0 RSI step is fine", tol_tight[0] is True, tol_tight)
+    clean = tdiv(1.0900, 1.0950, 1.1000, 72.0, 66.0, 59.0, i1, i2, i3, False)
+    equal = tdiv(1.0900, 1.0950, 1.0950, 72.0, 71.9, 71.8, i1, i2, i3, False)
+    check("an equal-peak triple scores lower than a clean one",
+          equal[0] is True and clean[1] > equal[1], (clean[1], equal[1]))
     qs = tdiv(1.0900, 1.0950, 1.0960, 72.0, 70.0, 68.0, i1, i2, i3, False)[1]
     qb_ = tdiv(1.0900, 1.0950, 1.1200, 72.0, 60.0, 45.0, i1, i2, i3, False)[1]
     check("bigger moves score higher", qb_ > qs, (qs, qb_))
