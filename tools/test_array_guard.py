@@ -188,6 +188,22 @@ def main():
                 lazy.append(f"{f}:{n}")
     check("no unsafe last-element read", lazy == [], lazy)
 
+    print("9) the linter recognises a function that declares a return type")
+    sample5 = ("f_a(x) =>\n"
+               "    x\n"
+               "float f_b(float y) =>\n"
+               "    y * 2.0\n"
+               "z = f_b(1.0) + f_a(2.0)\n")
+    tmp5 = ROOT / ".tmp_fntyper.pine"
+    tmp5.write_text(sample5, encoding="utf-8")
+    try:
+        proc = run([sys.executable, str(ROOT / "tools" / "pine_lint.py"), str(tmp5)],
+                   capture_output=True, text=True)
+        ok = "UNKNOWNFN" not in proc.stdout
+    finally:
+        tmp5.unlink(missing_ok=True)
+    check("typed signature is a known function", ok)
+
     print()
     if FAILS:
         print(f"{len(FAILS)} FAILED: {FAILS}")

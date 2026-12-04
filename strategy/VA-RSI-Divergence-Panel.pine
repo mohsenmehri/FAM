@@ -221,15 +221,21 @@ f_zone_ok(kind, r, cfg) =>
         ok := cfg == "In Over Zone" ? r >= hh1 : r < hh1
     ok
 
-f_push3(array<float> pA, array<float> rA, array<int> iA, float p, float r, int bi) =>
+// FIX v3.9j: the buffer keeps MORE than three pivots. Testing only the last
+// three meant that if those three were not a pattern, a perfectly valid
+// pattern sitting one pivot further back was never even looked at. With six
+// slots, every consecutive triple (i, i+1, i+2) is examined.
+int TD_BUFSZ = 6
+
+f_pushN(array<float> pA, array<float> rA, array<int> iA, float p, float r, int bi, int cap) =>
     array.push(pA, p)
     array.push(rA, r)
     array.push(iA, bi)
-    if array.size(pA) > 3
+    if array.size(pA) > cap
         array.shift(pA)
-    if array.size(rA) > 3
+    if array.size(rA) > cap
         array.shift(rA)
-    if array.size(iA) > 3
+    if array.size(iA) > cap
         array.shift(iA)
 
 // FIX v3.9g: READING THE LAST ELEMENT OF AN EMPTY ARRAY IS A RUNTIME ERROR.
@@ -398,17 +404,17 @@ bool isNewTPiv = not na(tPiv) and (bar_index[pR] != f_lastI(sI, -1))
 bool isNewBPiv = not na(bPiv) and (bar_index[pR] != f_lastI(bI, -1))
 
 if hh and barstate.isconfirmed and bar_index > pR and isNewTPiv and rsi1[pR] >= price_rsi_hi_gate
-    f_push3(sP, sR, sI, pTS[pR], rsi1[pR], bar_index[pR])
+    f_pushN(sP, sR, sI, pTS[pR], rsi1[pR], bar_index[pR], 3)
 
 // every confirmed pivot, no RSI gate — source of the triple detector
 bool isNewTPivU = not na(tPiv) and (bar_index[pR] != f_lastI(tI, -1))
 bool isNewBPivU = not na(bPiv) and (bar_index[pR] != f_lastI(uI, -1))
 if hh and barstate.isconfirmed and bar_index > pR and isNewTPivU
-    f_push3(tP, tR, tI, pTS[pR], rsi1[pR], bar_index[pR])
+    f_pushN(tP, tR, tI, pTS[pR], rsi1[pR], bar_index[pR], TD_BUFSZ)
 if hh and barstate.isconfirmed and bar_index > pR and isNewBPivU
-    f_push3(uP, uR, uI, pBS[pR], rsi1[pR], bar_index[pR])
+    f_pushN(uP, uR, uI, pBS[pR], rsi1[pR], bar_index[pR], TD_BUFSZ)
 if hh and barstate.isconfirmed and bar_index > pR and isNewBPiv and rsi1[pR] <= price_rsi_lo_gate
-    f_push3(bP, bR, bI, pBS[pR], rsi1[pR], bar_index[pR])
+    f_pushN(bP, bR, bI, pBS[pR], rsi1[pR], bar_index[pR], 3)
 
 h2B = array.size(bP) >= 2
 h2S = array.size(sP) >= 2
@@ -1184,6 +1190,49 @@ if barstate.isconfirmed and div_chain_enable
             array.shift(chainSy)
         divChainB    := 0
 
+// The quality kernel as a PLAIN number, so it can be called inside a for-loop.
+// Identical rules to f_tdiv(); f_tdiv() is kept for the single tuple call.
+float f_tdivQ(float p1, float p2, float p3, float r1, float r2, float r3, int i1, int i2, int i3, bool isBull) =>
+    float q = 0.0
+    if tdiv_use and atrv > 0 and not (na(p1) or na(p2) or na(p3) or na(r1) or na(r2) or na(r3) or na(i1) or na(i2) or na(i3)) and i1 < i2 and i2 < i3
+        float stepP = tdiv_min_prc * atrv
+        int   leg1  = i2 - i1
+        int   leg2  = i3 - i2
+        if leg1 >= tdiv_min_leg and leg1 <= tdiv_max_leg and leg2 >= tdiv_min_leg and leg2 <= tdiv_max_leg and (i3 - i1) <= tdiv_max_span
+            float dP21 = isBull ? (p1 - p2) : (p2 - p1)
+            float dP32 = isBull ? (p2 - p3) : (p3 - p2)
+            float dR21 = isBull ? (r2 - r1) : (r1 - r2)
+            float dR32 = isBull ? (r3 - r2) : (r2 - r3)
+            float eqP  = tdiv_eq_atr * atrv
+            float eqR  = tdiv_eq_rsi
+            bool  prReg = dP21 >= -eqP and dP32 >= -eqP and (dP21 > 0 or dP32 > 0)
+            bool  rsReg = dR21 >= -eqR and dR32 >= -eqR and (dR21 > 0 or dR32 > 0)
+            bool  prHid = -dP21 >= -eqP and -dP32 >= -eqP and (dP21 < 0 or dP32 < 0)
+            bool  rsHid = -dR21 >= -eqR and -dR32 >= -eqR and (dR21 < 0 or dR32 < 0)
+            if not tdiv_mono
+                float dP31 = isBull ? (p1 - p3) : (p3 - p1)
+                float dR31 = isBull ? (r3 - r1) : (r1 - r3)
+                prReg := dP31 > -eqP and dP31 != 0.0
+                rsReg := dR31 >  eqR
+                prHid := dP31 <  eqP and dP31 != 0.0
+                rsHid := dR31 < -eqR
+            int kind = 0
+            if (tdiv_mode == "Regular" or tdiv_mode == "Both") and prReg and rsReg
+                kind := 1
+            else if (tdiv_mode == "Hidden" or tdiv_mode == "Both") and prHid and rsHid
+                kind := 2
+            if kind != 0
+                float pStr = stepP > 0 ? math.min(1.0, math.min(math.abs(dP21), math.abs(dP32)) / stepP) : 1.0
+                float rStr = tdiv_min_rsi > 0 ? math.min(1.0, math.min(math.abs(dR21), math.abs(dR32)) / tdiv_min_rsi) : 1.0
+                q := 0.5 * pStr + 0.5 * rStr
+                bool clean = (dP21 > eqP and dP32 > eqP and dR21 > eqR and dR32 > eqR) or (dP21 < -eqP and dP32 < -eqP and dR21 < -eqR and dR32 < -eqR)
+                if not clean
+                    q := q * 0.85
+                if kind == 2
+                    q := q * 0.7
+                q := math.min(1.0, math.max(0.0, q))
+    q
+
 //──────────────────────────────────────────────────────────────────
 //   CLASSIC TRIPLE — evaluated on every closed bar (needs the latest pivots)
 //──────────────────────────────────────────────────────────────────
@@ -1198,32 +1247,66 @@ int   tdSK = 0
 // FIX v3.9c: THREE PIVOTS — slots 2, 1, 0 of the ring buffer (oldest → newest).
 // v3.9 used `low` / `rsi1` on the signal bar as the third point, which is not a
 // peak: on the chart it produced a "3" sitting mid-fall at RSI 41.4.
-h3B = array.size(uP) >= 3
-h3S = array.size(tP) >= 3
-float tdbp3 = h3B ? f_lf(uP, 2) : na
-float tdbr3 = h3B ? f_lf(uR, 2) : na
-int   tdbi3 = h3B ? f_li(uI, 2) : na
-float tdsp3 = h3S ? f_lf(tP, 2) : na
-float tdsr3 = h3S ? f_lf(tR, 2) : na
-int   tdsi3 = h3S ? f_li(tI, 2) : na
-// FIX v3.9f: pb1/pb2/rb1/... are ALREADY declared at the top of this scope (the
-// signal buffers). Re-declaring them is a hard compile error
-// ("'pb1' is already defined"). The triple detector uses its own names.
-float tdbp1 = array.size(uP) >= 1 ? f_lf(uP, 0) : na
-float tdbr1 = array.size(uR) >= 1 ? f_lf(uR, 0) : na
-int   tdbi1 = array.size(uI) >= 1 ? f_li(uI, 0) : na
-float tdbp2 = array.size(uP) >= 2 ? f_lf(uP, 1) : na
-float tdbr2 = array.size(uR) >= 2 ? f_lf(uR, 1) : na
-int   tdbi2 = array.size(uI) >= 2 ? f_li(uI, 1) : na
-float tdsp1 = array.size(tP) >= 1 ? f_lf(tP, 0) : na
-float tdsr1 = array.size(tR) >= 1 ? f_lf(tR, 0) : na
-int   tdsi1 = array.size(tI) >= 1 ? f_li(tI, 0) : na
-float tdsp2 = array.size(tP) >= 2 ? f_lf(tP, 1) : na
-float tdsr2 = array.size(tR) >= 2 ? f_lf(tR, 1) : na
-int   tdsi2 = array.size(tI) >= 2 ? f_li(tI, 1) : na
+// FIX v3.9j: SCAN EVERY CONSECUTIVE TRIPLE, newest first.
+// With six pivots buffered there are four candidate triples (5,4,3) … (2,1,0).
+// The newest triple that forms a pattern wins, so a valid pattern one pivot
+// further back is still found instead of being ignored because the last three
+// happened to be noise.
+int   bestB = -1
+int   bestS = -1
+float qB    = 0.0
+float qS    = 0.0
+if array.size(uP) >= 3
+    for k = 0 to array.size(uP) - 3
+        int a1 = array.size(uP) - 1 - k
+        int a2 = a1 - 1
+        int a3 = a2 - 1
+        if bestB < 0
+            float qq = f_tdivQ(array.get(uP, a3), array.get(uP, a2), array.get(uP, a1), array.get(uR, a3), array.get(uR, a2), array.get(uR, a1), array.get(uI, a3), array.get(uI, a2), array.get(uI, a1), true)
+            if qq > 0.0
+                bestB := a1
+                qB    := qq
+if array.size(tP) >= 3
+    for k = 0 to array.size(tP) - 3
+        int c1 = array.size(tP) - 1 - k
+        int c2 = c1 - 1
+        int c3 = c2 - 1
+        if bestS < 0
+            float qq2 = f_tdivQ(array.get(tP, c3), array.get(tP, c2), array.get(tP, c1), array.get(tR, c3), array.get(tR, c2), array.get(tR, c1), array.get(tI, c3), array.get(tI, c2), array.get(tI, c1), false)
+            if qq2 > 0.0
+                bestS := c1
+                qS    := qq2
 
-[okTB, qTB, kTB] = f_tdiv(tdbp3, tdbp2, tdbp1, tdbr3, tdbr2, tdbr1, tdbi3, tdbi2, tdbi1, true)
-[okTS, qTS, kTS] = f_tdiv(tdsp3, tdsp2, tdsp1, tdsr3, tdsr2, tdsr1, tdsi3, tdsi2, tdsi1, false)
+bool okTB = bestB >= 0
+bool okTS = bestS >= 0
+int  kTB  = okTB ? 1 : 0
+int  kTS  = okTS ? 1 : 0
+
+// the winning triple, published under the names used by the freeze/draw blocks
+int   winB1 = okTB ? bestB - 2 : na
+int   winB2 = okTB ? bestB - 1 : na
+int   winB3 = okTB ? bestB     : na
+int   winS1 = okTS ? bestS - 2 : na
+int   winS2 = okTS ? bestS - 1 : na
+int   winS3 = okTS ? bestS     : na
+float tdbp1 = okTB ? array.get(uP, winB3) : na
+float tdbp2 = okTB ? array.get(uP, winB2) : na
+float tdbp3 = okTB ? array.get(uP, winB1) : na
+float tdbr1 = okTB ? array.get(uR, winB3) : na
+float tdbr2 = okTB ? array.get(uR, winB2) : na
+float tdbr3 = okTB ? array.get(uR, winB1) : na
+int   tdbi1 = okTB ? array.get(uI, winB3) : na
+int   tdbi2 = okTB ? array.get(uI, winB2) : na
+int   tdbi3 = okTB ? array.get(uI, winB1) : na
+float tdsp1 = okTS ? array.get(tP, winS3) : na
+float tdsp2 = okTS ? array.get(tP, winS2) : na
+float tdsp3 = okTS ? array.get(tP, winS1) : na
+float tdsr1 = okTS ? array.get(tR, winS3) : na
+float tdsr2 = okTS ? array.get(tR, winS2) : na
+float tdsr3 = okTS ? array.get(tR, winS1) : na
+int   tdsi1 = okTS ? array.get(tI, winS3) : na
+int   tdsi2 = okTS ? array.get(tI, winS2) : na
+int   tdsi3 = okTS ? array.get(tI, winS1) : na
 
 // one detection per pattern: keyed on the third pivot's bar index
 // FIX v3.9h: the event key must be the THIRD pivot's own bar, and the test has
@@ -1237,9 +1320,9 @@ if tdBNew
     tdBEvtBar := tdbi1
 if tdSNew
     tdSEvtBar := tdsi1
-tdBQ := okTB ? qTB : 0.0
+tdBQ := qB
 tdBK := okTB ? kTB : 0
-tdSQ := okTS ? qTS : 0.0
+tdSQ := qS
 tdSK := okTS ? kTS : 0
 
 //══════════════════════════════════════════════════════════════════
@@ -1673,7 +1756,7 @@ if show_debug
         // FIX v3.9i: a readable table instead of a tiny label. The old label was
         // rendered at ~10px and could not be read on a chart screenshot.
         string t1 = "pivots stored: bear " + str.tostring(array.size(tP)) + " / bull " + str.tostring(array.size(uP))
-        string t2 = "pivot len: " + str.tostring(pL) + "L / " + str.tostring(pR) + "R"
+        string t2 = "pivot len: " + str.tostring(pL) + "L / " + str.tostring(pR) + "R" + "   buffer: " + str.tostring(TD_BUFSZ)
         string t3 = "-"
         string t4 = "-"
         string t5 = "-"

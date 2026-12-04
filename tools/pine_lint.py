@@ -180,7 +180,11 @@ DECL_RE = re.compile(
     r"([A-Za-z_]\w*)\s*=(?!=)"
 )
 TUPLE_RE = re.compile(r"^\s*\[([^\]]+)\]\s*=\s*([\w.]+)\s*\(")
-FUNC_RE = re.compile(r"^([A-Za-z_]\w*)\s*\(([^)]*)\)\s*=>")
+# FIX: a declared return type in front of the name ("float f_tdivQ(...) =>")
+# made every such function invisible to this linter, so calls to it were
+# reported as "called but not declared" and it was not treated as a scope.
+FUNC_RE = re.compile(
+    r"^(?:[A-Za-z_][\w.]*(?:<[^>]*>)?\[?\]?\s+)?([A-Za-z_]\w*)\s*\(([^)]*)\)\s*=>")
 FOR_RE = re.compile(r"\bfor\s+([A-Za-z_]\w*)\s*=")
 # a line ending with one of these continues on the next line
 CONT_ENDS = ("+", "-", "*", "/", "?", "and", "or", "==", "!=", ">=", "<=",
