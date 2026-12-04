@@ -66,6 +66,8 @@ NAMESPACES = {
     "oca", "risk", "shape", "math_", "type", "method",
 }
 BUILTIN_VARS = {
+    "hline", "shape", "location", "display", "plot", "barmerge", "xloc",
+    "size", "position", "session", "format",
     "open", "high", "low", "close", "volume", "hl2", "hlc3", "ohlc4", "time",
     "time_close", "bar_index", "last_bar_index", "timenow", "na", "true",
     "false", "nz", "fixnan", "int", "float", "bool", "string", "year",
