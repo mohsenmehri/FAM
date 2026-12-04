@@ -1,102 +1,173 @@
 //@version=5
 //══════════════════════════════════════════════════════════════════════════
-//   VA-RSI — DIVERGENCE PANEL  (companion indicator for MT5 + VA-RSI v3.8)
+//   VA-RSI DIVERGENCE PANEL  —  only the line that produced a real signal
 //──────────────────────────────────────────────────────────────────────────
-//  WHY THIS FILE EXISTS
-//  A TradingView strategy can only draw in ONE pane (the price pane). It is not
-//  possible for the strategy to also paint an RSI pane under the chart. This
-//  indicator is the RSI pane:
-//    * it computes the SAME VA-RSI as the strategy (identical formula and
-//      identical inputs), so the numbers match bar for bar,
-//    * it draws the divergence lines directly ON the RSI (the two points that
-//      actually formed the divergence, plus the chain legs),
-//    * it marks every signal the strategy fired, so the RSI pane shows exactly
-//      which RSI points produced the divergence.
+//  What it does
+//    Draws, on the RSI pane, the ONE line that formed the divergence behind
+//    each BUY/SELL. Nothing else: no labels, no triangles, no extra lines.
 //
-//  HOW TO USE
-//    1. Add this script to the chart (it opens in a separate pane below).
-//    2. Keep the input values identical to the strategy (they default to the
-//       same values, so no change is needed).
-//    3. The dashed grey levels at 30 / 70 are the "In Over Zone" thresholds
-//       used by the strategy's Config 1..3 filters.
+//  Why it cannot drift from the strategy
+//    It does not re-invent the signal. Everything from `f_src_pair()` down to
+//    the signal logic is COPY-PASTED VERBATIM from "MT5 + VA-RSI v3.8":
+//    same VA-RSI, same pivots, same divergence engine, same chain, same score
+//    engine, same gates. `bFire` / `sFire` therefore fire on exactly the bars
+//    the strategy fires on, and the line uses the very pivots the engine
+//    compared (P2 = ib2/rb2 → P1 = ib1/rb1).
+//       → keep the inputs identical to the strategy (defaults already are).
 //
-//  ANTI-REPAINT: every line is created on a confirmed bar only, from pivots
-//  that were already confirmed `pR` bars earlier, using the RSI value stored at
-//  pivot-confirmation time — exactly like the strategy, no `lookahead`, no
-//  intrabar redraw.
+//  Anti-repaint
+//    Confirmed bars only; the RSI of a pivot is the value stored when that
+//    pivot was confirmed (pR bars after it formed). No lookahead.
 //══════════════════════════════════════════════════════════════════════════
 
-indicator("VA-RSI Divergence Panel", overlay=false, max_lines_count = 500,
-     max_labels_count = 500, max_bars_back = 5000)
+indicator("VA-RSI Divergence Panel", overlay = false,
+     max_lines_count = 500, max_labels_count = 10, max_bars_back = 5000)
 
 //══════════════════════════════════════════════════════════════════════════
 //                              INPUTS
 //══════════════════════════════════════════════════════════════════════════
 
-grpV = "VA-RSI (must match the strategy)"
-rsi_length    = input.int(14,  "RSI Length",       minval=1, group=grpV)
-varsi_atr_len = input.int(14,  "ATR Len (VA-RSI)", minval=1, group=grpV)
-varsi_ema_len = input.int(200, "Trend EMA Len",    minval=1, group=grpV)
-atr_length    = input.int(14,  "ATR Length",       minval=1, group=grpV)
+grpLevels = "VA-RSI levels"
+grpMode = "Mode"
+grpPiv = "Pivot Settings"
+grpZone = "Pivot Zone Configs"
+grpDiv = "Divergence"
+grpVARSI = "VA-RSI"
+grpHard = "Hard Filters"
+grpSweep = "Sweep + Window"
+grpBOS = "BOS / CHoCH"
+grpCandle = "Candle"
+grpOB = "Order Block"
+grpATRR = "ATR Regime"
+grpHTF = "HTF Filter"
+grpScore = "Score Engine"
+grpDisp = "Display"
 
-grpP = "Pivots (must match the strategy)"
-L                 = input.int(10, "Left Pivot",  minval=1, group=grpP)
-pRight            = input.int(3,  "Right Pivot", minval=1, group=grpP)
+ll1 = input.int(30, "Oversold",   minval=0, maxval=100, group=grpLevels)
+hh1 = input.int(70, "Overbought", minval=0, maxval=100, group=grpLevels)
+preset_mode      = input.string("Balanced", "Preset Mode",
+     options=["Aggressive","Balanced","Confirmed"], group=grpMode)
+score_aggressive = input.int(55, "Aggressive Threshold", minval=0, maxval=100, group=grpMode)
+score_balanced   = input.int(65, "Balanced Threshold",   minval=0, maxval=100, group=grpMode)
+score_confirmed  = input.int(78, "Confirmed Threshold",  minval=0, maxval=100, group=grpMode)
+score_floor      = input.int(40, "Quality Floor",        minval=0, maxval=100, group=grpMode)
+balanced_min_recovery = input.float(3.0, "Balanced: min RSI recovery", step=0.5, minval=0, group=grpMode)
+grade_A = input.int(80, "Grade A threshold", minval=50, maxval=100, group=grpMode)
+grade_B = input.int(65, "Grade B threshold", minval=30, maxval=100, group=grpMode)
+bos_required_for_A = input.bool(true, "BOS required for Grade A", group=grpMode)
+use_score_gap = input.bool(true, "Score Gap Filter", group=grpMode)
+min_score_gap = input.int(12,   "Min Score Gap", minval=0, maxval=60, group=grpMode)
+L                 = input.int(10,   "Left Pivot",  minval=1, group=grpPiv)
+pRight            = input.int(3,    "Right Pivot", minval=1, group=grpPiv)
 pivot_src         = input.string("Close (Body)", "Pivot Source",
-     options=["Wick (High/Low)", "Close (Body)", "HL2 (Median)", "HLC3 (Typical)", "OHLC4 (Weighted)"], group=grpP)
+     options=["Wick (High/Low)","Close (Body)","HL2 (Median)","HLC3 (Typical)","OHLC4 (Weighted)"], group=grpPiv)
 pivot_type_price  = input.string("Major", "Pivot Type",
-     options=["Major", "Mid Major", "Minor", "Super Minor", "Custom"], group=grpP)
-price_rsi_hi_gate = input.int(60, "RSI Gate TOP",    minval=0, maxval=100, group=grpP)
-price_rsi_lo_gate = input.int(40, "RSI Gate BOTTOM", minval=0, maxval=100, group=grpP)
+     options=["Major","Mid Major","Minor","Super Minor","Custom"], group=grpPiv)
+price_rsi_hi_gate = input.int(60, "RSI Gate TOP",    minval=0, maxval=100, group=grpPiv)
+price_rsi_lo_gate = input.int(40, "RSI Gate BOTTOM", minval=0, maxval=100, group=grpPiv)
+min_sep_live_inp  = input.int(5,  "Min bars since P2", minval=0, group=grpPiv)
+min_ll_depth_atr  = input.float(0.2,"Min Sweep depth (×ATR)", step=0.05, minval=0, group=grpPiv)
+pivot_cfg1 = input.string("Don't Care","Config 1 (oldest)", options=["In Over Zone","Out Over Zone","Don't Care"], group=grpZone)
+pivot_cfg2 = input.string("Don't Care","Config 2 (recent)", options=["In Over Zone","Out Over Zone","Don't Care"], group=grpZone)
+pivot_cfg3 = input.string("Don't Care","Config 3 (live)",   options=["In Over Zone","Out Over Zone","Don't Care"], group=grpZone)
+div_strict          = input.bool(true,  "Strict: RSI must diverge too", group=grpDiv,
+     tooltip="ON: price divergence AND a real RSI divergence (delta >= Min RSI lift) are both required, and the price structure must be a genuine lower-low / higher-high pair. OFF: only the exact thresholds are applied, partial patterns can still score.")
+div_require         = input.bool(false, "Require divergence for a signal", group=grpDiv,
+     tooltip="ON: no signal without a divergence. OFF (default): the divergence only contributes to the score, exactly like in v3.6")
+div_min_rsi_delta   = input.float(0.0,  "Min RSI delta", step=0.5, group=grpDiv,
+     tooltip="Extra RSI improvement required between the two pivots, on top of 'Min RSI lift'. 0 = only the lift threshold.")
+div_min_price_atr   = input.float(0.05, "Min price break (x ATR)", step=0.05, minval=0, group=grpDiv,
+     tooltip="How far the new low must break the old pivot, in ATR. 0 = any penetration, even a single tick. Default 0.05 (well below 'Min ATR breach', so the sweep filter usually dominates).")
+div_pivot_min_gap   = input.int(3,      "Min bars between pivots", minval=1, maxval=200, group=grpDiv)
+div_hidden          = input.bool(false, "Score hidden divergence too", group=grpDiv,
+     tooltip="Hidden (continuation) divergence: price higher-low with RSI lower-low on a long.")
+div_hidden_factor   = input.float(0.6,  "Hidden div weight", step=0.1, minval=0, maxval=1, group=grpDiv)
+div_chain_enable    = input.bool(true,  "Chain of consecutive divergences", group=grpDiv,
+     tooltip="Counts how many CONFIRMED divergences the market has produced in a row on the same side (each one needs a new pivot, so it really is a triple/quadruple divergence, not the same signal counted twice).")
+div_chain_min       = input.int(3,      "Chain length", minval=2, maxval=6, group=grpDiv,
+     tooltip="How many consecutive divergences make a full chain. 3 = the classic triple divergence.")
+div_chain_maxgap    = input.int(40,     "Max bars between steps", minval=5, maxval=300, group=grpDiv,
+     tooltip="If the next divergence comes later than this, the chain restarts at 1.")
+div_require_chain   = input.bool(false, "Require a full chain for a signal", group=grpDiv,
+     tooltip="ON: a signal needs a completed chain (Chain length). OFF: the chain only adds to the score and to the label.")
+rsi_length    = input.int(14,  "RSI Length",       minval=1, group=grpVARSI)
+varsi_atr_len = input.int(14,  "ATR Len (VA-RSI)", minval=1, group=grpVARSI)
+varsi_ema_len = input.int(200, "Trend EMA Len",    minval=1, group=grpVARSI)
+atr_length       = input.int(14,    "ATR Length",     minval=1,   group=grpHard)
+use_atr_breach   = input.bool(true, "Use ATR Breach", group=grpHard)
+min_atr_breach   = input.float(0.15,"Min ATR breach", step=0.05, minval=0, group=grpHard)
+use_rsi_lift     = input.bool(true, "Use RSI Lift",   group=grpHard)
+min_rsi_lift_val = input.float(5.0, "Min RSI lift",   step=0.5,  minval=0, group=grpHard)
+pivot_max_age    = input.int(30,    "Max pivot age (bars, 0=off)", minval=0, group=grpHard,
+     tooltip="Both pivots of a comparison must be younger than this many bars.")
+use_max_span     = input.bool(false,"Use Max Span",   group=grpHard)
+max_pair_span    = input.int(80,    "Max P1-P2 bars", minval=5,   group=grpHard)
+max_live_span    = input.int(40,    "Max P2-P3 bars", minval=3,   group=grpHard)
+require_sweep      = input.bool(true,  "Require Sweep",          group=grpSweep)
+sweep_with_body    = input.bool(false, "Require Body Reclaim",   group=grpSweep)
+sweep_reclaim_bars = input.int(2,      "Max bars for Reclaim",   minval=1, maxval=5, group=grpSweep)
+validation_bars    = input.int(6,      "Validation window bars", minval=1, maxval=30, group=grpSweep)
+sweep_atr_best_lo  = input.float(0.3, "Sweep best zone low (×ATR)",  step=0.1, minval=0.1, group=grpSweep)
+sweep_atr_best_hi  = input.float(1.5, "Sweep best zone high (×ATR)", step=0.1, minval=0.2, group=grpSweep)
+sweep_atr_med      = input.float(0.5, "Sweep ATR medium",             step=0.1, minval=0.1, group=grpSweep)
+bos_use_swing   = input.bool(true,  "Use Swing-based BOS",  group=grpBOS)
+bos_swing_left  = input.int(3,      "Swing left bars",       minval=1, maxval=20, group=grpBOS)
+bos_swing_right = input.int(2,      "Swing right bars",      minval=1, maxval=10, group=grpBOS)
+bos_fallback_lb = input.int(5,      "Fallback lookback",     minval=2, maxval=50, group=grpBOS)
+bos_swing_max   = input.int(0,      "Swing max age (0=off)",  minval=0, maxval=500, group=grpBOS)
+bos_body_ratio  = input.float(0.4,  "BOS body ratio",        step=0.05, minval=0.0, maxval=0.9, group=grpBOS)
+bos_near_atr    = input.float(0.3,  "BOS near zone (×ATR)", step=0.05, minval=0.0, group=grpBOS)
+use_vol_bos     = input.bool(false, "Volume Confirm for BOS", group=grpBOS)
+vol_bos_mult    = input.float(1.0,  "Volume > N×SMA(20)", step=0.1, minval=0.1, group=grpBOS)
+min_body_ratio = input.float(0.5,  "Min body/range", step=0.05, minval=0.2, maxval=0.9, group=grpCandle)
+max_wick_ratio = input.float(0.25, "Max opp wick",   step=0.05, minval=0.05, maxval=0.5, group=grpCandle)
+ob_periods   = input.int(5,     "OB Periods",  minval=1, group=grpOB)
+ob_threshold = input.float(0.0, "Min % move",  step=0.1, minval=0, group=grpOB)
+ob_usewicks  = input.bool(true, "Use wicks",   group=grpOB)
+min_same_dir = input.int(4,     "Min same-dir",minval=1, maxval=20, group=grpOB)
+use_atr_regime     = input.bool(true, "Use ATR Regime",  group=grpATRR)
+atr_regime_ema_len = input.int(20,    "ATR EMA Len",     minval=5,  group=grpATRR)
+atr_regime_good    = input.float(1.2, "Good ratio",      step=0.1,  minval=0.5, group=grpATRR)
+atr_regime_mid     = input.float(0.9, "Mid ratio",       step=0.1,  minval=0.3, group=grpATRR)
+htf_filter_mode = input.string("Off", "HTF Filter Mode",
+     options=["Off","Trend Following","Reversal","Hard Veto"], group=grpHTF)
+htf_tf      = input.timeframe("60","HTF TF",  group=grpHTF)
+htf_ema_len = input.int(200,        "HTF EMA", minval=1, group=grpHTF)
+htf_bonus   = input.int(5,  "HTF Bonus",   minval=0, maxval=15, group=grpHTF)
+htf_penalty = input.int(8,  "HTF Penalty", minval=0, maxval=20, group=grpHTF)
+w_sweep      = input.int(25, "Sweep Quality",  minval=0, maxval=35, group=grpScore)
+w_bos        = input.int(20, "BOS/CHoCH",      minval=0, maxval=35, group=grpScore)
+w_divergence = input.int(20, "Divergence",     minval=0, maxval=30, group=grpScore)
+w_recovery   = input.int(10, "Dual Recovery",  minval=0, maxval=20, group=grpScore)
+w_structure  = input.int(10, "Structure",      minval=0, maxval=20, group=grpScore)
+w_candle     = input.int(5,  "Candle",         minval=0, maxval=15, group=grpScore)
+w_atr_reg    = input.int(10, "ATR Regime",     minval=0, maxval=20, group=grpScore)
+w_chain      = input.int(10, "Div Chain (3x)",  minval=0, maxval=20, group=grpScore)
+rsi_rec_weight = input.float(0.5,"RSI rec weight",       step=0.1, minval=0.0, maxval=1.0, group=grpScore)
+price_rec_cap  = input.float(2.0,"Price rec cap (×ATR)", step=0.1, minval=0.1, group=grpScore)
+minBarsBetween  = input.int(10,    "Min bars between", minval=0, group=grpDisp)
+bull_A_color = input.color(color.new(color.lime,0),   "Bull A", group=grpDisp)
+bull_B_color = input.color(color.new(color.yellow,0), "Bull B", group=grpDisp)
+bull_C_color = input.color(color.new(color.teal,30),  "Bull C", group=grpDisp)
+bear_A_color = input.color(color.new(color.red,0),    "Bear A", group=grpDisp)
+bear_B_color = input.color(color.new(color.orange,0), "Bear B", group=grpDisp)
+bear_C_color = input.color(color.new(color.maroon,30),"Bear C", group=grpDisp)
+//══════════════════════════════════════════════════════════════════════════
+//                         PANEL DISPLAY
+//══════════════════════════════════════════════════════════════════════════
 
-grpZ = "Zones"
-ll1 = input.int(30, "Oversold",   minval=0, maxval=100, group=grpZ)
-hh1 = input.int(70, "Overbought", minval=0, maxval=100, group=grpZ)
-
-grpD = "Divergence (must match the strategy)"
-div_strict        = input.bool(true,  "Strict: RSI must diverge too", group=grpD)
-div_min_rsi_delta = input.float(0.0,  "Min RSI delta", step=0.5, group=grpD)
-div_min_price_atr = input.float(0.05, "Min price break (x ATR)", step=0.05, minval=0, group=grpD)
-div_pivot_min_gap = input.int(3,      "Min bars between pivots", minval=1, maxval=200, group=grpD)
-div_hidden        = input.bool(false, "Score hidden divergence too", group=grpD)
-div_hidden_factor = input.float(0.6,  "Hidden div weight", step=0.1, minval=0, maxval=1, group=grpD)
-min_rsi_lift_val  = input.float(5.0,  "Min RSI lift", step=0.5, minval=0, group=grpD)
-pivot_max_age     = input.int(30,     "Max pivot age (bars, 0=off)", minval=0, group=grpD)
-div_chain_enable  = input.bool(true,   "Chain of consecutive divergences", group=grpD)
-div_chain_maxgap  = input.int(40,     "Max bars between chain steps", minval=5, maxval=300, group=grpD)
-
-grpS = "Labels"
-show_div_labels = input.bool(true, "Label every divergence (R/H + chain)", group=grpS)
-
-grpViz = "Display"
-show_reg_lines  = input.bool(true, "Regular divergence lines", group=grpViz)
-show_hid_lines  = input.bool(true, "Hidden divergence lines",  group=grpViz)
-show_chain_line = input.bool(true, "Chain lines (3 legs)",      group=grpViz)
-show_zone_fill  = input.bool(true, "Fill over/under zones",    group=grpViz)
-show_last_label = input.bool(true, "Last-value label",         group=grpViz)
-reg_color  = input.color(#18dbed, "Regular color", group=grpViz)
-hid_color  = input.color(color.orange, "Hidden color", group=grpViz)
-chc_color  = input.color(color.fuchsia, "Chain color", group=grpViz)
-lw         = input.int(2, "Line width", minval=1, maxval=4, group=grpViz)
+grpViz = "Panel display"
+show_pair_line = input.bool(true,  "Line of the signal's divergence (P2→P1)", group=grpViz)
+show_leg_line  = input.bool(false, "Extra leg P1→sweep bar",                   group=grpViz)
+cap_line       = input.bool(true,  "Cap history (last N bars only)",            group=grpViz)
+cap_bars       = input.int(3000,   "History depth (bars)", minval=200, maxval=20000, group=grpViz)
+line_col       = input.color(#18dbed, "Line color",                            group=grpViz)
+line_w         = input.int(2, "Line width", minval=1, maxval=4,                 group=grpViz)
+show_zone_fill = input.bool(true, "Fill 0-oversold / overbought-100",          group=grpViz)
+show_last_val  = input.bool(true, "Last-value label",                          group=grpViz)
 
 //══════════════════════════════════════════════════════════════════════════
-//                   VA-RSI  (identical to the strategy)
-//══════════════════════════════════════════════════════════════════════════
-
-_av  = ta.atr(varsi_atr_len)
-_ch  = close - close[1]
-_ad  = _av > 0 ? _ch / _av : 0.0
-_g   = math.max(_ad, 0.0)
-_lo  = math.abs(math.min(_ad, 0.0))
-_ag  = ta.ema(_g, rsi_length)
-_al  = ta.ema(_lo, rsi_length)
-_r   = _al > 0 ? _ag / _al : 100.0
-rsi1 = 100.0 - (100.0 / (1.0 + _r))
-
-atrv = ta.atr(atr_length)
-
-//══════════════════════════════════════════════════════════════════════════
-//                        PIVOTS  (same source/lengths)
+//      STRATEGY CODE — COPY-PASTED VERBATIM FROM MT5 + VA-RSI v3.8
 //══════════════════════════════════════════════════════════════════════════
 
 f_src_pair(_o) =>
@@ -114,36 +185,20 @@ f_src_pair(_o) =>
         => ohlc4
     [_t, _b]
 
-[pTS, pBS] = f_src_pair(pivot_src)
 
-pL = switch pivot_type_price
-    "Major"       => 8
-    "Mid Major"   => 5
-    "Minor"       => 3
-    "Super Minor" => 2
-    => L
-pR = switch pivot_type_price
-    "Major"       => 5
-    "Mid Major"   => 3
-    "Minor"       => 2
-    "Super Minor" => 2
-    => pRight
-
-var float _mr = 300.0
-_mr := math.max(_mr, float(pivot_max_age) + float(L) + float(pRight) + 20.0)
-_mr := math.max(_mr, float(rsi_length) * 3.0)
-_mr := math.max(_mr, float(varsi_atr_len) * 3.0)
-_mr := math.max(_mr, float(varsi_ema_len) + 10.0)
-_mr := math.max(_mr, float(atr_length) * 5.0)
-bool hh = bar_index > int(math.round(_mr))
-
-// 3-slot ring buffers, exactly like the strategy
-var array<float> bP = array.new_float()
-var array<float> bR = array.new_float()
-var array<int>   bI = array.new_int()
-var array<float> sP = array.new_float()
-var array<float> sR = array.new_float()
-var array<int>   sI = array.new_int()
+f_zone_ok(kind, r, cfg) =>
+    // FIX v3.6: explicit branches instead of a 4-level wrapped ternary
+    // (a wrapped line indented by a multiple of 4 breaks the local block).
+    bool ok = true
+    if cfg == "Don't Care"
+        ok := true
+    else if na(r)
+        ok := false
+    else if kind == 1
+        ok := cfg == "In Over Zone" ? r <= ll1 : r > ll1
+    else
+        ok := cfg == "In Over Zone" ? r >= hh1 : r < hh1
+    ok
 
 f_push3(array<float> pA, array<float> rA, array<int> iA, float p, float r, int bi) =>
     array.push(pA, p)
@@ -157,15 +212,139 @@ f_push3(array<float> pA, array<float> rA, array<int> iA, float p, float r, int b
         array.shift(iA)
 
 f_lf(array<float> a, int n) =>
-    array.size(a) > n ? array.get(a, array.size(a) - 1 - n) : na
+    array.size(a) > n ? array.get(a, array.size(a)-1-n) : na
 
 f_li(array<int> a, int n) =>
-    array.size(a) > n ? array.get(a, array.size(a) - 1 - n) : na
+    array.size(a) > n ? array.get(a, array.size(a)-1-n) : na
 
+var int MX = 4900
+f_nz(float v, float d) => na(v) ? d : v
+
+lx(idx) =>
+    // FIX v3.6: na guard — line.new(x1 = na) is a runtime error.
+    // f_nz() is declared ABOVE this function because Pine resolves
+    // identifiers in textual order.
+    float f = f_nz(float(idx), float(bar_index))
+    int x = int(f)
+    x < bar_index - MX ? bar_index - MX : x > bar_index ? bar_index : x
+
+f_n_lift(x, mn) => x >= mn ? (x >= 18.0 ? 1.0 : x >= 12.0 ? 0.7 : 0.4) : 0.0
+
+// FIX v3.8: 1 step = a single divergence (weak evidence), a full chain = 1.0.
+f_chain_norm(n) => n >= 3 ? 1.0 : n == 2 ? 0.6 : n == 1 ? 0.3 : 0.0
+f_n_struct(ps, ls) =>
+    na(ps) or na(ls) ? 0.4 :
+     ps<=40 and ls<=20 ? 1.0 : ps<=60 and ls<=30 ? 0.7 : 0.4
+
+f_grade_effective(rawSc, hasBos) =>
+    float sc = rawSc
+    if bos_required_for_A and not hasBos and sc >= float(grade_A)
+        sc := float(grade_A) - 1.0
+    sc
+
+f_grade_str(sc) =>
+    sc >= float(grade_A) ? "A" : sc >= float(grade_B) ? "B" : "C"
+
+f_grade_color(sc, bull) =>
+    g = f_grade_str(sc)
+    bull ? (g=="A" ? bull_A_color : g=="B" ? bull_B_color : bull_C_color) :
+           (g=="A" ? bear_A_color : g=="B" ? bear_B_color : bear_C_color)
+
+round_tick(x) =>
+    tick = syminfo.mintick > 0 ? syminfo.mintick : 0.01
+    math.round(x / tick) * tick
+
+//══════════════════════════════════════════════════════════════════
+//                       HTF
+//══════════════════════════════════════════════════════════════════
+
+// FIX v3.7 (anti-repaint): the requests run on a CONFIRMED HTF bar
+// (`lookahead_on` + `close[1]` == the last closed HTF bar). Without this the
+// filter reads the still-forming HTF candle, so a signal can appear and then
+// vanish as the HTF bar closes.
+htf_c  = request.security(syminfo.tickerid, htf_tf, close[1], lookahead=barmerge.lookahead_on)
+htf_e  = request.security(syminfo.tickerid, htf_tf, ta.ema(close, htf_ema_len)[1], lookahead=barmerge.lookahead_on)
+htf_up = htf_c > htf_e
+
+f_htf_aligned(isBull) =>
+    switch htf_filter_mode
+        "Trend Following" => isBull ? htf_up : not htf_up
+        "Reversal"        => isBull ? not htf_up : htf_up
+        "Hard Veto"       => isBull ? htf_up : not htf_up
+        => true
+
+f_htf_veto_ok(isBull) =>
+    htf_filter_mode != "Hard Veto" or f_htf_aligned(isBull)
+
+f_htf_score(isBull) =>
+    float sc = 0.0
+    if htf_filter_mode != "Off" and htf_filter_mode != "Hard Veto"
+        sc := f_htf_aligned(isBull) ? float(htf_bonus) : -float(htf_penalty)
+    sc
+
+//══════════════════════════════════════════════════════════════════
+//                       VA-RSI
+//══════════════════════════════════════════════════════════════════
+
+_av  = ta.atr(varsi_atr_len)
+_ch  = close - close[1]
+_ad  = _av > 0 ? _ch / _av : 0.0
+_g   = math.max(_ad, 0.0)
+_lo  = math.abs(math.min(_ad, 0.0))
+_ag  = ta.ema(_g, rsi_length)
+_al  = ta.ema(_lo, rsi_length)
+_r   = _al > 0 ? _ag / _al : 100.0
+rsi1 = 100.0 - (100.0 / (1.0 + _r))
+
+atrv = ta.atr(atr_length)
+
+//══════════════════════════════════════════════════════════════════
+//                    PIVOT DETECTION
+//══════════════════════════════════════════════════════════════════
+
+[pTS, pBS] = f_src_pair(pivot_src)
+
+// FIX v3.6: pivot lengths come from a plain switch, so they stay "simple int"
+// (ta.pivothigh/ta.pivotlow reject a "series int" length).
+pL = switch pivot_type_price
+    "Major"       => 8
+    "Mid Major"   => 5
+    "Minor"       => 3
+    "Super Minor" => 2
+    => L
+pR = switch pivot_type_price
+    "Major"       => 5
+    "Mid Major"   => 3
+    "Minor"       => 2
+    "Super Minor" => 2
+    => pRight
+minS       = math.max(min_sep_live_inp, pR)
+
+var float _mr = 300.0
+// FIX v3.7: every rsi1[...] history read must stay inside this window.
+_mr := math.max(_mr, float(pivot_max_age) + float(L) + float(pRight) + 20.0)
+_mr := math.max(_mr, float(rsi_length)    * 3.0)
+_mr := math.max(_mr, float(varsi_atr_len) * 3.0)
+_mr := math.max(_mr, float(varsi_ema_len) + 10.0)
+_mr := math.max(_mr, float(atr_length)    * 5.0)
+_mr := math.max(_mr, float(pL+pR+minS)    + 10.0)
+_mr := math.max(_mr, float(ob_periods+1)  + float(ob_periods) + 10.0)
+bool hh = bar_index > int(math.round(_mr))
+
+var array<float> bP = array.new_float()
+var array<float> bR = array.new_float()
+var array<int>   bI = array.new_int()
+var array<float> sP = array.new_float()
+var array<float> sR = array.new_float()
+var array<int>   sI = array.new_int()
+
+// FIX v3.6: computed unconditionally. Inside a ternary the pivot buffers only
+// advance on the "true" branch ("... should be called on each calculation").
 tPiv = ta.pivothigh(pTS, pL, pR)
 bPiv = ta.pivotlow (pBS, pL, pR)
 
-// confirmed bars only, RSI read at the (already closed) pivot bar
+// FIX v3.7 (anti-repaint): a pivot is only stored on a CONFIRMED bar, with the
+// RSI read at the pivot bar that is itself already closed (bar_index - pR).
 if hh and barstate.isconfirmed and bar_index > pR and not na(tPiv) and rsi1[pR] >= price_rsi_hi_gate
     f_push3(sP, sR, sI, pTS[pR], rsi1[pR], bar_index[pR])
 if hh and barstate.isconfirmed and bar_index > pR and not na(bPiv) and rsi1[pR] <= price_rsi_lo_gate
@@ -174,27 +353,168 @@ if hh and barstate.isconfirmed and bar_index > pR and not na(bPiv) and rsi1[pR] 
 h2B = array.size(bP) >= 2
 h2S = array.size(sP) >= 2
 
-float pb1 = h2B ? f_lf(bP, 0) : na
-float pb2 = h2B ? f_lf(bP, 1) : na
-float rb1 = h2B ? f_lf(bR, 0) : na
-float rb2 = h2B ? f_lf(bR, 1) : na
-int   ib1 = h2B ? f_li(bI, 0) : na
-int   ib2 = h2B ? f_li(bI, 1) : na
+float pb1 = h2B ? f_lf(bP,0) : na
+float pb2 = h2B ? f_lf(bP,1) : na
+float rb1 = h2B ? f_lf(bR,0) : na
+float rb2 = h2B ? f_lf(bR,1) : na
+int   ib1 = h2B ? f_li(bI,0) : na
+int   ib2 = h2B ? f_li(bI,1) : na
 
-float ps1 = h2S ? f_lf(sP, 0) : na
-float ps2 = h2S ? f_lf(sP, 1) : na
-float rs1 = h2S ? f_lf(sR, 0) : na
-float rs2 = h2S ? f_lf(sR, 1) : na
-int   is1 = h2S ? f_li(sI, 0) : na
-int   is2 = h2S ? f_li(sI, 1) : na
+float ps1 = h2S ? f_lf(sP,0) : na
+float ps2 = h2S ? f_lf(sP,1) : na
+float rs1 = h2S ? f_lf(sR,0) : na
+float rs2 = h2S ? f_lf(sR,1) : na
+int   is1 = h2S ? f_li(sI,0) : na
+int   is2 = h2S ? f_li(sI,1) : na
 
-//══════════════════════════════════════════════════════════════════════════
-//               DIVERGENCE ENGINE  (identical to v3.8)
-//══════════════════════════════════════════════════════════════════════════
+vpB = h2B and not na(ib1) and not na(ib2) and ib1 != ib2
+vpS = h2S and not na(is1) and not na(is2) and is1 != is2
 
-f_n_lift(x, mn) => x >= mn ? (x >= 18.0 ? 1.0 : x >= 12.0 ? 0.7 : 0.4) : 0.0
+//══════════════════════════════════════════════════════════════════
+//                    ORDER BLOCK
+//══════════════════════════════════════════════════════════════════
 
+obN = ob_periods + 1
+
+var float obBHi = na
+var float obBLo = na
+var int   obBIx = na
+var float obSHi = na
+var float obSLo = na
+var int   obSIx = na
+
+if hh and bar_index > obN and bar_index > ob_periods
+    float am = (math.abs(close - close[obN]) / close[obN]) * 100.0
+    bool  rm = am >= ob_threshold
+    int uc = 0
+    int dc = 0
+    for i = 1 to ob_periods
+        uc += close[i] > open[i] ? 1 : 0
+        dc += close[i] < open[i] ? 1 : 0
+    int rd = math.min(min_same_dir, ob_periods)
+    if close[obN] < open[obN] and uc >= rd and rm
+        obBHi := ob_usewicks ? high[obN] : open[obN]
+        obBLo := low[obN]
+        obBIx := bar_index[obN]
+    if close[obN] > open[obN] and dc >= rd and rm
+        obSHi := high[obN]
+        obSLo := ob_usewicks ? low[obN] : open[obN]
+        obSIx := bar_index[obN]
+
+//══════════════════════════════════════════════════════════════════
+//                   ATR REGIME
+//══════════════════════════════════════════════════════════════════
+
+atrE = ta.ema(atrv, atr_regime_ema_len)
+f_atr_norm() =>
+    float ratio = atrE > 0 ? atrv / atrE : 0.0
+    not use_atr_regime ? 1.0 :
+     ratio >= atr_regime_good ? 1.0 :
+     ratio >= atr_regime_mid  ? 0.6 : 0.0
+
+//══════════════════════════════════════════════════════════════════
+//              SWING-BASED BOS LEVEL
+//══════════════════════════════════════════════════════════════════
+
+swing_hi = ta.pivothigh(high, bos_swing_left, bos_swing_right)
+swing_lo = ta.pivotlow (low,  bos_swing_left, bos_swing_right)
+
+var float last_swing_hi    = na
+var float last_swing_lo    = na
+var int   last_swing_hi_ix = na
+var int   last_swing_lo_ix = na
+
+if not na(swing_hi) and barstate.isconfirmed
+    last_swing_hi    := high[bos_swing_right]
+    last_swing_hi_ix := bar_index - bos_swing_right
+if not na(swing_lo) and barstate.isconfirmed
+    last_swing_lo    := low[bos_swing_right]
+    last_swing_lo_ix := bar_index - bos_swing_right
+
+// FIX v3.6: hoisted out of the ternary — ta.highest/ta.lowest must run on every bar.
+float fb_hi = ta.highest(high, bos_fallback_lb)[1]
+float fb_lo = ta.lowest (low,  bos_fallback_lb)[1]
+
+f_swing_fresh(int ix) =>
+    bos_swing_max <= 0 or (not na(ix) and bar_index - ix <= bos_swing_max)
+
+f_bos_bull() =>
+    float lvl = fb_hi
+    if bos_use_swing and not na(last_swing_hi) and f_swing_fresh(last_swing_hi_ix)
+        lvl := last_swing_hi
+    lvl
+
+f_bos_bear() =>
+    float lvl = fb_lo
+    if bos_use_swing and not na(last_swing_lo) and f_swing_fresh(last_swing_lo_ix)
+        lvl := last_swing_lo
+    lvl
+
+//══════════════════════════════════════════════════════════════════
+//       SCORE COMPONENT FUNCTIONS
+//══════════════════════════════════════════════════════════════════
+
+f_sweep_norm(st, pen) =>
+    float base  = st == 2 ? 1.0 : st == 1 ? 0.7 : 0.2
+    float bonus = 0.0
+    if pen >= sweep_atr_best_lo and pen <= sweep_atr_best_hi
+        bonus := pen >= sweep_atr_med ? 0.3 : 0.2
+    else if pen > sweep_atr_best_hi
+        bonus := -0.2
+    math.max(0.0, math.min(1.0, base + bonus))
+
+f_bos_norm(isHit, lvl, cur, recov, isBull) =>
+    float n = 0.0
+    if isHit
+        n := 1.0
+    else if not na(lvl) and atrv > 0
+        float nearZone = atrv * bos_near_atr
+        bool nearBull  = isBull     and cur > (lvl - nearZone) and cur < lvl
+        bool nearBear  = not isBull and cur < (lvl + nearZone) and cur > lvl
+        if nearBull or nearBear
+            n := 0.6
+        else if recov > 5.0
+            n := 0.3
+    n
+
+//══════════════════════════════════════════════════════════════════
+//   DIVERGENCE ENGINE v3.7  (exact thresholds, no repaint)
+//──────────────────────────────────────────────────────────────────
+//  P3 = the bar that broke the level (sweep low on a long / high on a short)
+//  P1 = most recent stored pivot, P2 = the pivot before it (the reference)
+//
+//  REPAINT SAFETY
+//   * only closed-bar data: P3 is the confirmed bar, P1/P2 are pivots that were
+//     stored on confirmed bars pR bars AFTER they formed (so they can never be
+//     "un-pivoted" later), and their RSI is the stored RSI of the pivot bar.
+//   * `barstate.isconfirmed` gates the whole engine: on the live bar it returns
+//     (false, 0, 0), so a value can never appear and then be revised.
+//   * no ta.* call happens inside the engine → no inconsistent series history.
+//
+//  WHY THE v3.5 ENGINE WAS LOOSE
+//   1) `p3 < p1` (strict) swallows a 1-tick penetration: a "divergence" fires on
+//      noise. Here a penetration of `div_min_price_atr` x ATR is required.
+//   2) the price side only asked whether P3 broke P1, so a sweep of an old low
+//      counted even when P1 itself sat ABOVE P2 (price structure still making
+//      higher lows). Here the structure is P1 vs P2, and P3 must additionally
+//      break P1 — the classic regular-divergence definition.
+//   3) `structBonus` was added on top of a 0..1 clamp, so the result was not a
+//      monotone quality measure. Here the result is `q` in [0, 1].
+//
+//  REGULAR  (reversal, kind 1)
+//    long : P1 < P2 (lower low)  AND P3 breaks P1 by >= min price break
+//           AND R1 > R2 (higher RSI low) AND R3 - R1 >= min RSI lift
+//    short: the mirror (higher high, R3 - R1 <= -min RSI lift)
+//    q = 0.60*break strength + 0.40*RSI strength + 0.10*penetration depth
+
+//
+//  HIDDEN   (continuation, kind 2, off by default)
+//    long : P1 > P2 (higher low) AND R1 < R2 (lower RSI low), measured on the
+//           pivot pair only — no new extreme is required, and the score is
+//           multiplied by `div_hidden_factor`
 f_div_engine(float p1, float p2, float r1, float r2, float p3, float r3, bool isBull, int i1, int i2, int i3) =>
+    // FIX v3.7b: Pine v5 has NO backslash line continuation — the condition has
+    // to sit inside parentheses to be wrapped (this was a hard compile error).
     bool have = (barstate.isconfirmed and not na(p1) and not na(p2) and not na(p3) and
          not na(r1) and not na(r2) and not na(r3) and
          not na(i1) and not na(i2) and not na(i3) and
@@ -204,13 +524,18 @@ f_div_engine(float p1, float p2, float r1, float r2, float p3, float r3, bool is
     float q    = 0.0
     int   kind = 0
     if have and atrv > 0
-        // the sweep extreme and its RSI are measured on the SAME bar
+        // ── REGULAR divergence (reversal): the sweep broke the old pivot
+        //    price: P3 beyond P1 by at least div_min_price_atr ATR
+        //    RSI  : R3 above R1 (long) by at least the lift threshold
+        //    structure: P1/P2 and R1/R2 must form the matching pattern
         float brk      = isBull ? (p1 - p3) : (p3 - p1)
         float pen      = brk / atrv
         bool  regPrice = isBull ? (p1 < p2) : (p1 > p2)
         bool  regRsi   = isBull ? (r1 > r2) : (r1 < r2)
         float rsiDelta = isBull ? (r3 - r1) : (r1 - r3)
         bool  rsiOk    = rsiDelta >= min_rsi_lift_val and rsiDelta >= div_min_rsi_delta
+        // FIX v3.7: 'Strict' is an input, not a comment — turning it off relaxes
+        // the structural requirement but never the numeric thresholds.
         if not div_strict
             regPrice := true
             regRsi   := true
@@ -221,6 +546,10 @@ f_div_engine(float p1, float p2, float r1, float r2, float p3, float r3, bool is
             q    := 0.60 * priceStr + 0.40 * rsiStr + 0.10 * depth
             kind := 1
         else if div_hidden
+            // ── HIDDEN divergence (continuation), measured on the pivot PAIR:
+            //    price higher low but RSI lower low (long) / the mirror for short.
+            //    It deliberately does NOT use P3: continuity of the trend is the
+            //    whole point, so no new extreme is required.
             bool  hidPrice = isBull ? (p1 > p2) : (p1 < p2)
             bool  hidRsi   = isBull ? (r1 < r2) : (r1 > r2)
             float sep      = math.abs(p1 - p2) / atrv
@@ -232,79 +561,651 @@ f_div_engine(float p1, float p2, float r1, float r2, float p3, float r3, bool is
     q := math.min(1.0, math.max(0.0, q))
     [kind != 0 and q > 0.0, q, kind]
 
-// The sweep bar differs from the strategy (the strategy needs a sweep + a
-// reclaim of the pivot). Here the divergence is measured on the *current* bar
-// vs the last two pivots, which is the RSI interpretation of the same event:
-// "price made a lower low while the RSI made a higher low".
-[bDivOk, bDivQ, bDivK] = f_div_engine(pb1, pb2, rb1, rb2, low,  rsi1, true,  ib1, ib2, bar_index)
-[sDivOk, sDivQ, sDivK] = f_div_engine(ps1, ps2, rs1, rs2, high, rsi1, false, is1, is2, bar_index)
+var array<int>   chFx = array.new_int()
+var array<float> chFy = array.new_float()
+var int         chFb = 0
+var float bDivQFrozen   = 0.0
+var int   bDivKindFrozen = 0
+var int   bDivChainFrozen = 0
+var float sDivQFrozen   = 0.0
+var int   sDivKindFrozen = 0
+var int   sDivChainFrozen = 0
 
-//══════════════════════════════════════════════════════════════════════════
-//                  CHAIN OF CONSECUTIVE DIVERGENCES
-//══════════════════════════════════════════════════════════════════════════
+//══════════════════════════════════════════════════════════════════
+//          CHAIN OF CONSECUTIVE DIVERGENCES  (v3.8)
+//──────────────────────────────────────────────────────────────────
+//  Why a chain and not "three signals in a row":
+//   * a step is only counted when the engine reports a divergence for a NEW
+//     pivot pair (`ib1` changed). The same pair sitting on the chart for 20 bars
+//     can therefore never be counted twice.
+//   * counting happens on confirmed bars only, so the counter never flickers
+//     and never goes backwards mid-bar.
+//   * the chain resets when the next step arrives later than `Max bars between
+//     steps`, or when the opposite side produces a confirmed divergence.
+//
+//  The three points of the chain are kept (bar index + price) so the chart can
+//  draw the actual triple divergence instead of just the last leg.
+var int   divChainB    = 0
+var int   divChainS    = 0
+var int   divChainBIx  = na
+var int   divChainSIx  = na
+var int   divChainBBar = na
+var int   divChainSBar = na
+// v3.8 — RSI/price agreement of the CURRENT leg, computed from stored values:
+// the sweep low has to be a new price extreme while the RSI of that bar is
+// noticeably better than the RSI of the previous sweep (this is what makes a
+// "second, third... divergence" real instead of a repeated screen).
+var float divChainBLow  = na
+var float divChainBRsi  = na
+var float divChainSHigh = na
+var float divChainSRsi  = na
 
-var int   chainB   = 0
-var int   chainS   = 0
-var int   chBIx    = na
-var int   chSIx    = na
-var int   chBBar   = na
-var int   chSBar   = na
-var float chBLow   = na
-var float chBRsi   = na
-var float chSHigh  = na
-var float chSRsi   = na
+var array<int>   chainBx = array.new_int()
+var array<float> chainBy = array.new_float()
+var array<int>   chainSx = array.new_int()
+var array<float> chainSy = array.new_float()
 
-var array<int>   cBx = array.new_int()
-var array<float> cBy = array.new_float()
-var array<int>   cSx = array.new_int()
-var array<float> cSy = array.new_float()
+f_rsi_rec(best, sw, isBull) =>
+    float d = isBull ? (best - sw) : (sw - best)
+    d >= 15.0 ? 1.0 : d >= 8.0 ? 0.7 : d >= 3.0 ? 0.4 : 0.0
 
+f_prc_rec(best, sw, av, cap, isBull) =>
+    float raw = av > 0 ? (isBull ? (best - sw) : (sw - best)) / av : 0.0
+    math.max(0.0, math.min(1.0, raw / cap))
+
+//══════════════════════════════════════════════════════════════════
+//              STATE MACHINE
+//══════════════════════════════════════════════════════════════════
+
+var int   bt1 = na
+var int   bt2 = na
+var bool  bSweepOn      = false
+var bool  bFired        = false
+var int   bSwBar        = na
+var float b3p           = na
+var float b3rsi         = na
+var int   b3ix          = na
+var float bBosLvl       = na
+var float bAtrPen       = na
+var int   bPSpan        = na
+var int   bLSpan        = na
+var float bBestRsi      = na
+var float bBestPrc      = na
+var bool  bBosHit       = false
+var int   bSweepType    = 0
+var bool  bSweepPending = false
+var float bSweepLow     = na
+var int   bSweepBar     = na
+// FIX v3.6: the RSI of the sweep bar is stored, not re-read later with a
+// runtime offset (rsi1[barsSinceSweep] can go past max_bars_back).
+var float bSweepRsi     = na
+var float bFrozenSc     = na
+var bool  bFrozenBos    = false
+var float b3rsi_frozen  = na
+var int   b3ix_frozen   = na
+var float rb2_frozen    = na
+var float rb1_frozen    = na
+var int   ib2_frozen    = na
+var int   ib1_frozen    = na
+// FIX v3.6: the divergence line needs the pivot PRICES; the old code re-read
+// `high[bar_index - ib2]` much later, which can exceed max_bars_back.
+var float pb2_frozen    = na
+var float pb1_frozen    = na
+var float bDivP3_frozen = na
+var int   bDivI3_frozen = na
+
+var int   st1 = na
+var int   st2 = na
+var bool  sSweepOn      = false
+var bool  sFired        = false
+var int   sSwBar        = na
+var float s3p           = na
+var float s3rsi         = na
+var int   s3ix          = na
+var float sBosLvl       = na
+var float sAtrPen       = na
+var int   sPSpan        = na
+var int   sLSpan        = na
+var float sBestRsi      = na
+var float sBestPrc      = na
+var bool  sBosHit       = false
+var int   sSweepType    = 0
+var bool  sSweepPending = false
+var float sSweepHigh    = na
+var int   sSweepBar     = na
+var float sSweepRsi     = na
+var float sFrozenSc     = na
+var bool  sFrozenBos    = false
+var float s3rsi_frozen  = na
+var int   s3ix_frozen   = na
+var float rs2_frozen    = na
+var float rs1_frozen    = na
+var int   is2_frozen    = na
+var int   is1_frozen    = na
+var float ps2_frozen    = na
+var float ps1_frozen    = na
+var float sDivP3_frozen = na
+var int   sDivI3_frozen = na
+
+// Reset Bull
+if vpB
+    if na(bt1) or na(bt2) or ib1 != bt1 or ib2 != bt2
+        bt1            := ib1
+        bt2            := ib2
+        bSweepOn       := false
+        bFired         := false
+        bSwBar         := na
+        b3p            := na
+        b3rsi          := na
+        b3ix           := na
+        bBosLvl        := na
+        bAtrPen        := na
+        bPSpan         := na
+        bLSpan         := na
+        bBestRsi       := na
+        bBestPrc       := na
+        bBosHit        := false
+        bSweepType     := 0
+        bSweepPending  := false
+        bSweepLow      := na
+        bSweepBar      := na
+        bSweepRsi      := na
+
+// Reset Bear
+if vpS
+    if na(st1) or na(st2) or is1 != st1 or is2 != st2
+        st1            := is1
+        st2            := is2
+        sSweepOn       := false
+        sFired         := false
+        sSwBar         := na
+        s3p            := na
+        s3rsi          := na
+        s3ix           := na
+        sBosLvl        := na
+        sAtrPen        := na
+        sPSpan         := na
+        sLSpan         := na
+        sBestRsi       := na
+        sBestPrc       := na
+        sBosHit        := false
+        sSweepType     := 0
+        sSweepPending  := false
+        sSweepHigh     := na
+        sSweepBar      := na
+        sSweepRsi      := na
+
+float cRng  = math.max(high - low, syminfo.mintick)
+float cBody = math.abs(close - open)
+
+volSma = ta.sma(volume, 20)
+bool volOk = not use_vol_bos or (volSma > 0 and volume >= volSma * vol_bos_mult)
+
+//══════════════════════════════════════════════════════════════════
+//   PHASE 1 — MULTI-CANDLE SWEEP DETECTION
+//══════════════════════════════════════════════════════════════════
+
+// Bull
+if vpB and not bSweepOn and not bFired and barstate.isconfirmed and (bar_index - ib1 >= minS)
+    int   ps_now = ib1 - ib2
+    int   ls_now = bar_index - ib1
+    bool  spOk   = not use_max_span or (ps_now <= max_pair_span and ls_now <= max_live_span)
+    bool  zOk    = f_zone_ok(1, rb2, pivot_cfg1) and f_zone_ok(1, rb1, pivot_cfg2)
+    bool  prOk   = not na(pb1) and not na(pb2) and (low < pb1) and (pb1 < pb2)
+    float ar     = atrv > 0 and not na(pb1) ? (pb1 - low) / atrv : 0.0
+    bool  arOk   = not use_atr_breach or (ar >= min_atr_breach)
+    bool  llDeep = min_ll_depth_atr <= 0.0 or ar >= min_ll_depth_atr
+    bool  htfOk  = f_htf_veto_ok(true)
+    bool  loBelowPivot = low < pb1
+    if loBelowPivot and arOk and spOk and zOk and htfOk and llDeep and prOk
+        bool sameBodyR  = close > pb1 and close > open
+        bool sameCloseR = close > pb1
+        bool swOk = not require_sweep or (sweep_with_body ? sameBodyR : sameCloseR)
+        if swOk
+            bSweepOn      := true
+            bSwBar        := bar_index
+            b3p           := low
+            b3ix          := bar_index
+            b3rsi         := rsi1
+            bBosLvl       := f_bos_bull()
+            bAtrPen       := ar
+            bPSpan        := ps_now
+            bLSpan        := ls_now
+            bBestRsi      := rsi1
+            bBestPrc      := close
+            bBosHit       := false
+            bSweepType    := sameBodyR ? 2 : 1
+            bSweepPending := false
+        else if require_sweep and loBelowPivot and not (sweep_with_body ? sameBodyR : sameCloseR)
+            bSweepPending := true
+            bSweepLow     := low
+            bSweepBar     := bar_index
+            bSweepRsi     := rsi1
+
+// Bull pending reclaim
+if vpB and bSweepPending and not bSweepOn and not bFired and barstate.isconfirmed
+    int barsSinceSweep = bar_index - nz(bSweepBar)
+    if barsSinceSweep <= sweep_reclaim_bars
+        bool bodyR      = close > pb1 and close > open
+        bool closeR     = close > pb1
+        bool reclaimNow = sweep_with_body ? bodyR : closeR
+        if reclaimNow and not na(pb1) and not na(bSweepLow)
+            float ar2 = atrv > 0 and not na(pb1) ? (pb1 - bSweepLow) / atrv : 0.0
+            bSweepOn      := true
+            bSwBar        := bar_index
+            b3p           := bSweepLow
+            b3ix          := bSweepBar
+            b3rsi         := f_nz(bSweepRsi, rsi1)
+            bBosLvl       := f_bos_bull()
+            bAtrPen       := ar2
+            bPSpan        := ib1 - ib2
+            bLSpan        := bar_index - ib1
+            bBestRsi      := rsi1
+            bBestPrc      := close
+            bBosHit       := false
+            bSweepType    := bodyR ? 2 : 1
+            bSweepPending := false
+    else
+        bSweepPending := false
+
+// Bear
+if vpS and not sSweepOn and not sFired and barstate.isconfirmed and (bar_index - is1 >= minS)
+    int   ps_now = is1 - is2
+    int   ls_now = bar_index - is1
+    bool  spOk   = not use_max_span or (ps_now <= max_pair_span and ls_now <= max_live_span)
+    bool  zOk    = f_zone_ok(0, rs2, pivot_cfg1) and f_zone_ok(0, rs1, pivot_cfg2)
+    bool  prOk   = not na(ps1) and not na(ps2) and (high > ps1) and (ps1 > ps2)
+    float ar     = atrv > 0 and not na(ps1) ? (high - ps1) / atrv : 0.0
+    bool  arOk   = not use_atr_breach or (ar >= min_atr_breach)
+    bool  hhDeep = min_ll_depth_atr <= 0.0 or ar >= min_ll_depth_atr
+    bool  htfOk  = f_htf_veto_ok(false)
+    bool  hiAbovePivot = high > ps1
+    if hiAbovePivot and arOk and spOk and zOk and htfOk and hhDeep and prOk
+        bool sameBodyR  = close < ps1 and close < open
+        bool sameCloseR = close < ps1
+        bool swOk = not require_sweep or (sweep_with_body ? sameBodyR : sameCloseR)
+        if swOk
+            sSweepOn      := true
+            sSwBar        := bar_index
+            s3p           := high
+            s3ix          := bar_index
+            s3rsi         := rsi1
+            sBosLvl       := f_bos_bear()
+            sAtrPen       := ar
+            sPSpan        := ps_now
+            sLSpan        := ls_now
+            sBestRsi      := rsi1
+            sBestPrc      := close
+            sBosHit       := false
+            sSweepType    := sameBodyR ? 2 : 1
+            sSweepPending := false
+        else if require_sweep and hiAbovePivot and not (sweep_with_body ? sameBodyR : sameCloseR)
+            sSweepPending := true
+            sSweepHigh    := high
+            sSweepBar     := bar_index
+            sSweepRsi     := rsi1
+
+// Bear pending reclaim
+if vpS and sSweepPending and not sSweepOn and not sFired and barstate.isconfirmed
+    int barsSinceSweep = bar_index - nz(sSweepBar)
+    if barsSinceSweep <= sweep_reclaim_bars
+        bool bodyR      = close < ps1 and close < open
+        bool closeR     = close < ps1
+        bool reclaimNow = sweep_with_body ? bodyR : closeR
+        if reclaimNow and not na(ps1) and not na(sSweepHigh)
+            float ar2 = atrv > 0 and not na(ps1) ? (sSweepHigh - ps1) / atrv : 0.0
+            sSweepOn      := true
+            sSwBar        := bar_index
+            s3p           := sSweepHigh
+            s3ix          := sSweepBar
+            s3rsi         := f_nz(sSweepRsi, rsi1)
+            sBosLvl       := f_bos_bear()
+            sAtrPen       := ar2
+            sPSpan        := is1 - is2
+            sLSpan        := bar_index - is1
+            sBestRsi      := rsi1
+            sBestPrc      := close
+            sBosHit       := false
+            sSweepType    := bodyR ? 2 : 1
+            sSweepPending := false
+    else
+        sSweepPending := false
+
+//══════════════════════════════════════════════════════════════════
+//            PHASE 2 — VALIDATION WINDOW
+//══════════════════════════════════════════════════════════════════
+
+bool bBosConfirm = close > open and (cBody / cRng >= bos_body_ratio) and volOk
+bool sBosConfirm = close < open and (cBody / cRng >= bos_body_ratio) and volOk
+
+if bSweepOn and not bFired and barstate.isconfirmed
+    int bSince = bar_index - nz(bSwBar)
+    if bSince <= validation_bars
+        if na(bBestRsi) or rsi1 > bBestRsi
+            bBestRsi := rsi1
+        if na(bBestPrc) or close > bBestPrc
+            bBestPrc := close
+        if not bBosHit and not na(bBosLvl) and close > bBosLvl and bBosConfirm
+            bBosHit := true
+    else
+        bSweepOn := false
+
+if sSweepOn and not sFired and barstate.isconfirmed
+    int sSince = bar_index - nz(sSwBar)
+    if sSince <= validation_bars
+        if na(sBestRsi) or rsi1 < sBestRsi
+            sBestRsi := rsi1
+        if na(sBestPrc) or close < sBestPrc
+            sBestPrc := close
+        if not sBosHit and not na(sBosLvl) and close < sBosLvl and sBosConfirm
+            sBosHit := true
+    else
+        sSweepOn := false
+
+//══════════════════════════════════════════════════════════════════
+//        DIVERGENCE — evaluated from the current state (v3.7 engine + v3.8 chain)
+//──────────────────────────────────────────────────────────────────
+// FIX v3.7d: this block MUST sit AFTER the state machine. Pine resolves names in
+// source order, so calling the engine above the `b3p / b3rsi / b3ix`
+// declarations is an "Undeclared identifier" error. Unlike the score components
+// (frozen into `sc_*` at fire time), the divergence is re-evaluated on every
+// closed bar and frozen only when the signal fires, so running it here — after
+// this bar's sweep state has been set — sees exactly the pair the signal uses.
+[bDivOk, bDivQ, bDivK] = f_div_engine(pb1, pb2, rb1, rb2, b3p, b3rsi, true, ib1, ib2, b3ix)
+[sDivOk, sDivQ, sDivK] = f_div_engine(ps1, ps2, rs1, rs2, s3p, s3rsi, false, is1, is2, s3ix)
+
+//──────────────────────────────────────────────────────────────────
+//   CHAIN UPDATE — one step per NEW pivot pair, confirmed bars only
+//──────────────────────────────────────────────────────────────────
+// Anti-repaint: everything here runs under `barstate.isconfirmed`, and the
+// "new pair" test uses the frozen pivot index (ib1 / is1), which only changes
+// when a new pivot has been confirmed. A pair that stays on screen while the
+// sweep bar is still open can therefore never add a second step.
 if barstate.isconfirmed and div_chain_enable
-    bool newLegB = bDivOk and ib1 != chBIx and not na(low) and not na(rsi1)
+    // ── bull side ──
+    // A new leg only continues the chain when it is a LOWER LOW with a HIGHER
+    // RSI than the previous leg. Descending lows + ascending RSI over three
+    // legs is exactly a triple bullish divergence; anything else restarts at 1.
+    bool newLegB = bDivOk and ib1 != divChainBIx and not na(b3p) and not na(b3rsi)
     if newLegB
-        bool contB = (not na(chBLow) and not na(chBRsi) and not na(chBBar) and
-             (bar_index - chBBar) <= div_chain_maxgap and low < chBLow and rsi1 > chBRsi)
-        chainB := contB ? chainB + 1 : 1
-        chBIx  := ib1
-        chBBar := bar_index
-        chBLow := low
-        chBRsi := rsi1
+        bool contB = (not na(divChainBLow) and not na(divChainBRsi) and
+             not na(divChainBBar) and (bar_index - divChainBBar) <= div_chain_maxgap and
+             b3p < divChainBLow and b3rsi > divChainBRsi)
+        divChainB    := contB ? divChainB + 1 : 1
+        divChainBIx  := ib1
+        divChainBBar := bar_index
+        divChainBLow := b3p
+        divChainBRsi := b3rsi
         if not contB
-            while array.size(cBx) > 0
-                array.shift(cBx)
-            while array.size(cBy) > 0
-                array.shift(cBy)
-        array.push(cBx, bar_index)
-        array.push(cBy, rsi1)
-        while array.size(cBx) > 3
-            array.shift(cBx)
-        while array.size(cBy) > 3
-            array.shift(cBy)
-        chainS := 0
-    bool newLegS = sDivOk and is1 != chSIx and not na(high) and not na(rsi1)
+            while array.size(chainBx) > 0
+                array.shift(chainBx)
+            while array.size(chainBy) > 0
+                array.shift(chainBy)
+        array.push(chainBx, nz(b3ix, bar_index))
+        array.push(chainBy, b3p)
+        while array.size(chainBx) > 3
+            array.shift(chainBx)
+        while array.size(chainBy) > 3
+            array.shift(chainBy)
+        divChainS    := 0
+    // ── bear side ──
+    bool newLegS = sDivOk and is1 != divChainSIx and not na(s3p) and not na(s3rsi)
     if newLegS
-        bool contS = (not na(chSHigh) and not na(chSRsi) and not na(chSBar) and
-              (bar_index - chSBar) <= div_chain_maxgap and high > chSHigh and rsi1 < chSRsi)
-        chainS := contS ? chainS + 1 : 1
-        chSIx  := is1
-        chSBar := bar_index
-        chSHigh := high
-        chSRsi := rsi1
+        bool contS = (not na(divChainSHigh) and not na(divChainSRsi) and
+              not na(divChainSBar) and (bar_index - divChainSBar) <= div_chain_maxgap and
+              s3p > divChainSHigh and s3rsi < divChainSRsi)
+        divChainS    := contS ? divChainS + 1 : 1
+        divChainSIx  := is1
+        divChainSBar := bar_index
+        divChainSHigh := s3p
+        divChainSRsi  := s3rsi
         if not contS
-            while array.size(cSx) > 0
-                array.shift(cSx)
-            while array.size(cSy) > 0
-                array.shift(cSy)
-        array.push(cSx, bar_index)
-        array.push(cSy, rsi1)
-        while array.size(cSx) > 3
-            array.shift(cSx)
-        while array.size(cSy) > 3
-            array.shift(cSy)
-        chainB := 0
+            while array.size(chainSx) > 0
+                array.shift(chainSx)
+            while array.size(chainSy) > 0
+                array.shift(chainSy)
+        array.push(chainSx, nz(s3ix, bar_index))
+        array.push(chainSy, s3p)
+        while array.size(chainSx) > 3
+            array.shift(chainSx)
+        while array.size(chainSy) > 3
+            array.shift(chainSy)
+        divChainB    := 0
+
+//══════════════════════════════════════════════════════════════════
+//     SCORE ENGINE
+//══════════════════════════════════════════════════════════════════
+
+var float sc_swp_b  = 0.0
+var float sc_bos_b  = 0.0
+var float sc_div_b  = 0.0
+var float sc_rec_b  = 0.0
+var float sc_str_b  = 0.0
+var float sc_cnd_b  = 0.0
+var float sc_atr_b  = 0.0
+var float sc_htf_b  = 0.0
+var float sc_chn_b  = 0.0
+var float sc_base_b = 0.0
+var float sc_fin_b  = 0.0
+
+var float sc_swp_s  = 0.0
+var float sc_bos_s  = 0.0
+var float sc_div_s  = 0.0
+var float sc_rec_s  = 0.0
+var float sc_str_s  = 0.0
+var float sc_cnd_s  = 0.0
+var float sc_atr_s  = 0.0
+var float sc_htf_s  = 0.0
+var float sc_chn_s  = 0.0
+var float sc_base_s = 0.0
+var float sc_fin_s  = 0.0
+
+if vpB and not bFired
+    float bRecov = not na(bBestRsi) and not na(b3rsi) ? (bBestRsi - b3rsi) : 0.0
+    sc_swp_b := bSweepOn ? float(w_sweep) * f_sweep_norm(bSweepType, f_nz(bAtrPen, 0.0)) : 0.0
+    sc_bos_b := float(w_bos) * f_bos_norm(bBosHit, bBosLvl, close, bRecov, true)
+    sc_div_b  := float(w_divergence) * bDivQ
+    // FIX v3.8: the chain is scored on top of the single-leg divergence
+    sc_chn_b  := float(w_chain) * f_chain_norm(divChainB)
+    float b_rN = bSweepOn ? f_rsi_rec(f_nz(bBestRsi,f_nz(b3rsi,0.0)), f_nz(b3rsi,0.0), true)  : 0.0
+    float b_pN = bSweepOn ? f_prc_rec(f_nz(bBestPrc,f_nz(b3p,0.0)),   f_nz(b3p,0.0), atrv, price_rec_cap, true) : 0.0
+    sc_rec_b := float(w_recovery) * (rsi_rec_weight * b_rN + (1.0 - rsi_rec_weight) * b_pN)
+    sc_str_b := float(w_structure) * f_n_struct(bPSpan, bLSpan)
+    float b_uw = high - math.max(close, open)
+    bool  b_cOk = close > open and (cBody/cRng >= min_body_ratio) and (b_uw/cRng <= max_wick_ratio)
+    sc_cnd_b := float(w_candle) * (b_cOk ? 1.0 : close > open ? 0.3 : 0.0)
+    sc_atr_b := float(w_atr_reg) * f_atr_norm()
+    sc_base_b := math.max(0.0, math.min(100.0, sc_swp_b + sc_bos_b + sc_div_b + sc_chn_b + sc_rec_b + sc_str_b + sc_cnd_b + sc_atr_b))
+    sc_htf_b  := f_htf_score(true)
+    sc_fin_b  := math.max(0.0, math.min(100.0, sc_base_b + sc_htf_b))
+else
+    // FIX v3.6: without this the last bull score stayed frozen for the rest of
+    // the chart and the "Score Gap" filter silently vetoed every bear signal.
+    sc_swp_b  := 0.0
+    sc_bos_b  := 0.0
+    sc_div_b  := 0.0
+    sc_rec_b  := 0.0
+    sc_str_b  := 0.0
+    sc_cnd_b  := 0.0
+    sc_atr_b  := 0.0
+    sc_htf_b  := 0.0
+    sc_chn_b  := 0.0
+    sc_base_b := 0.0
+    sc_fin_b  := 0.0
+
+if vpS and not sFired
+    float sRecov = not na(sBestRsi) and not na(s3rsi) ? (s3rsi - sBestRsi) : 0.0
+    sc_swp_s := sSweepOn ? float(w_sweep) * f_sweep_norm(sSweepType, f_nz(sAtrPen, 0.0)) : 0.0
+    sc_bos_s := float(w_bos) * f_bos_norm(sBosHit, sBosLvl, close, sRecov, false)
+    sc_div_s  := float(w_divergence) * sDivQ
+    sc_chn_s  := float(w_chain) * f_chain_norm(divChainS)
+    float s_rN = sSweepOn ? f_rsi_rec(f_nz(sBestRsi,f_nz(s3rsi,100.0)), f_nz(s3rsi,100.0), false) : 0.0
+    float s_pN = sSweepOn ? f_prc_rec(f_nz(sBestPrc,f_nz(s3p,0.0)),     f_nz(s3p,0.0), atrv, price_rec_cap, false) : 0.0
+    sc_rec_s := float(w_recovery) * (rsi_rec_weight * s_rN + (1.0 - rsi_rec_weight) * s_pN)
+    sc_str_s := float(w_structure) * f_n_struct(sPSpan, sLSpan)
+    float s_lw = math.min(close, open) - low
+    bool  s_cOk = close < open and (cBody/cRng >= min_body_ratio) and (s_lw/cRng <= max_wick_ratio)
+    sc_cnd_s := float(w_candle) * (s_cOk ? 1.0 : close < open ? 0.3 : 0.0)
+    sc_atr_s := float(w_atr_reg) * f_atr_norm()
+    sc_base_s := math.max(0.0, math.min(100.0, sc_swp_s + sc_bos_s + sc_div_s + sc_chn_s + sc_rec_s + sc_str_s + sc_cnd_s + sc_atr_s))
+    sc_htf_s  := f_htf_score(false)
+    sc_fin_s  := math.max(0.0, math.min(100.0, sc_base_s + sc_htf_s))
+else
+    sc_swp_s  := 0.0
+    sc_bos_s  := 0.0
+    sc_div_s  := 0.0
+    sc_rec_s  := 0.0
+    sc_str_s  := 0.0
+    sc_cnd_s  := 0.0
+    sc_atr_s  := 0.0
+    sc_htf_s  := 0.0
+    sc_chn_s  := 0.0
+    sc_base_s := 0.0
+    sc_fin_s  := 0.0
+
+float bullSc = sc_fin_b
+float bearSc = sc_fin_s
+
+// FIX v3.7: optional hard gate. Default OFF so the signal count stays close to
+// v3.6; when ON, "divergence not detected" really means "no trade" instead of
+// silently scoring 0 and letting the other components carry the signal.
+bool bDivGate = (not div_require or bDivOk) and (not div_require_chain or divChainB >= div_chain_min)
+bool sDivGate = (not div_require or sDivOk) and (not div_require_chain or divChainS >= div_chain_min)
+
+//══════════════════════════════════════════════════════════════════
+//                RSI VALIDATION
+//══════════════════════════════════════════════════════════════════
+
+float bEvalRsi = f_nz(bBestRsi, f_nz(b3rsi, 0.0))
+float sEvalRsi = f_nz(sBestRsi, f_nz(s3rsi, 100.0))
+
+bool bRsiStruct = not na(rb1) and not na(rb2) and (bEvalRsi > rb1) and (rb1 > rb2)
+bool sRsiStruct = not na(rs1) and not na(rs2) and (sEvalRsi < rs1) and (rs1 < rs2)
+
+bool bLiftOk = not use_rsi_lift or (not na(rb1) and (bEvalRsi - rb1 >= min_rsi_lift_val))
+bool sLiftOk = not use_rsi_lift or (not na(rs1) and (rs1 - sEvalRsi >= min_rsi_lift_val))
+
+bool bZ3ok = f_zone_ok(1, bEvalRsi, pivot_cfg3)
+bool sZ3ok = f_zone_ok(0, sEvalRsi, pivot_cfg3)
+
+float bRecovery = not na(bBestRsi) and not na(b3rsi) ? (bBestRsi - b3rsi) : 0.0
+float sRecovery = not na(sBestRsi) and not na(s3rsi) ? (s3rsi - sBestRsi) : 0.0
+
+//══════════════════════════════════════════════════════════════════
+//                 SIGNAL LOGIC
+//══════════════════════════════════════════════════════════════════
+
+float mTh = preset_mode == "Aggressive" ? float(score_aggressive) :
+             preset_mode == "Balanced"   ? float(score_balanced)   : float(score_confirmed)
+
+float gap_bull = bullSc - bearSc
+float gap_bear = bearSc - bullSc
+bool  bGapOk   = not use_score_gap or (gap_bull >= float(min_score_gap))
+bool  sGapOk   = not use_score_gap or (gap_bear >= float(min_score_gap))
+
+bool bFireRaw = false
+bool sFireRaw = false
+
+if bSweepOn and not bFired and barstate.isconfirmed and bDivGate and bRsiStruct and bLiftOk and bZ3ok and bGapOk
+    int bs = bar_index - nz(bSwBar)
+    if bs <= validation_bars
+        float effSc   = f_grade_effective(bullSc, bBosHit)
+        bool  scoreOk = effSc >= mTh and effSc >= float(score_floor)
+        bool  htfFire = f_htf_veto_ok(true)
+        if preset_mode == "Aggressive"
+            bFireRaw := scoreOk and htfFire
+        else if preset_mode == "Balanced"
+            bool hasConf = bBosHit or (bRecovery >= balanced_min_recovery)
+            bFireRaw := scoreOk and hasConf and htfFire
+        else
+            bFireRaw := scoreOk and bBosHit and htfFire
+
+if sSweepOn and not sFired and barstate.isconfirmed and sDivGate and sRsiStruct and sLiftOk and sZ3ok and sGapOk
+    int ss = bar_index - nz(sSwBar)
+    if ss <= validation_bars
+        float effSc   = f_grade_effective(bearSc, sBosHit)
+        bool  scoreOk = effSc >= mTh and effSc >= float(score_floor)
+        bool  htfFire = f_htf_veto_ok(false)
+        if preset_mode == "Aggressive"
+            sFireRaw := scoreOk and htfFire
+        else if preset_mode == "Balanced"
+            bool hasConf = sBosHit or (sRecovery >= balanced_min_recovery)
+            sFireRaw := scoreOk and hasConf and htfFire
+        else
+            sFireRaw := scoreOk and sBosHit and htfFire
+
+if bFireRaw and sFireRaw
+    if bullSc >= bearSc
+        sFireRaw := false
+    else
+        bFireRaw := false
+
+var int lastSB = na
+bool spOk2 = na(lastSB) or (bar_index - lastSB >= minBarsBetween)
+
+bool bFire = bFireRaw and spOk2
+bool sFire = sFireRaw and spOk2
+
+// FIX v3.6: lastSB was declared and read but never updated, so
+// na(lastSB) stayed true for the whole chart and "Min bars between"
+// never throttled anything.
+if bFire or sFire
+    lastSB := bar_index
+
+// Score Freeze
+if bFire
+    bFrozenSc    := f_grade_effective(bullSc, bBosHit)
+    bFrozenBos   := bBosHit
+    b3rsi_frozen := b3rsi
+    b3ix_frozen  := b3ix
+    rb2_frozen   := rb2
+    rb1_frozen   := rb1
+    ib2_frozen   := ib2
+    ib1_frozen   := ib1
+    pb2_frozen      := pb2
+    pb1_frozen      := pb1
+    bDivP3_frozen   := b3p
+    bDivI3_frozen   := b3ix
+    bDivQFrozen     := bDivQ
+    bDivKindFrozen  := bDivK
+    bDivChainFrozen := divChainB
+    while array.size(chFx) > 0
+        array.shift(chFx)
+    while array.size(chFy) > 0
+        array.shift(chFy)
+    chFb := divChainB
+    for i = 0 to array.size(chainBx) - 1
+        array.push(chFx, array.get(chainBx, i))
+        array.push(chFy, array.get(chainBy, i))
+
+if sFire
+    sFrozenSc    := f_grade_effective(bearSc, sBosHit)
+    sFrozenBos   := sBosHit
+    s3rsi_frozen := s3rsi
+    s3ix_frozen  := s3ix
+    rs2_frozen   := rs2
+    rs1_frozen   := rs1
+    is2_frozen   := is2
+    is1_frozen   := is1
+    ps2_frozen      := ps2
+    ps1_frozen      := ps1
+    sDivP3_frozen   := s3p
+    sDivI3_frozen   := s3ix
+    sDivQFrozen     := sDivQ
+    sDivKindFrozen  := sDivK
+    sDivChainFrozen := divChainS
+    while array.size(chFx) > 0
+        array.shift(chFx)
+    while array.size(chFy) > 0
+        array.shift(chFy)
+    chFb := divChainS
+    for i = 0 to array.size(chainSx) - 1
+        array.push(chFx, array.get(chainSx, i))
+        array.push(chFy, array.get(chainSy, i))
+
 
 //══════════════════════════════════════════════════════════════════════════
-//                          PLOT
+//                          THE RSI PANE
 //══════════════════════════════════════════════════════════════════════════
 
 plot(rsi1, "VA-RSI", color=color.new(color.blue, 0), linewidth=2)
@@ -312,9 +1213,6 @@ hline(ll1, "Oversold",   color=color.new(color.gray, 60), linestyle=hline.style_
 hline(hh1, "Overbought", color=color.new(color.gray, 60), linestyle=hline.style_dashed)
 hline(50, "Mid",         color=color.new(color.gray, 80), linestyle=hline.style_dotted)
 
-// FIX v3.8: fill 0..Oversold and Overbought..100 (the first version filled
-// between the input and a hard-coded 30, which is wrong as soon as the input
-// is changed).
 pZero = plot(0,   display=display.none)
 pLo   = plot(ll1, display=display.none)
 pHi   = plot(hh1, display=display.none)
@@ -322,117 +1220,53 @@ pHund = plot(100, display=display.none)
 fill(pZero, pLo,   color=show_zone_fill ? color.new(color.blue, 92) : na, title="Oversold zone")
 fill(pHi,   pHund, color=show_zone_fill ? color.new(color.red, 92)  : na, title="Overbought zone")
 
-// marker where a divergence was measured
-plotshape(bDivOk, "Bull div", style=shape.triangleup,   location=location.bottom,
-     color=color.new(#18dbed, 0), size=size.tiny)
-plotshape(sDivOk, "Bear div", style=shape.triangledown, location=location.top,
-     color=color.new(color.orange, 0), size=size.tiny)
-
-if show_last_label and barstate.islast
-    label.new(bar_index, rsi1, "VA-RSI " + str.tostring(rsi1, "#.#"),
-         xloc=xloc.bar_index, style=label.style_label_left,
-         color=color.new(color.blue, 60), textcolor=color.white, size=size.small)
+if show_last_val and barstate.islast
+    label.new(bar_index, rsi1, str.tostring(rsi1, "#.#"), xloc=xloc.bar_index,
+         style=label.style_label_left, color=color.new(color.blue, 60),
+         textcolor=color.white, size=size.tiny)
 
 //══════════════════════════════════════════════════════════════════════════
-//        DIVERGENCE LINES ON THE RSI PANE  (what the user asked for)
+//     THE DIVERGENCE LINE OF EACH SIGNAL  (the only drawing on the pane)
 //──────────────────────────────────────────────────────────────────────────
-//  Two different drawings, both on the RSI scale:
-//    * REGULAR  : leg P2 -> P1 (the pivot pair the engine compares, drawn at
-//                 their stored RSI values) and, when the current bar carries a
-//                 divergence, the leg P1 -> now.
-//    * CHAIN    : the last 3 legs connected, fuchsia, so a triple divergence is
-//                 visible as two connected lines on the RSI itself.
-//  Everything is created on confirmed bars from already-stored values.
+//  One line per fired signal, written on the firing bar from values that are
+//  already fixed, so it can never move afterwards.
+//
+//  The engine is called as  f_div_engine(pb1, pb2, rb1, rb2, b3p, b3rsi, …)
+//      P1 = pb1 / rb1   (most recent pivot)
+//      P2 = pb2 / rb2   (the pivot it was compared with)
+//  so the line runs from (ib2, rb2) to (ib1, rb1) on the RSI scale: exactly the
+//  two RSI points whose disagreement created the signal.
 
-// FIX v3.8c: `style=` of line.new() is a *string* (line.style_solid/dashed/...),
-// not an int. Declaring the parameter as `int st` produced
-// "An argument of 'series int' type was used but a 'series string' is expected".
-f_mk(int x1, float y1, int x2, float y2, color c, string st) =>
-    line.new(x1, y1, x2, y2, xloc=xloc.bar_index, color=c, width=lw, style=st)
+bool freshB = show_pair_line and bFire and not na(ib1) and not na(ib2) and
+     not na(rb1) and not na(rb2) and (not cap_line or bar_index - ib2 <= cap_bars)
+bool freshS = show_pair_line and sFire and not na(is1) and not na(is2) and
+     not na(rs1) and not na(rs2) and (not cap_line or bar_index - is2 <= cap_bars)
 
-// ── regular lines: the pivot pair, once per new pair ──
-var int lastPairB = na
-var int lastPairS = na
+if freshB
+    line.new(ib2, rb2, ib1, rb1, xloc=xloc.bar_index, color=line_col,
+         width=line_w, style=line.style_solid)
 
-if show_reg_lines and barstate.isconfirmed and not na(ib1) and not na(ib2) and ib1 != lastPairB
-    lastPairB := ib1
-    if not na(rb1) and not na(rb2)
-        f_mk(ib2, rb2, ib1, rb1, color.new(reg_color, 30), line.style_solid)
+if freshS
+    line.new(is2, rs2, is1, rs1, xloc=xloc.bar_index, color=line_col,
+         width=line_w, style=line.style_solid)
 
-if show_reg_lines and barstate.isconfirmed and not na(is1) and not na(is2) and is1 != lastPairS
-    lastPairS := is1
-    if not na(rs1) and not na(rs2)
-        f_mk(is2, rs2, is1, rs1, color.new(reg_color, 30), line.style_solid)
+// optional: the leg from the compared pivot to the bar that swept it
+bool legB = show_leg_line and bFire and not na(ib1) and not na(rb1) and
+     not na(b3ix) and not na(b3rsi) and (not cap_line or bar_index - b3ix <= cap_bars)
+bool legS = show_leg_line and sFire and not na(is1) and not na(rs1) and
+     not na(s3ix) and not na(s3rsi) and (not cap_line or bar_index - s3ix <= cap_bars)
 
-// ── the leg that completes the divergence ──
-// FIX: `bDivOk` can stay true for several bars while the same pivot pair is on
-// screen. Drawing from it directly would paint a line per bar, so the leg is
-// created once per PAIR (the engine can only produce one divergence per pair).
-var int legB = na
-var int legS = na
+if legB
+    line.new(ib1, rb1, b3ix, b3rsi, xloc=xloc.bar_index, color=line_col,
+         width=line_w, style=line.style_dashed)
 
-if show_reg_lines and barstate.isconfirmed and bDivOk and ib1 != legB and not na(ib1) and not na(rb1)
-    legB := ib1
-    f_mk(ib1, rb1, bar_index, rsi1,
-         bDivK == 2 and show_hid_lines ? hid_color : reg_color,
-         bDivK == 2 ? line.style_dashed : line.style_solid)
-
-if show_reg_lines and barstate.isconfirmed and sDivOk and is1 != legS and not na(is1) and not na(rs1)
-    legS := is1
-    f_mk(is1, rs1, bar_index, rsi1,
-         sDivK == 2 and show_hid_lines ? hid_color : reg_color,
-         sDivK == 2 ? line.style_dashed : line.style_solid)
-
-// ── chain: connect the last 3 legs on the RSI ──
-// FIX: the first version connected only the last two legs, so a triple
-// divergence showed 2 lines. Now all stored legs are connected and each leg is
-// drawn exactly once (keyed on its bar index).
-var int chainDrawnB = na
-var int chainDrawnS = na
-
-if show_chain_line and barstate.isconfirmed
-    int nb = array.size(cBx)
-    if nb >= 2 and chainB >= 2
-        int nBEnd = array.get(cBx, nb - 1)
-        if nBEnd != chainDrawnB
-            chainDrawnB := nBEnd
-            for i = 1 to nb - 1
-                f_mk(array.get(cBx, i - 1), array.get(cBy, i - 1),
-                     array.get(cBx, i),     array.get(cBy, i),
-                     color.new(chc_color, 0), line.style_solid)
-    int ns = array.size(cSx)
-    if ns >= 2 and chainS >= 2
-        int nSEnd = array.get(cSx, ns - 1)
-        if nSEnd != chainDrawnS
-            chainDrawnS := nSEnd
-            for i = 1 to ns - 1
-                f_mk(array.get(cSx, i - 1), array.get(cSy, i - 1),
-                     array.get(cSx, i),     array.get(cSy, i),
-                     color.new(chc_color, 0), line.style_solid)
+if legS
+    line.new(is1, rs1, s3ix, s3rsi, xloc=xloc.bar_index, color=line_col,
+         width=line_w, style=line.style_dashed)
 
 //══════════════════════════════════════════════════════════════════════════
-//                    LABELS ON THE DIVERGENCE POINTS
-//──────────────────────────────────────────────────────────────────────────
-//  Every detected divergence gets a label on the RSI point that produced it:
-//    R = regular (reversal) divergence, H = hidden (continuation)
-//    x2 / x3 = consecutive-divergence chain counter
-//  Because the indicator cannot read the strategy's variables, it cannot say
-//  "this is exactly a trade". What it does show is every point where the RSI
-//  and the price disagreed — which is the set the strategy picks from.
-if show_div_labels and barstate.isconfirmed and (bDivOk or sDivOk)
-    string kindTxt = (bDivOk ? (bDivK == 2 ? "H" : "R") : (sDivK == 2 ? "H" : "R"))
-    int    chn     = bDivOk ? chainB : chainS
-    string qTxt    = " q" + str.tostring(bDivOk ? bDivQ : sDivQ, "#.##")
-    string txt     = "VA-RSI div " + kindTxt + (chn >= 2 ? " x" + str.tostring(chn) : "") + qTxt
-    color  clr     = bDivOk ? (bDivK == 2 ? hid_color : reg_color)
-                             : (sDivK == 2 ? hid_color : reg_color)
-    label.new(bar_index, rsi1, txt, xloc=xloc.bar_index,
-         style=bDivOk ? label.style_label_up : label.style_label_down,
-         color=color.new(clr, 25), textcolor=color.white, size=size.tiny)
-
-//══════════════════════════════════════════════════════════════════════════
-//                          ALERTS
+//                              ALERTS
 //══════════════════════════════════════════════════════════════════════════
 
-alertcondition(bDivOk, "Bullish divergence", "VA-RSI bullish divergence")
-alertcondition(sDivOk, "Bearish divergence", "VA-RSI bearish divergence")
+alertcondition(bFire, "Panel BUY",  "VA-RSI panel: BUY signal")
+alertcondition(sFire, "Panel SELL", "VA-RSI panel: SELL signal")
