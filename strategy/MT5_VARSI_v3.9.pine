@@ -92,6 +92,8 @@ tdiv_require  = input.bool(false, "Require triple divergence for a signal", grou
 tdiv_draw     = input.bool(true,  "Draw the 3 peaks on the chart", group=grpTDiv)
 tdiv_labels   = input.bool(true,  "Number the peaks 1-2-3", group=grpTDiv)
 tdiv_line_w   = input.int(3, "Peak line width", minval=1, maxval=5, group=grpTDiv)
+tdiv_mono     = input.bool(true, "Every peak must beat the previous one", group=grpTDiv,
+     tooltip="ON (your definition): peak3 > peak2 > peak1 in price AND peak3 < peak2 < peak1 in RSI. Every step must go the right way, so the middle peak can never be a bounce.\nOFF: classic divergence compares only peak 1 with peak 3; the middle peak may zig-zag. This finds far more patterns but they are weaker.")
 tdiv_eq_atr   = input.float(0.05, "Equal-price tolerance (xATR)", step=0.01, minval=0, group=grpTDiv,
      tooltip="Two peaks closer than this count as EQUAL. Classic divergence allows equal highs/lows (double top), so an equal step is accepted, only a wrong-direction step is rejected.")
 tdiv_eq_rsi   = input.float(0.6,  "Equal-RSI tolerance", step=0.1, minval=0, group=grpTDiv,
@@ -739,6 +741,18 @@ f_tdiv(float p1, float p2, float p3, float r1, float r2, float r3, int i1, int i
             bool  rsReg = dR21 >= -eqR and dR32 >= -eqR and (dR21 > 0 or dR32 > 0)
             bool  prHid = -dP21 >= -eqP and -dP32 >= -eqP and (dP21 < 0 or dP32 < 0)
             bool  rsHid = -dR21 >= -eqR and -dR32 >= -eqR and (dR21 < 0 or dR32 < 0)
+            // FIX v3.9i: "every peak beats the previous one" is the definition you
+            // asked for, but on a 1-minute chart the middle peak is very often a
+            // bounce, so the strict test almost never passes. With the switch OFF
+            // the middle peak is free and only peak 1 is compared with peak 3 —
+            // the textbook divergence test, far more permissive.
+            if not tdiv_mono
+                float dP31 = isBull ? (p1 - p3) : (p3 - p1)
+                float dR31 = isBull ? (r3 - r1) : (r1 - r3)
+                prReg := dP31 > -eqP and dP31 != 0.0
+                rsReg := dR31 >  eqR
+                prHid := dP31 <  eqP and dP31 != 0.0
+                rsHid := dR31 < -eqR
             if (tdiv_mode == "Regular" or tdiv_mode == "Both") and prReg and rsReg
                 kind := 1
             else if (tdiv_mode == "Hidden" or tdiv_mode == "Both") and prHid and rsHid

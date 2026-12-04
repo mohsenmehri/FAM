@@ -27,7 +27,7 @@ ATR = 0.01
 def tdiv(p1, p2, p3, r1, r2, r3, i1, i2, i3, is_bull, *,
          mode="Regular", min_prc=0.15, min_rsi=2.0, min_leg=4, max_leg=60,
          max_span=120, use=True, confirmed=True, atrv=ATR,
-         eq_atr=0.05, eq_rsi=0.6):
+         eq_atr=0.05, eq_rsi=0.6, mono=True):
     have = (use and confirmed and atrv > 0
             and None not in (p1, p2, p3, r1, r2, r3, i1, i2, i3)
             and i1 < i2 < i3)
@@ -49,6 +49,13 @@ def tdiv(p1, p2, p3, r1, r2, r3, i1, i2, i3, is_bull, *,
             rs_reg = dr21 >= -eq_r and dr32 >= -eq_r and (dr21 > 0 or dr32 > 0)
             pr_hid = -dp21 >= -eq_p and -dp32 >= -eq_p and (dp21 < 0 or dp32 < 0)
             rs_hid = -dr21 >= -eq_r and -dr32 >= -eq_r and (dr21 < 0 or dr32 < 0)
+            if not mono:
+                dp31 = (p1 - p3) if is_bull else (p3 - p1)
+                dr31 = (r3 - r1) if is_bull else (r1 - r3)
+                pr_reg = dp31 > -eq_p and dp31 != 0.0
+                rs_reg = dr31 > eq_r
+                pr_hid = dp31 < eq_p and dp31 != 0.0
+                rs_hid = dr31 < -eq_r
             if mode in ("Regular", "Both") and pr_reg and rs_reg:
                 kind = 1
             elif mode in ("Hidden", "Both") and pr_hid and rs_hid:
@@ -165,6 +172,15 @@ def main():
     qs = tdiv(1.0900, 1.0950, 1.0960, 72.0, 70.0, 68.0, i1, i2, i3, False)[1]
     qb_ = tdiv(1.0900, 1.0950, 1.1200, 72.0, 60.0, 45.0, i1, i2, i3, False)[1]
     check("bigger moves score higher", qb_ > qs, (qs, qb_))
+
+    print("10b) relaxed mode: only peak 1 vs peak 3 (v3.9i)")
+    # a zig-zag middle peak passes the relaxed test but not the strict one
+    args = dict(p1=1.0900, p2=1.0800, p3=1.0950, r1=75.0, r2=80.0, r3=68.0,
+                i1=i1, i2=i2, i3=i3, is_bull=False)
+    strict = tdiv(**args, mono=True)
+    relaxed = tdiv(**args, mono=False)
+    check("strict rejects a bouncing middle peak", strict[0] is False, strict)
+    check("relaxed accepts it (price p3 > p1, RSI r3 < r1)", relaxed[0] is True, relaxed)
 
     print("11) the switch really switches it off")
     ok, q, k = tdiv(1.0900, 1.0950, 1.1000, 72.0, 68.0, 64.0, i1, i2, i3, False,
