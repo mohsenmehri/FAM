@@ -20,6 +20,7 @@ compiling or that silently ruin its results:
   PINE-INDENT      indentation that cannot open a local block
   PINE-BUDGET      drawing budget estimate
   PINE-DUPINPUT    duplicate input titles
+  PINE-BACKSLASH   a '\\' line continuation — Pine v5 has none (compile error)
 
 Usage:  python3 tools/pine_lint.py FILE.pine [--json]
 Exit:   0 when no ERROR, 1 otherwise.
@@ -465,6 +466,15 @@ def analyze(path: str, src: str) -> Report:
                     f"statement starting here leaves brackets unbalanced ({bal:+d})",
                     "counted over its wrapped continuation lines; one missing "
                     "')' or ']' can swallow the rest of the block.")
+
+    # 9a2. backslash line continuation — Pine v5 has no such feature
+    for i, r in enumerate(raw, start=1):
+        if r.rstrip().endswith("\\"):
+            rep.add(i, "PINE-BACKSLASH", "ERROR",
+                    "backslash at end of line",
+                    "Pine v5 does not support '\\' line continuation; wrap the "
+                    "expression in parentheses instead (TradingView: "
+                    "\"no viable alternative at character '\\\\'\").")
 
     # 9. duplicate input titles
     titles = defaultdict(list)

@@ -556,12 +556,14 @@ f_bos_norm(isHit, lvl, cur, recov, isBull) =>
 //           pivot pair only — no new extreme is required, and the score is
 //           multiplied by `div_hidden_factor`
 f_div_engine(float p1, float p2, float r1, float r2, float p3, float r3, bool isBull, int i1, int i2, int i3) =>
-    bool have = barstate.isconfirmed and not na(p1) and not na(p2) and not na(p3) \
-        and not na(r1) and not na(r2) and not na(r3) \
-        and not na(i1) and not na(i2) and not na(i3) \
-        and i1 != i2 and i1 > i2 and i3 > i1 \
-        and (i1 - i2) >= div_pivot_min_gap \
-        and (pivot_max_age <= 0 or (bar_index - i2) <= pivot_max_age)
+    // FIX v3.7b: Pine v5 has NO backslash line continuation — the condition has
+    // to sit inside parentheses to be wrapped (this was a hard compile error).
+    bool have = (barstate.isconfirmed and not na(p1) and not na(p2) and not na(p3)
+        and not na(r1) and not na(r2) and not na(r3)
+        and not na(i1) and not na(i2) and not na(i3)
+        and i1 != i2 and i1 > i2 and i3 > i1
+        and (i1 - i2) >= div_pivot_min_gap
+        and (pivot_max_age <= 0 or (bar_index - i2) <= pivot_max_age))
     float q    = 0.0
     int   kind = 0
     if have and atrv > 0
