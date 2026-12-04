@@ -182,7 +182,7 @@ line_w2      = input.int(3, "Line width", minval=1, maxval=5,           group=gr
 bull_c       = input.color(#00e5ff, "Bullish triple",                   group=grpViz)
 bear_c       = input.color(#FF3D00, "Bearish triple",                   group=grpViz)
 show_zone_fill = input.bool(true, "Fill 0-oversold / overbought-100",   group=grpViz)
-show_debug     = input.bool(false, "DEBUG: mark the last 3 pivots always", group=grpViz,
+show_debug     = input.bool(true, "Show pivot markers + status box", group=grpViz,
      tooltip="Turns on grey circles on the last three RSI pivots the engine holds, plus a text line with the numbers it compares. Use it when nothing is drawn: if the circles are missing, no pivots are being stored; if they are there but no triple appears, the thresholds reject it and the numbers tell you which one.")
 
 //══════════════════════════════════════════════════════════════════════════
@@ -1212,8 +1212,13 @@ int   tdsi2 = array.size(tI) >= 2 ? f_li(tI, 1) : na
 [okTS, qTS, kTS] = f_tdiv(tdsp3, tdsp2, tdsp1, tdsr3, tdsr2, tdsr1, tdsi3, tdsi2, tdsi1, false)
 
 // one detection per pattern: keyed on the third pivot's bar index
-tdBNew := okTB and (na(tdBEvtBar) or tdB1I != tdBEvtBar) and not na(tdbi1)
-tdSNew := okTS and (na(tdSEvtBar) or tdS1I != tdSEvtBar) and not na(tdsi1)
+// FIX v3.9h: the event key must be the THIRD pivot's own bar, and the test has
+// to run on the bar that DISCOVERED that pivot (bar_index[pR]), not on the bar
+// that happens to find three older pivots in the buffer. Keying it on the buffer
+// contents instead let a pattern be born and immediately marked as "already
+// seen", which is why nothing was ever drawn.
+tdBNew := okTB and barstate.isconfirmed and tdbi1 == bar_index[pR] and (na(tdBEvtBar) or tdBEvtBar != tdbi1)
+tdSNew := okTS and barstate.isconfirmed and tdsi1 == bar_index[pR] and (na(tdSEvtBar) or tdSEvtBar != tdsi1)
 if tdBNew
     tdBEvtBar := tdbi1
 if tdSNew
@@ -1651,8 +1656,9 @@ if show_debug
              color=color.new(color.gray, 55), textcolor=color.white, size=size.tiny)
 
     if barstate.islast
-        string txt = "bear pivots: " + str.tostring(array.size(sP)) + "  bull pivots: " + str.tostring(array.size(bP)) + "\n"
-        if array.size(sP) >= 3
+        string txt = "SP(bear)=" + str.tostring(array.size(tP)) + "  BP(bull)=" + str.tostring(array.size(uP)) +
+             "  pivL=" + str.tostring(pL) + " pivR=" + str.tostring(pR) + "\n"
+        if array.size(tP) >= 3
             txt += "RSI  " + str.tostring(tdsr3, "#.#") + " -> " + str.tostring(tdsr2, "#.#") + " -> " + str.tostring(tdsr1, "#.#") +
                  "  (need DOWN " + str.tostring(tdiv_min_rsi, "#.#") + ")\n"
             txt += "PRC  " + str.tostring(tdsp3, "#.####") + " -> " + str.tostring(tdsp2, "#.####") + " -> " + str.tostring(tdsp1, "#.####") +
@@ -1660,7 +1666,14 @@ if show_debug
             txt += "legs " + str.tostring(tdsi2 - tdsi3) + " / " + str.tostring(tdsi1 - tdsi2) +
                  "  (allowed " + str.tostring(tdiv_min_leg) + "-" + str.tostring(tdiv_max_leg) + ")" +
                  "  span " + str.tostring(tdsi1 - tdsi3) + "/" + str.tostring(tdiv_max_span) + "\n"
-            txt += "quality " + str.tostring(tdSQ, "#.##")
+            txt += "quality " + str.tostring(tdSQ, "#.##") + "\n"
+            bool prUp = tdsp2 > tdsp3 and tdsp1 > tdsp2
+            bool rsDn = tdsr3 >= tdsr2 - tdiv_eq_rsi and tdsr2 >= tdsr1 - tdiv_eq_rsi
+            txt += "price up? " + (prUp ? "YES" : "NO") + "   RSI down? " + (rsDn ? "YES" : "NO")
+            if not prUp
+                txt += "   <- needs higher highs"
+            else if not rsDn
+                txt += "   <- needs lower RSI highs"
         else
             txt += "not enough pivots yet - try a smaller Pivot Type"
         label.new(bar_index, 5, txt, xloc=xloc.bar_index, style=label.style_label_up,

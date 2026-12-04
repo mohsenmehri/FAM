@@ -1252,8 +1252,13 @@ int   tdsi2 = array.size(tI) >= 2 ? f_li(tI, 1) : na
 [okTS, qTS, kTS] = f_tdiv(tdsp3, tdsp2, tdsp1, tdsr3, tdsr2, tdsr1, tdsi3, tdsi2, tdsi1, false)
 
 // one detection per pattern: keyed on the third pivot's bar index
-tdBNew := okTB and (na(tdBEvtBar) or tdB1I != tdBEvtBar) and not na(tdbi1)
-tdSNew := okTS and (na(tdSEvtBar) or tdS1I != tdSEvtBar) and not na(tdsi1)
+// FIX v3.9h: the event key must be the THIRD pivot's own bar, and the test has
+// to run on the bar that DISCOVERED that pivot (bar_index[pR]), not on the bar
+// that happens to find three older pivots in the buffer. Keying it on the buffer
+// contents instead let a pattern be born and immediately marked as "already
+// seen", which is why nothing was ever drawn.
+tdBNew := okTB and barstate.isconfirmed and tdbi1 == bar_index[pR] and (na(tdBEvtBar) or tdBEvtBar != tdbi1)
+tdSNew := okTS and barstate.isconfirmed and tdsi1 == bar_index[pR] and (na(tdSEvtBar) or tdSEvtBar != tdsi1)
 if tdBNew
     tdBEvtBar := tdbi1
 if tdSNew
