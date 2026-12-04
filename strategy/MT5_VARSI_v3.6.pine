@@ -1,0 +1,1598 @@
+//@version=5
+strategy("MT5 + VA-RSI v3.6",
+     overlay = true, max_labels_count = 500, max_lines_count = 500,
+     max_boxes_count = 500, pyramiding = 5,
+     // FIX v3.6: commission_value alone meant "0.0008 cash per order" (≈ 0 cost).
+     // Set the real cost of your broker here (percent, e.g. 0.01 = 0.01 %).
+     commission_type = strategy.commission.percent, commission_value = 0.0008,
+     slippage = 1, calc_on_order_fills = true,
+     initial_capital = 1000, currency = currency.USD, default_qty_type = strategy.fixed,
+     max_bars_back = 5000)
+
+//══════════════════════════════════════════════════════════════════
+//                         INPUTS — VA-RSI v3.6
+//══════════════════════════════════════════════════════════════════
+
+grpLevels = "Levels"
+ll1 = input.int(30, "Oversold",   minval=0, maxval=100, group=grpLevels)
+hh1 = input.int(70, "Overbought", minval=0, maxval=100, group=grpLevels)
+
+grpMode = "Mode"
+preset_mode      = input.string("Balanced", "Preset Mode",
+     options=["Aggressive","Balanced","Confirmed"], group=grpMode)
+score_aggressive = input.int(55, "Aggressive Threshold", minval=0, maxval=100, group=grpMode)
+score_balanced   = input.int(65, "Balanced Threshold",   minval=0, maxval=100, group=grpMode)
+score_confirmed  = input.int(78, "Confirmed Threshold",  minval=0, maxval=100, group=grpMode)
+score_floor      = input.int(40, "Quality Floor",        minval=0, maxval=100, group=grpMode)
+balanced_min_recovery = input.float(3.0, "Balanced: min RSI recovery", step=0.5, minval=0, group=grpMode)
+grade_A = input.int(80, "Grade A threshold", minval=50, maxval=100, group=grpMode)
+grade_B = input.int(65, "Grade B threshold", minval=30, maxval=100, group=grpMode)
+bos_required_for_A = input.bool(true, "BOS required for Grade A", group=grpMode)
+use_score_gap = input.bool(true, "Score Gap Filter", group=grpMode)
+min_score_gap = input.int(12,   "Min Score Gap", minval=0, maxval=60, group=grpMode)
+
+grpPiv = "Pivot Settings"
+L                 = input.int(10,   "Left Pivot",  minval=1, group=grpPiv)
+pRight            = input.int(3,    "Right Pivot", minval=1, group=grpPiv)
+pivot_src         = input.string("Close (Body)", "Pivot Source",
+     options=["Wick (High/Low)","Close (Body)","HL2 (Median)","HLC3 (Typical)","OHLC4 (Weighted)"], group=grpPiv)
+pivot_type_price  = input.string("Major", "Pivot Type",
+     options=["Major","Mid Major","Minor","Super Minor","Custom"], group=grpPiv)
+price_rsi_hi_gate = input.int(60, "RSI Gate TOP",    minval=0, maxval=100, group=grpPiv)
+price_rsi_lo_gate = input.int(40, "RSI Gate BOTTOM", minval=0, maxval=100, group=grpPiv)
+min_sep_live_inp  = input.int(5,  "Min bars since P2", minval=0, group=grpPiv)
+min_ll_depth_atr  = input.float(0.2,"Min Sweep depth (×ATR)", step=0.05, minval=0, group=grpPiv)
+
+grpZone = "Pivot Zone Configs"
+pivot_cfg1 = input.string("Don't Care","Config 1 (oldest)", options=["In Over Zone","Out Over Zone","Don't Care"], group=grpZone)
+pivot_cfg2 = input.string("Don't Care","Config 2 (recent)", options=["In Over Zone","Out Over Zone","Don't Care"], group=grpZone)
+pivot_cfg3 = input.string("Don't Care","Config 3 (live)",   options=["In Over Zone","Out Over Zone","Don't Care"], group=grpZone)
+
+grpVARSI = "VA-RSI"
+rsi_length    = input.int(14,  "RSI Length",       minval=1, group=grpVARSI)
+varsi_atr_len = input.int(14,  "ATR Len (VA-RSI)", minval=1, group=grpVARSI)
+varsi_ema_len = input.int(200, "Trend EMA Len",    minval=1, group=grpVARSI)
+
+grpHard = "Hard Filters"
+atr_length       = input.int(14,    "ATR Length",     minval=1,   group=grpHard)
+use_atr_breach   = input.bool(true, "Use ATR Breach", group=grpHard)
+min_atr_breach   = input.float(0.15,"Min ATR breach", step=0.05, minval=0, group=grpHard)
+use_rsi_lift     = input.bool(true, "Use RSI Lift",   group=grpHard)
+min_rsi_lift_val = input.float(5.0, "Min RSI lift",   step=0.5,  minval=0, group=grpHard)
+use_max_span     = input.bool(false,"Use Max Span",   group=grpHard)
+max_pair_span    = input.int(80,    "Max P1-P2 bars", minval=5,   group=grpHard)
+max_live_span    = input.int(40,    "Max P2-P3 bars", minval=3,   group=grpHard)
+
+grpSweep = "Sweep + Window"
+require_sweep      = input.bool(true,  "Require Sweep",          group=grpSweep)
+sweep_with_body    = input.bool(false, "Require Body Reclaim",   group=grpSweep)
+sweep_reclaim_bars = input.int(2,      "Max bars for Reclaim",   minval=1, maxval=5, group=grpSweep)
+validation_bars    = input.int(6,      "Validation window bars", minval=1, maxval=30, group=grpSweep)
+sweep_atr_best_lo  = input.float(0.3, "Sweep best zone low (×ATR)",  step=0.1, minval=0.1, group=grpSweep)
+sweep_atr_best_hi  = input.float(1.5, "Sweep best zone high (×ATR)", step=0.1, minval=0.2, group=grpSweep)
+sweep_atr_med      = input.float(0.5, "Sweep ATR medium",             step=0.1, minval=0.1, group=grpSweep)
+
+grpBOS = "BOS / CHoCH"
+bos_use_swing   = input.bool(true,  "Use Swing-based BOS",  group=grpBOS)
+bos_swing_left  = input.int(3,      "Swing left bars",       minval=1, maxval=20, group=grpBOS)
+bos_swing_right = input.int(2,      "Swing right bars",      minval=1, maxval=10, group=grpBOS)
+bos_fallback_lb = input.int(5,      "Fallback lookback",     minval=2, maxval=50, group=grpBOS)
+bos_swing_max   = input.int(0,      "Swing max age (0=off)",  minval=0, maxval=500, group=grpBOS)
+bos_body_ratio  = input.float(0.4,  "BOS body ratio",        step=0.05, minval=0.0, maxval=0.9, group=grpBOS)
+bos_near_atr    = input.float(0.3,  "BOS near zone (×ATR)", step=0.05, minval=0.0, group=grpBOS)
+use_vol_bos     = input.bool(false, "Volume Confirm for BOS", group=grpBOS)
+vol_bos_mult    = input.float(1.0,  "Volume > N×SMA(20)", step=0.1, minval=0.1, group=grpBOS)
+
+grpCandle = "Candle"
+min_body_ratio = input.float(0.5,  "Min body/range", step=0.05, minval=0.2, maxval=0.9, group=grpCandle)
+max_wick_ratio = input.float(0.25, "Max opp wick",   step=0.05, minval=0.05, maxval=0.5, group=grpCandle)
+
+grpOB = "Order Block"
+ob_periods   = input.int(5,     "OB Periods",  minval=1, group=grpOB)
+ob_threshold = input.float(0.0, "Min % move",  step=0.1, minval=0, group=grpOB)
+ob_usewicks  = input.bool(true, "Use wicks",   group=grpOB)
+min_same_dir = input.int(4,     "Min same-dir",minval=1, maxval=20, group=grpOB)
+show_ob_box  = input.bool(true, "Draw OB boxes", group=grpOB)
+
+grpATRR = "ATR Regime"
+use_atr_regime     = input.bool(true, "Use ATR Regime",  group=grpATRR)
+atr_regime_ema_len = input.int(20,    "ATR EMA Len",     minval=5,  group=grpATRR)
+atr_regime_good    = input.float(1.2, "Good ratio",      step=0.1,  minval=0.5, group=grpATRR)
+atr_regime_mid     = input.float(0.9, "Mid ratio",       step=0.1,  minval=0.3, group=grpATRR)
+
+grpHTF = "HTF Filter"
+htf_filter_mode = input.string("Off", "HTF Filter Mode",
+     options=["Off","Trend Following","Reversal","Hard Veto"], group=grpHTF)
+htf_tf      = input.timeframe("60","HTF TF",  group=grpHTF)
+htf_ema_len = input.int(200,        "HTF EMA", minval=1, group=grpHTF)
+htf_bonus   = input.int(5,  "HTF Bonus",   minval=0, maxval=15, group=grpHTF)
+htf_penalty = input.int(8,  "HTF Penalty", minval=0, maxval=20, group=grpHTF)
+
+grpScore = "Score Engine v3.5"
+w_sweep      = input.int(25, "Sweep Quality",  minval=0, maxval=35, group=grpScore)
+w_bos        = input.int(20, "BOS/CHoCH",      minval=0, maxval=35, group=grpScore)
+w_divergence = input.int(20, "Divergence",     minval=0, maxval=30, group=grpScore)
+w_recovery   = input.int(10, "Dual Recovery",  minval=0, maxval=20, group=grpScore)
+w_structure  = input.int(10, "Structure",      minval=0, maxval=20, group=grpScore)
+w_candle     = input.int(5,  "Candle",         minval=0, maxval=15, group=grpScore)
+w_atr_reg    = input.int(10, "ATR Regime",     minval=0, maxval=20, group=grpScore)
+rsi_rec_weight = input.float(0.5,"RSI rec weight",       step=0.1, minval=0.0, maxval=1.0, group=grpScore)
+price_rec_cap  = input.float(2.0,"Price rec cap (×ATR)", step=0.1, minval=0.1, group=grpScore)
+
+//══════════════════════════════════════════════════════════════════
+//                    STRATEGY INPUTS
+//══════════════════════════════════════════════════════════════════
+
+grpStr = "Strategy"
+tradeLong  = input.bool(true,  "Trade Long",  group=grpStr)
+tradeShort = input.bool(true,  "Trade Short", group=grpStr)
+use_forex_lots = input.bool(true,  "Forex mode", group=grpStr)
+lot_size       = input.float(0.01, "Lot size",   step=0.01, minval=0.01, group=grpStr)
+lot_contract   = input.int(100,    "Units per 1.00 lot", minval=100, step=1000, group=grpStr)
+baseQty        = input.float(1,    "Base Order Size",    step=0.01, minval=0, group=grpStr)
+atr_mult       = input.float(2.5,  "ATR Multiplier for steps", minval=1.0, step=0.1, group=grpStr)
+tp_mode        = input.string("BE average (v3.5)", "TP mode",
+     options=["BE average (v3.5)", "Target from entry"], group=grpStr,
+     tooltip="BE average keeps 3.5 behaviour: step>=2 TP sits at the weighted break-even + d/2, which is BELOW the entry price on a long (a loss). Target from entry keeps every TP at entry + k*ATR.")
+
+grpDisp = "Display"
+show_div_lines  = input.bool(true, "Div Lines",    group=grpDisp)
+show_div_labels = input.bool(true, "Div Labels",   group=grpDisp)
+show_score_label= input.bool(true, "Quality Label",group=grpDisp)
+div_width       = input.int(2,     "Line Width",   minval=1, maxval=4, group=grpDisp)
+max_signals_keep= input.int(80,    "Max signals",  minval=10, maxval=200, group=grpDisp)
+minBarsBetween  = input.int(10,    "Min bars between", minval=0, group=grpDisp)
+line_length     = input.int(100,   "Level Line Length", minval=1, maxval=2000, group=grpDisp)
+show_level_labels  = input.bool(true,"Show Level Labels", group=grpDisp)
+show_target_labels = input.bool(true,"Show Target Labels",group=grpDisp)
+show_risk_reward   = input.bool(true,"Show R/F Labels",   group=grpDisp)
+signals_to_display = input.int(2,   "Signals to Display", minval=1, maxval=20, group=grpDisp)
+bull_color   = input.color(color.new(color.green,0),"Bull Color",   group=grpDisp)
+bear_color   = input.color(color.new(color.red,0),  "Bear Color",   group=grpDisp)
+rf_color_inp = input.color(color.new(color.blue,0), "R/F Color",    group=grpDisp)
+tgt_color    = input.color(color.rgb(242,255,0),    "Target Color", group=grpDisp)
+bull_A_color = input.color(color.new(color.lime,0),   "Bull A", group=grpDisp)
+bull_B_color = input.color(color.new(color.yellow,0), "Bull B", group=grpDisp)
+bull_C_color = input.color(color.new(color.teal,30),  "Bull C", group=grpDisp)
+bear_A_color = input.color(color.new(color.red,0),    "Bear A", group=grpDisp)
+bear_B_color = input.color(color.new(color.orange,0), "Bear B", group=grpDisp)
+bear_C_color = input.color(color.new(color.maroon,30),"Bear C", group=grpDisp)
+lvl_width  = input.int(1,"Level Width",  minval=1, maxval=4, group=grpDisp)
+rf_width   = input.int(1,"R/F Width",    minval=1, maxval=4, group=grpDisp)
+tgt_width  = input.int(1,"Target Width", minval=1, maxval=4, group=grpDisp)
+
+grpTbl = "Stats Table"
+show_stats_table = input.bool(true,"Show Stats Table", group=grpTbl)
+stats_corner     = input.string("top_right","Position", options=["top_left","top_right","bottom_left","bottom_right"], group=grpTbl)
+
+grpAlert = "Alerts"
+fire_immediate = input.bool(false,"Direct alert()", group=grpAlert)
+
+//══════════════════════════════════════════════════════════════════
+//                        HELPERS
+//══════════════════════════════════════════════════════════════════
+
+f_src_pair(_o) =>
+    _t = switch _o
+        "Wick (High/Low)" => high
+        "Close (Body)"    => close
+        "HL2 (Median)"    => hl2
+        "HLC3 (Typical)"  => hlc3
+        => ohlc4
+    _b = switch _o
+        "Wick (High/Low)" => low
+        "Close (Body)"    => close
+        "HL2 (Median)"    => hl2
+        "HLC3 (Typical)"  => hlc3
+        => ohlc4
+    [_t, _b]
+
+
+f_zone_ok(kind, r, cfg) =>
+    // FIX v3.6: explicit branches instead of a 4-level wrapped ternary
+    // (a wrapped line indented by a multiple of 4 breaks the local block).
+    bool ok = true
+    if cfg == "Don't Care"
+        ok := true
+    else if na(r)
+        ok := false
+    else if kind == 1
+        ok := cfg == "In Over Zone" ? r <= ll1 : r > ll1
+    else
+        ok := cfg == "In Over Zone" ? r >= hh1 : r < hh1
+    ok
+
+f_push3(array<float> pA, array<float> rA, array<int> iA, float p, float r, int bi) =>
+    array.push(pA, p)
+    array.push(rA, r)
+    array.push(iA, bi)
+    if array.size(pA) > 3
+        array.shift(pA)
+    if array.size(rA) > 3
+        array.shift(rA)
+    if array.size(iA) > 3
+        array.shift(iA)
+
+f_lf(array<float> a, int n) =>
+    array.size(a) > n ? array.get(a, array.size(a)-1-n) : na
+
+f_li(array<int> a, int n) =>
+    array.size(a) > n ? array.get(a, array.size(a)-1-n) : na
+
+var int MX = 4900
+f_nz(float v, float d) => na(v) ? d : v
+
+lx(idx) =>
+    // FIX v3.6: na guard — line.new(x1 = na) is a runtime error.
+    // f_nz() is declared ABOVE this function because Pine resolves
+    // identifiers in textual order.
+    float f = f_nz(float(idx), float(bar_index))
+    int x = int(f)
+    x < bar_index - MX ? bar_index - MX : x > bar_index ? bar_index : x
+
+f_n_lift(x, mn) => x >= mn ? (x >= 18.0 ? 1.0 : x >= 12.0 ? 0.7 : 0.4) : 0.0
+f_n_struct(ps, ls) =>
+    na(ps) or na(ls) ? 0.4 :
+     ps<=40 and ls<=20 ? 1.0 : ps<=60 and ls<=30 ? 0.7 : 0.4
+
+f_grade_effective(rawSc, hasBos) =>
+    float sc = rawSc
+    if bos_required_for_A and not hasBos and sc >= float(grade_A)
+        sc := float(grade_A) - 1.0
+    sc
+
+f_grade_str(sc) =>
+    sc >= float(grade_A) ? "A" : sc >= float(grade_B) ? "B" : "C"
+
+f_grade_color(sc, bull) =>
+    g = f_grade_str(sc)
+    bull ? (g=="A" ? bull_A_color : g=="B" ? bull_B_color : bull_C_color) :
+           (g=="A" ? bear_A_color : g=="B" ? bear_B_color : bear_C_color)
+
+round_tick(x) =>
+    tick = syminfo.mintick > 0 ? syminfo.mintick : 0.01
+    math.round(x / tick) * tick
+
+//══════════════════════════════════════════════════════════════════
+//                       HTF
+//══════════════════════════════════════════════════════════════════
+
+htf_c  = request.security(syminfo.tickerid, htf_tf, close)
+htf_e  = request.security(syminfo.tickerid, htf_tf, ta.ema(close, htf_ema_len))
+htf_up = htf_c > htf_e
+
+f_htf_aligned(isBull) =>
+    switch htf_filter_mode
+        "Trend Following" => isBull ? htf_up : not htf_up
+        "Reversal"        => isBull ? not htf_up : htf_up
+        "Hard Veto"       => isBull ? htf_up : not htf_up
+        => true
+
+f_htf_veto_ok(isBull) =>
+    htf_filter_mode != "Hard Veto" or f_htf_aligned(isBull)
+
+f_htf_score(isBull) =>
+    float sc = 0.0
+    if htf_filter_mode != "Off" and htf_filter_mode != "Hard Veto"
+        sc := f_htf_aligned(isBull) ? float(htf_bonus) : -float(htf_penalty)
+    sc
+
+//══════════════════════════════════════════════════════════════════
+//                       VA-RSI
+//══════════════════════════════════════════════════════════════════
+
+_av  = ta.atr(varsi_atr_len)
+_ch  = close - close[1]
+_ad  = _av > 0 ? _ch / _av : 0.0
+_g   = math.max(_ad, 0.0)
+_lo  = math.abs(math.min(_ad, 0.0))
+_ag  = ta.ema(_g, rsi_length)
+_al  = ta.ema(_lo, rsi_length)
+_r   = _al > 0 ? _ag / _al : 100.0
+rsi1 = 100.0 - (100.0 / (1.0 + _r))
+
+atrv = ta.atr(atr_length)
+
+//══════════════════════════════════════════════════════════════════
+//                    PIVOT DETECTION
+//══════════════════════════════════════════════════════════════════
+
+[pTS, pBS] = f_src_pair(pivot_src)
+
+// FIX v3.6: pivot lengths come from a plain switch, so they stay "simple int"
+// (ta.pivothigh/ta.pivotlow reject a "series int" length).
+pL = switch pivot_type_price
+    "Major"       => 8
+    "Mid Major"   => 5
+    "Minor"       => 3
+    "Super Minor" => 2
+    => L
+pR = switch pivot_type_price
+    "Major"       => 5
+    "Mid Major"   => 3
+    "Minor"       => 2
+    "Super Minor" => 2
+    => pRight
+minS       = math.max(min_sep_live_inp, pR)
+
+var float _mr = 300.0
+_mr := math.max(_mr, float(rsi_length)    * 3.0)
+_mr := math.max(_mr, float(varsi_atr_len) * 3.0)
+_mr := math.max(_mr, float(varsi_ema_len) + 10.0)
+_mr := math.max(_mr, float(atr_length)    * 5.0)
+_mr := math.max(_mr, float(pL+pR+minS)    + 10.0)
+_mr := math.max(_mr, float(ob_periods+1)  + float(ob_periods) + 10.0)
+bool hh = bar_index > int(math.round(_mr))
+
+var array<float> bP = array.new_float()
+var array<float> bR = array.new_float()
+var array<int>   bI = array.new_int()
+var array<float> sP = array.new_float()
+var array<float> sR = array.new_float()
+var array<int>   sI = array.new_int()
+
+// FIX v3.6: computed unconditionally. Inside a ternary the pivot buffers only
+// advance on the "true" branch ("... should be called on each calculation").
+tPiv = ta.pivothigh(pTS, pL, pR)
+bPiv = ta.pivotlow (pBS, pL, pR)
+
+if hh and not na(tPiv) and bar_index > pR and rsi1[pR] >= price_rsi_hi_gate and barstate.isconfirmed
+    f_push3(sP, sR, sI, pTS[pR], rsi1[pR], bar_index[pR])
+if hh and not na(bPiv) and bar_index > pR and rsi1[pR] <= price_rsi_lo_gate and barstate.isconfirmed
+    f_push3(bP, bR, bI, pBS[pR], rsi1[pR], bar_index[pR])
+
+h2B = array.size(bP) >= 2
+h2S = array.size(sP) >= 2
+
+float pb1 = h2B ? f_lf(bP,0) : na
+float pb2 = h2B ? f_lf(bP,1) : na
+float rb1 = h2B ? f_lf(bR,0) : na
+float rb2 = h2B ? f_lf(bR,1) : na
+int   ib1 = h2B ? f_li(bI,0) : na
+int   ib2 = h2B ? f_li(bI,1) : na
+
+float ps1 = h2S ? f_lf(sP,0) : na
+float ps2 = h2S ? f_lf(sP,1) : na
+float rs1 = h2S ? f_lf(sR,0) : na
+float rs2 = h2S ? f_lf(sR,1) : na
+int   is1 = h2S ? f_li(sI,0) : na
+int   is2 = h2S ? f_li(sI,1) : na
+
+vpB = h2B and not na(ib1) and not na(ib2) and ib1 != ib2
+vpS = h2S and not na(is1) and not na(is2) and is1 != is2
+
+//══════════════════════════════════════════════════════════════════
+//                    ORDER BLOCK
+//══════════════════════════════════════════════════════════════════
+
+obN = ob_periods + 1
+
+var float obBHi = na
+var float obBLo = na
+var int   obBIx = na
+var float obSHi = na
+var float obSLo = na
+var int   obSIx = na
+
+if hh and bar_index > obN and bar_index > ob_periods
+    float am = (math.abs(close - close[obN]) / close[obN]) * 100.0
+    bool  rm = am >= ob_threshold
+    int uc = 0
+    int dc = 0
+    for i = 1 to ob_periods
+        uc += close[i] > open[i] ? 1 : 0
+        dc += close[i] < open[i] ? 1 : 0
+    int rd = math.min(min_same_dir, ob_periods)
+    if close[obN] < open[obN] and uc >= rd and rm
+        obBHi := ob_usewicks ? high[obN] : open[obN]
+        obBLo := low[obN]
+        obBIx := bar_index[obN]
+    if close[obN] > open[obN] and dc >= rd and rm
+        obSHi := high[obN]
+        obSLo := ob_usewicks ? low[obN] : open[obN]
+        obSIx := bar_index[obN]
+
+// FIX v3.6: the whole OB block above only wrote state that nothing ever read.
+// It is now drawn, so the calculation has a visible meaning.
+var box obBullBox = na
+var box obBearBox = na
+
+if show_ob_box and barstate.isconfirmed
+    if not na(obBIx) and not na(obBHi)
+        if na(obBullBox)
+            obBullBox := box.new(obBIx, obBHi, bar_index + 1, obBLo,
+                 border_color=color.new(color.teal, 40),
+                 bgcolor=color.new(color.teal, 88))
+        else
+            box.set_left(obBullBox,   obBIx)
+            box.set_top(obBullBox,    obBHi)
+            box.set_bottom(obBullBox, obBLo)
+            box.set_right(obBullBox,  bar_index + 1)
+    if not na(obSIx) and not na(obSHi)
+        if na(obBearBox)
+            obBearBox := box.new(obSIx, obSHi, bar_index + 1, obSLo,
+                 border_color=color.new(color.maroon, 40),
+                 bgcolor=color.new(color.maroon, 88))
+        else
+            box.set_left(obBearBox,   obSIx)
+            box.set_top(obBearBox,    obSHi)
+            box.set_bottom(obBearBox, obSLo)
+            box.set_right(obBearBox,  bar_index + 1)
+
+//══════════════════════════════════════════════════════════════════
+//                   ATR REGIME
+//══════════════════════════════════════════════════════════════════
+
+atrE = ta.ema(atrv, atr_regime_ema_len)
+f_atr_norm() =>
+    float ratio = atrE > 0 ? atrv / atrE : 0.0
+    not use_atr_regime ? 1.0 :
+     ratio >= atr_regime_good ? 1.0 :
+     ratio >= atr_regime_mid  ? 0.6 : 0.0
+
+//══════════════════════════════════════════════════════════════════
+//              SWING-BASED BOS LEVEL
+//══════════════════════════════════════════════════════════════════
+
+swing_hi = ta.pivothigh(high, bos_swing_left, bos_swing_right)
+swing_lo = ta.pivotlow (low,  bos_swing_left, bos_swing_right)
+
+var float last_swing_hi    = na
+var float last_swing_lo    = na
+var int   last_swing_hi_ix = na
+var int   last_swing_lo_ix = na
+
+if not na(swing_hi) and barstate.isconfirmed
+    last_swing_hi    := high[bos_swing_right]
+    last_swing_hi_ix := bar_index - bos_swing_right
+if not na(swing_lo) and barstate.isconfirmed
+    last_swing_lo    := low[bos_swing_right]
+    last_swing_lo_ix := bar_index - bos_swing_right
+
+// FIX v3.6: hoisted out of the ternary — ta.highest/ta.lowest must run on every bar.
+float fb_hi = ta.highest(high, bos_fallback_lb)[1]
+float fb_lo = ta.lowest (low,  bos_fallback_lb)[1]
+
+f_swing_fresh(int ix) =>
+    bos_swing_max <= 0 or (not na(ix) and bar_index - ix <= bos_swing_max)
+
+f_bos_bull() =>
+    float lvl = fb_hi
+    if bos_use_swing and not na(last_swing_hi) and f_swing_fresh(last_swing_hi_ix)
+        lvl := last_swing_hi
+    lvl
+
+f_bos_bear() =>
+    float lvl = fb_lo
+    if bos_use_swing and not na(last_swing_lo) and f_swing_fresh(last_swing_lo_ix)
+        lvl := last_swing_lo
+    lvl
+
+//══════════════════════════════════════════════════════════════════
+//       SCORE COMPONENT FUNCTIONS
+//══════════════════════════════════════════════════════════════════
+
+f_sweep_norm(st, pen) =>
+    float base  = st == 2 ? 1.0 : st == 1 ? 0.7 : 0.2
+    float bonus = 0.0
+    if pen >= sweep_atr_best_lo and pen <= sweep_atr_best_hi
+        bonus := pen >= sweep_atr_med ? 0.3 : 0.2
+    else if pen > sweep_atr_best_hi
+        bonus := -0.2
+    math.max(0.0, math.min(1.0, base + bonus))
+
+f_bos_norm(isHit, lvl, cur, recov, isBull) =>
+    float n = 0.0
+    if isHit
+        n := 1.0
+    else if not na(lvl) and atrv > 0
+        float nearZone = atrv * bos_near_atr
+        bool nearBull  = isBull     and cur > (lvl - nearZone) and cur < lvl
+        bool nearBear  = not isBull and cur < (lvl + nearZone) and cur > lvl
+        if nearBull or nearBear
+            n := 0.6
+        else if recov > 5.0
+            n := 0.3
+    n
+
+f_div_norm_35(p3, p1, p2, r3, r1, r2, isBull) =>
+    float priceDiv    = 0.0
+    float rsiDiv      = 0.0
+    float structBonus = 0.0
+    if isBull
+        bool pLL  = not na(p1) and (p3 < p1)
+        bool pLL2 = not na(p2) and (p1 < p2)
+        bool rHL  = not na(r1) and not na(r2) and (r3 > r1) and (r1 > r2)
+        priceDiv    := pLL ? 1.0 : 0.0
+        structBonus := pLL and pLL2 ? 0.2 : 0.0
+        rsiDiv      := rHL ? f_n_lift(r3 - r1, min_rsi_lift_val) : 0.0
+    else
+        bool pHH  = not na(p1) and (p3 > p1)
+        bool pHH2 = not na(p2) and (p1 > p2)
+        bool rLH  = not na(r1) and not na(r2) and (r3 < r1) and (r1 < r2)
+        priceDiv    := pHH ? 1.0 : 0.0
+        structBonus := pHH and pHH2 ? 0.2 : 0.0
+        rsiDiv      := rLH ? f_n_lift(r1 - r3, min_rsi_lift_val) : 0.0
+    math.min(1.0, (priceDiv + rsiDiv) / 2.0 + structBonus)
+
+f_rsi_rec(best, sw, isBull) =>
+    float d = isBull ? (best - sw) : (sw - best)
+    d >= 15.0 ? 1.0 : d >= 8.0 ? 0.7 : d >= 3.0 ? 0.4 : 0.0
+
+f_prc_rec(best, sw, av, cap, isBull) =>
+    float raw = av > 0 ? (isBull ? (best - sw) : (sw - best)) / av : 0.0
+    math.max(0.0, math.min(1.0, raw / cap))
+
+//══════════════════════════════════════════════════════════════════
+//              STATE MACHINE
+//══════════════════════════════════════════════════════════════════
+
+var int   bt1 = na
+var int   bt2 = na
+var bool  bSweepOn      = false
+var bool  bFired        = false
+var int   bSwBar        = na
+var float b3p           = na
+var float b3rsi         = na
+var int   b3ix          = na
+var float bBosLvl       = na
+var float bAtrPen       = na
+var int   bPSpan        = na
+var int   bLSpan        = na
+var float bBestRsi      = na
+var float bBestPrc      = na
+var bool  bBosHit       = false
+var int   bSweepType    = 0
+var bool  bSweepPending = false
+var float bSweepLow     = na
+var int   bSweepBar     = na
+// FIX v3.6: the RSI of the sweep bar is stored, not re-read later with a
+// runtime offset (rsi1[barsSinceSweep] can go past max_bars_back).
+var float bSweepRsi     = na
+var float bFrozenSc     = na
+var bool  bFrozenBos    = false
+var float b3rsi_frozen  = na
+var int   b3ix_frozen   = na
+var float rb2_frozen    = na
+var float rb1_frozen    = na
+var int   ib2_frozen    = na
+var int   ib1_frozen    = na
+// FIX v3.6: the divergence line needs the pivot PRICES; the old code re-read
+// `high[bar_index - ib2]` much later, which can exceed max_bars_back.
+var float pb2_frozen    = na
+var float pb1_frozen    = na
+
+var int   st1 = na
+var int   st2 = na
+var bool  sSweepOn      = false
+var bool  sFired        = false
+var int   sSwBar        = na
+var float s3p           = na
+var float s3rsi         = na
+var int   s3ix          = na
+var float sBosLvl       = na
+var float sAtrPen       = na
+var int   sPSpan        = na
+var int   sLSpan        = na
+var float sBestRsi      = na
+var float sBestPrc      = na
+var bool  sBosHit       = false
+var int   sSweepType    = 0
+var bool  sSweepPending = false
+var float sSweepHigh    = na
+var int   sSweepBar     = na
+var float sSweepRsi     = na
+var float sFrozenSc     = na
+var bool  sFrozenBos    = false
+var float s3rsi_frozen  = na
+var int   s3ix_frozen   = na
+var float rs2_frozen    = na
+var float rs1_frozen    = na
+var int   is2_frozen    = na
+var int   is1_frozen    = na
+var float ps2_frozen    = na
+var float ps1_frozen    = na
+
+// Reset Bull
+if vpB
+    if na(bt1) or na(bt2) or ib1 != bt1 or ib2 != bt2
+        bt1            := ib1
+        bt2            := ib2
+        bSweepOn       := false
+        bFired         := false
+        bSwBar         := na
+        b3p            := na
+        b3rsi          := na
+        b3ix           := na
+        bBosLvl        := na
+        bAtrPen        := na
+        bPSpan         := na
+        bLSpan         := na
+        bBestRsi       := na
+        bBestPrc       := na
+        bBosHit        := false
+        bSweepType     := 0
+        bSweepPending  := false
+        bSweepLow      := na
+        bSweepBar      := na
+        bSweepRsi      := na
+
+// Reset Bear
+if vpS
+    if na(st1) or na(st2) or is1 != st1 or is2 != st2
+        st1            := is1
+        st2            := is2
+        sSweepOn       := false
+        sFired         := false
+        sSwBar         := na
+        s3p            := na
+        s3rsi          := na
+        s3ix           := na
+        sBosLvl        := na
+        sAtrPen        := na
+        sPSpan         := na
+        sLSpan         := na
+        sBestRsi       := na
+        sBestPrc       := na
+        sBosHit        := false
+        sSweepType     := 0
+        sSweepPending  := false
+        sSweepHigh     := na
+        sSweepBar      := na
+        sSweepRsi      := na
+
+float cRng  = math.max(high - low, syminfo.mintick)
+float cBody = math.abs(close - open)
+
+volSma = ta.sma(volume, 20)
+bool volOk = not use_vol_bos or (volSma > 0 and volume >= volSma * vol_bos_mult)
+
+//══════════════════════════════════════════════════════════════════
+//   PHASE 1 — MULTI-CANDLE SWEEP DETECTION
+//══════════════════════════════════════════════════════════════════
+
+// Bull
+if vpB and not bSweepOn and not bFired and barstate.isconfirmed and (bar_index - ib1 >= minS)
+    int   ps_now = ib1 - ib2
+    int   ls_now = bar_index - ib1
+    bool  spOk   = not use_max_span or (ps_now <= max_pair_span and ls_now <= max_live_span)
+    bool  zOk    = f_zone_ok(1, rb2, pivot_cfg1) and f_zone_ok(1, rb1, pivot_cfg2)
+    bool  prOk   = not na(pb1) and not na(pb2) and (low < pb1) and (pb1 < pb2)
+    float ar     = atrv > 0 and not na(pb1) ? (pb1 - low) / atrv : 0.0
+    bool  arOk   = not use_atr_breach or (ar >= min_atr_breach)
+    bool  llDeep = min_ll_depth_atr <= 0.0 or ar >= min_ll_depth_atr
+    bool  htfOk  = f_htf_veto_ok(true)
+    bool  loBelowPivot = low < pb1
+    if loBelowPivot and arOk and spOk and zOk and htfOk and llDeep and prOk
+        bool sameBodyR  = close > pb1 and close > open
+        bool sameCloseR = close > pb1
+        bool swOk = not require_sweep or (sweep_with_body ? sameBodyR : sameCloseR)
+        if swOk
+            bSweepOn      := true
+            bSwBar        := bar_index
+            b3p           := low
+            b3ix          := bar_index
+            b3rsi         := rsi1
+            bBosLvl       := f_bos_bull()
+            bAtrPen       := ar
+            bPSpan        := ps_now
+            bLSpan        := ls_now
+            bBestRsi      := rsi1
+            bBestPrc      := close
+            bBosHit       := false
+            bSweepType    := sameBodyR ? 2 : 1
+            bSweepPending := false
+        else if require_sweep and loBelowPivot and not (sweep_with_body ? sameBodyR : sameCloseR)
+            bSweepPending := true
+            bSweepLow     := low
+            bSweepBar     := bar_index
+            bSweepRsi     := rsi1
+
+// Bull pending reclaim
+if vpB and bSweepPending and not bSweepOn and not bFired and barstate.isconfirmed
+    int barsSinceSweep = bar_index - nz(bSweepBar)
+    if barsSinceSweep <= sweep_reclaim_bars
+        bool bodyR      = close > pb1 and close > open
+        bool closeR     = close > pb1
+        bool reclaimNow = sweep_with_body ? bodyR : closeR
+        if reclaimNow and not na(pb1) and not na(bSweepLow)
+            float ar2 = atrv > 0 and not na(pb1) ? (pb1 - bSweepLow) / atrv : 0.0
+            bSweepOn      := true
+            bSwBar        := bar_index
+            b3p           := bSweepLow
+            b3ix          := bSweepBar
+            b3rsi         := f_nz(bSweepRsi, rsi1)
+            bBosLvl       := f_bos_bull()
+            bAtrPen       := ar2
+            bPSpan        := ib1 - ib2
+            bLSpan        := bar_index - ib1
+            bBestRsi      := rsi1
+            bBestPrc      := close
+            bBosHit       := false
+            bSweepType    := bodyR ? 2 : 1
+            bSweepPending := false
+    else
+        bSweepPending := false
+
+// Bear
+if vpS and not sSweepOn and not sFired and barstate.isconfirmed and (bar_index - is1 >= minS)
+    int   ps_now = is1 - is2
+    int   ls_now = bar_index - is1
+    bool  spOk   = not use_max_span or (ps_now <= max_pair_span and ls_now <= max_live_span)
+    bool  zOk    = f_zone_ok(0, rs2, pivot_cfg1) and f_zone_ok(0, rs1, pivot_cfg2)
+    bool  prOk   = not na(ps1) and not na(ps2) and (high > ps1) and (ps1 > ps2)
+    float ar     = atrv > 0 and not na(ps1) ? (high - ps1) / atrv : 0.0
+    bool  arOk   = not use_atr_breach or (ar >= min_atr_breach)
+    bool  hhDeep = min_ll_depth_atr <= 0.0 or ar >= min_ll_depth_atr
+    bool  htfOk  = f_htf_veto_ok(false)
+    bool  hiAbovePivot = high > ps1
+    if hiAbovePivot and arOk and spOk and zOk and htfOk and hhDeep and prOk
+        bool sameBodyR  = close < ps1 and close < open
+        bool sameCloseR = close < ps1
+        bool swOk = not require_sweep or (sweep_with_body ? sameBodyR : sameCloseR)
+        if swOk
+            sSweepOn      := true
+            sSwBar        := bar_index
+            s3p           := high
+            s3ix          := bar_index
+            s3rsi         := rsi1
+            sBosLvl       := f_bos_bear()
+            sAtrPen       := ar
+            sPSpan        := ps_now
+            sLSpan        := ls_now
+            sBestRsi      := rsi1
+            sBestPrc      := close
+            sBosHit       := false
+            sSweepType    := sameBodyR ? 2 : 1
+            sSweepPending := false
+        else if require_sweep and hiAbovePivot and not (sweep_with_body ? sameBodyR : sameCloseR)
+            sSweepPending := true
+            sSweepHigh    := high
+            sSweepBar     := bar_index
+            sSweepRsi     := rsi1
+
+// Bear pending reclaim
+if vpS and sSweepPending and not sSweepOn and not sFired and barstate.isconfirmed
+    int barsSinceSweep = bar_index - nz(sSweepBar)
+    if barsSinceSweep <= sweep_reclaim_bars
+        bool bodyR      = close < ps1 and close < open
+        bool closeR     = close < ps1
+        bool reclaimNow = sweep_with_body ? bodyR : closeR
+        if reclaimNow and not na(ps1) and not na(sSweepHigh)
+            float ar2 = atrv > 0 and not na(ps1) ? (sSweepHigh - ps1) / atrv : 0.0
+            sSweepOn      := true
+            sSwBar        := bar_index
+            s3p           := sSweepHigh
+            s3ix          := sSweepBar
+            s3rsi         := f_nz(sSweepRsi, rsi1)
+            sBosLvl       := f_bos_bear()
+            sAtrPen       := ar2
+            sPSpan        := is1 - is2
+            sLSpan        := bar_index - is1
+            sBestRsi      := rsi1
+            sBestPrc      := close
+            sBosHit       := false
+            sSweepType    := bodyR ? 2 : 1
+            sSweepPending := false
+    else
+        sSweepPending := false
+
+//══════════════════════════════════════════════════════════════════
+//            PHASE 2 — VALIDATION WINDOW
+//══════════════════════════════════════════════════════════════════
+
+bool bBosConfirm = close > open and (cBody / cRng >= bos_body_ratio) and volOk
+bool sBosConfirm = close < open and (cBody / cRng >= bos_body_ratio) and volOk
+
+if bSweepOn and not bFired and barstate.isconfirmed
+    int bSince = bar_index - nz(bSwBar)
+    if bSince <= validation_bars
+        if na(bBestRsi) or rsi1 > bBestRsi
+            bBestRsi := rsi1
+        if na(bBestPrc) or close > bBestPrc
+            bBestPrc := close
+        if not bBosHit and not na(bBosLvl) and close > bBosLvl and bBosConfirm
+            bBosHit := true
+    else
+        bSweepOn := false
+
+if sSweepOn and not sFired and barstate.isconfirmed
+    int sSince = bar_index - nz(sSwBar)
+    if sSince <= validation_bars
+        if na(sBestRsi) or rsi1 < sBestRsi
+            sBestRsi := rsi1
+        if na(sBestPrc) or close < sBestPrc
+            sBestPrc := close
+        if not sBosHit and not na(sBosLvl) and close < sBosLvl and sBosConfirm
+            sBosHit := true
+    else
+        sSweepOn := false
+
+//══════════════════════════════════════════════════════════════════
+//     SCORE ENGINE
+//══════════════════════════════════════════════════════════════════
+
+var float sc_swp_b  = 0.0
+var float sc_bos_b  = 0.0
+var float sc_div_b  = 0.0
+var float sc_rec_b  = 0.0
+var float sc_str_b  = 0.0
+var float sc_cnd_b  = 0.0
+var float sc_atr_b  = 0.0
+var float sc_htf_b  = 0.0
+var float sc_base_b = 0.0
+var float sc_fin_b  = 0.0
+
+var float sc_swp_s  = 0.0
+var float sc_bos_s  = 0.0
+var float sc_div_s  = 0.0
+var float sc_rec_s  = 0.0
+var float sc_str_s  = 0.0
+var float sc_cnd_s  = 0.0
+var float sc_atr_s  = 0.0
+var float sc_htf_s  = 0.0
+var float sc_base_s = 0.0
+var float sc_fin_s  = 0.0
+
+if vpB and not bFired
+    float bRecov = not na(bBestRsi) and not na(b3rsi) ? (bBestRsi - b3rsi) : 0.0
+    sc_swp_b := bSweepOn ? float(w_sweep) * f_sweep_norm(bSweepType, f_nz(bAtrPen, 0.0)) : 0.0
+    sc_bos_b := float(w_bos) * f_bos_norm(bBosHit, bBosLvl, close, bRecov, true)
+    sc_div_b := float(w_divergence) * f_div_norm_35(
+         f_nz(b3p, f_nz(pb1,0.0)), f_nz(pb1,0.0), f_nz(pb2,0.0),
+         f_nz(b3rsi, f_nz(rb1,0.0)), f_nz(rb1,0.0), f_nz(rb2,0.0), true)
+    float b_rN = bSweepOn ? f_rsi_rec(f_nz(bBestRsi,f_nz(b3rsi,0.0)), f_nz(b3rsi,0.0), true)  : 0.0
+    float b_pN = bSweepOn ? f_prc_rec(f_nz(bBestPrc,f_nz(b3p,0.0)),   f_nz(b3p,0.0), atrv, price_rec_cap, true) : 0.0
+    sc_rec_b := float(w_recovery) * (rsi_rec_weight * b_rN + (1.0 - rsi_rec_weight) * b_pN)
+    sc_str_b := float(w_structure) * f_n_struct(bPSpan, bLSpan)
+    float b_uw = high - math.max(close, open)
+    bool  b_cOk = close > open and (cBody/cRng >= min_body_ratio) and (b_uw/cRng <= max_wick_ratio)
+    sc_cnd_b := float(w_candle) * (b_cOk ? 1.0 : close > open ? 0.3 : 0.0)
+    sc_atr_b := float(w_atr_reg) * f_atr_norm()
+    sc_base_b := math.max(0.0, math.min(100.0, sc_swp_b + sc_bos_b + sc_div_b + sc_rec_b + sc_str_b + sc_cnd_b + sc_atr_b))
+    sc_htf_b  := f_htf_score(true)
+    sc_fin_b  := math.max(0.0, math.min(100.0, sc_base_b + sc_htf_b))
+else
+    // FIX v3.6: without this the last bull score stayed frozen for the rest of
+    // the chart and the "Score Gap" filter silently vetoed every bear signal.
+    sc_swp_b  := 0.0
+    sc_bos_b  := 0.0
+    sc_div_b  := 0.0
+    sc_rec_b  := 0.0
+    sc_str_b  := 0.0
+    sc_cnd_b  := 0.0
+    sc_atr_b  := 0.0
+    sc_htf_b  := 0.0
+    sc_base_b := 0.0
+    sc_fin_b  := 0.0
+
+if vpS and not sFired
+    float sRecov = not na(sBestRsi) and not na(s3rsi) ? (s3rsi - sBestRsi) : 0.0
+    sc_swp_s := sSweepOn ? float(w_sweep) * f_sweep_norm(sSweepType, f_nz(sAtrPen, 0.0)) : 0.0
+    sc_bos_s := float(w_bos) * f_bos_norm(sBosHit, sBosLvl, close, sRecov, false)
+    sc_div_s := float(w_divergence) * f_div_norm_35(
+         f_nz(s3p, f_nz(ps1,0.0)), f_nz(ps1,0.0), f_nz(ps2,0.0),
+         f_nz(s3rsi, f_nz(rs1,0.0)), f_nz(rs1,0.0), f_nz(rs2,0.0), false)
+    float s_rN = sSweepOn ? f_rsi_rec(f_nz(sBestRsi,f_nz(s3rsi,100.0)), f_nz(s3rsi,100.0), false) : 0.0
+    float s_pN = sSweepOn ? f_prc_rec(f_nz(sBestPrc,f_nz(s3p,0.0)),     f_nz(s3p,0.0), atrv, price_rec_cap, false) : 0.0
+    sc_rec_s := float(w_recovery) * (rsi_rec_weight * s_rN + (1.0 - rsi_rec_weight) * s_pN)
+    sc_str_s := float(w_structure) * f_n_struct(sPSpan, sLSpan)
+    float s_lw = math.min(close, open) - low
+    bool  s_cOk = close < open and (cBody/cRng >= min_body_ratio) and (s_lw/cRng <= max_wick_ratio)
+    sc_cnd_s := float(w_candle) * (s_cOk ? 1.0 : close < open ? 0.3 : 0.0)
+    sc_atr_s := float(w_atr_reg) * f_atr_norm()
+    sc_base_s := math.max(0.0, math.min(100.0, sc_swp_s + sc_bos_s + sc_div_s + sc_rec_s + sc_str_s + sc_cnd_s + sc_atr_s))
+    sc_htf_s  := f_htf_score(false)
+    sc_fin_s  := math.max(0.0, math.min(100.0, sc_base_s + sc_htf_s))
+else
+    sc_swp_s  := 0.0
+    sc_bos_s  := 0.0
+    sc_div_s  := 0.0
+    sc_rec_s  := 0.0
+    sc_str_s  := 0.0
+    sc_cnd_s  := 0.0
+    sc_atr_s  := 0.0
+    sc_htf_s  := 0.0
+    sc_base_s := 0.0
+    sc_fin_s  := 0.0
+
+float bullSc = sc_fin_b
+float bearSc = sc_fin_s
+
+//══════════════════════════════════════════════════════════════════
+//                RSI VALIDATION
+//══════════════════════════════════════════════════════════════════
+
+float bEvalRsi = f_nz(bBestRsi, f_nz(b3rsi, 0.0))
+float sEvalRsi = f_nz(sBestRsi, f_nz(s3rsi, 100.0))
+
+bool bRsiStruct = not na(rb1) and not na(rb2) and (bEvalRsi > rb1) and (rb1 > rb2)
+bool sRsiStruct = not na(rs1) and not na(rs2) and (sEvalRsi < rs1) and (rs1 < rs2)
+
+bool bLiftOk = not use_rsi_lift or (not na(rb1) and (bEvalRsi - rb1 >= min_rsi_lift_val))
+bool sLiftOk = not use_rsi_lift or (not na(rs1) and (rs1 - sEvalRsi >= min_rsi_lift_val))
+
+bool bZ3ok = f_zone_ok(1, bEvalRsi, pivot_cfg3)
+bool sZ3ok = f_zone_ok(0, sEvalRsi, pivot_cfg3)
+
+float bRecovery = not na(bBestRsi) and not na(b3rsi) ? (bBestRsi - b3rsi) : 0.0
+float sRecovery = not na(sBestRsi) and not na(s3rsi) ? (s3rsi - sBestRsi) : 0.0
+
+//══════════════════════════════════════════════════════════════════
+//                 SIGNAL LOGIC
+//══════════════════════════════════════════════════════════════════
+
+float mTh = preset_mode == "Aggressive" ? float(score_aggressive) :
+             preset_mode == "Balanced"   ? float(score_balanced)   : float(score_confirmed)
+
+float gap_bull = bullSc - bearSc
+float gap_bear = bearSc - bullSc
+bool  bGapOk   = not use_score_gap or (gap_bull >= float(min_score_gap))
+bool  sGapOk   = not use_score_gap or (gap_bear >= float(min_score_gap))
+
+bool bFireRaw = false
+bool sFireRaw = false
+
+if bSweepOn and not bFired and barstate.isconfirmed and bRsiStruct and bLiftOk and bZ3ok and bGapOk
+    int bs = bar_index - nz(bSwBar)
+    if bs <= validation_bars
+        float effSc   = f_grade_effective(bullSc, bBosHit)
+        bool  scoreOk = effSc >= mTh and effSc >= float(score_floor)
+        bool  htfFire = f_htf_veto_ok(true)
+        if preset_mode == "Aggressive"
+            bFireRaw := scoreOk and htfFire
+        else if preset_mode == "Balanced"
+            bool hasConf = bBosHit or (bRecovery >= balanced_min_recovery)
+            bFireRaw := scoreOk and hasConf and htfFire
+        else
+            bFireRaw := scoreOk and bBosHit and htfFire
+
+if sSweepOn and not sFired and barstate.isconfirmed and sRsiStruct and sLiftOk and sZ3ok and sGapOk
+    int ss = bar_index - nz(sSwBar)
+    if ss <= validation_bars
+        float effSc   = f_grade_effective(bearSc, sBosHit)
+        bool  scoreOk = effSc >= mTh and effSc >= float(score_floor)
+        bool  htfFire = f_htf_veto_ok(false)
+        if preset_mode == "Aggressive"
+            sFireRaw := scoreOk and htfFire
+        else if preset_mode == "Balanced"
+            bool hasConf = sBosHit or (sRecovery >= balanced_min_recovery)
+            sFireRaw := scoreOk and hasConf and htfFire
+        else
+            sFireRaw := scoreOk and sBosHit and htfFire
+
+if bFireRaw and sFireRaw
+    if bullSc >= bearSc
+        sFireRaw := false
+    else
+        bFireRaw := false
+
+var int lastSB = na
+bool spOk2 = na(lastSB) or (bar_index - lastSB >= minBarsBetween)
+
+bool bFire = bFireRaw and spOk2
+bool sFire = sFireRaw and spOk2
+
+// FIX v3.6: lastSB was declared and read but never updated, so
+// na(lastSB) stayed true for the whole chart and "Min bars between"
+// never throttled anything.
+if bFire or sFire
+    lastSB := bar_index
+
+// Score Freeze
+if bFire
+    bFrozenSc    := f_grade_effective(bullSc, bBosHit)
+    bFrozenBos   := bBosHit
+    b3rsi_frozen := b3rsi
+    b3ix_frozen  := b3ix
+    rb2_frozen   := rb2
+    rb1_frozen   := rb1
+    ib2_frozen   := ib2
+    ib1_frozen   := ib1
+    pb2_frozen   := pb2
+    pb1_frozen   := pb1
+
+if sFire
+    sFrozenSc    := f_grade_effective(bearSc, sBosHit)
+    sFrozenBos   := sBosHit
+    s3rsi_frozen := s3rsi
+    s3ix_frozen  := s3ix
+    rs2_frozen   := rs2
+    rs1_frozen   := rs1
+    is2_frozen   := is2
+    is1_frozen   := is1
+    ps2_frozen   := ps2
+    ps1_frozen   := ps1
+
+//══════════════════════════════════════════════════════════════════
+//               DRAW (Price Chart)
+//══════════════════════════════════════════════════════════════════
+
+var array<line>  dL  = array.new_line()
+var array<label> dLb = array.new_label()
+
+f_sL(line l) =>
+    array.push(dL, l)
+    if array.size(dL) > max_signals_keep * 4
+        line.delete(array.shift(dL))
+
+f_sLb(label l) =>
+    array.push(dLb, l)
+    if array.size(dLb) > max_signals_keep * 6
+        label.delete(array.shift(dLb))
+
+if bFire and show_div_lines and not na(pb1_frozen) and not na(pb2_frozen)
+    f_sL(line.new(lx(ib2_frozen), pb2_frozen,
+         lx(ib1_frozen), pb1_frozen,
+         xloc=xloc.bar_index, color=color.new(#18dbed,0), width=div_width))
+
+if bFire and show_div_labels
+    float fsc2 = bFrozenSc
+    color  bc2 = f_grade_color(fsc2, true)
+    string bg2 = f_grade_str(fsc2)
+    string btxt = show_score_label ? "BUY Q" + str.tostring(fsc2,"#") + "/100 [" + bg2 + "]" + (bFrozenBos ? " BOS✓" : "") : "BUY"
+    f_sLb(label.new(bar_index, low, btxt, xloc=xloc.bar_index,
+         style=label.style_label_up, color=bc2, textcolor=color.white, size=size.small))
+
+if sFire and show_div_lines and not na(ps1_frozen) and not na(ps2_frozen)
+    f_sL(line.new(lx(is2_frozen), ps2_frozen,
+         lx(is1_frozen), ps1_frozen,
+         xloc=xloc.bar_index, color=color.new(#18dbed,0), width=div_width))
+
+if sFire and show_div_labels
+    float fsc2 = sFrozenSc
+    color  sc3 = f_grade_color(fsc2, false)
+    string sg2 = f_grade_str(fsc2)
+    string stxt = show_score_label ? "SELL Q" + str.tostring(fsc2,"#") + "/100 [" + sg2 + "]" + (sFrozenBos ? " BOS✓" : "") : "SELL"
+    f_sLb(label.new(bar_index, high, stxt, xloc=xloc.bar_index,
+         style=label.style_label_down, color=sc3, textcolor=color.white, size=size.small))
+
+//══════════════════════════════════════════════════════════════════
+//            STRATEGY STATE + LEVELS
+//══════════════════════════════════════════════════════════════════
+
+var bool  setupActive = false
+var bool  setupBull   = true
+var int   stepsFilled = 0
+var float SL1         = na
+var float SL2         = na
+var float SL3         = na
+var float SL4         = na
+var float SL5         = na
+var float BE2g        = na
+var float BE3g        = na
+var float BE4g        = na
+var float BE5g        = na
+var float ST1         = na
+var float ST2         = na
+var float ST3         = na
+var float ST4         = na
+var float ST5         = na
+var bool  awaitingFirstFill = false
+var bool  lastSignalBullish = false
+var int   lastSignalBar     = na
+var int   prevClosedTrades  = 0
+
+// FIX v3.6: strategy.entry()/exit() require a *const* string id.
+const string LONG_ID    = "Long"
+const string SHORT_ID   = "Short"
+const string TPLONG_ID  = "TP Long"
+const string TPSHORT_ID = "TP Short"
+
+var int totalOpened   = 0
+var int totalClosedTP = 0
+var int tpAfter1      = 0
+var int tpAfter2      = 0
+var int tpAfter3      = 0
+var int tpAfter4      = 0
+var int tpAfter5      = 0
+var int currTradeMaxSteps = na
+var int active_sig_idx    = na
+
+eff_qty(_mult) =>
+    is_fx = use_forex_lots and (syminfo.type == "forex")
+    is_fx ? (lot_size * lot_contract * _mult) : (baseQty * _mult)
+
+// FIX v3.6: f_place_entry()/f_update_exit() were user-defined functions that
+// called strategy.entry()/strategy.exit(). Pine does not allow those calls
+// inside a function ("Cannot use ... in local scope"), so the two functions
+// are inlined at their call sites below.
+
+var int MAX_SIG_STORE = 50
+var int[]   H_anchor = array.new_int()
+var bool[]  H_bull   = array.new_bool()
+var float[] H_l1     = array.new_float()
+var float[] H_l2     = array.new_float()
+var float[] H_l3     = array.new_float()
+var float[] H_l4     = array.new_float()
+var float[] H_l5     = array.new_float()
+var float[] H_be2    = array.new_float()
+var float[] H_be3    = array.new_float()
+var float[] H_be4    = array.new_float()
+var float[] H_be5    = array.new_float()
+var float[] H_t1     = array.new_float()
+var float[] H_t2     = array.new_float()
+var float[] H_t3     = array.new_float()
+var float[] H_t4     = array.new_float()
+var float[] H_t5     = array.new_float()
+var int[]   H_lockX  = array.new_int()
+
+var line[]  level_lines   = array.new_line()
+var label[] level_labels  = array.new_label()
+var line[]  target_lines  = array.new_line()
+var label[] target_labels = array.new_label()
+var line[]  rf_lines      = array.new_line()
+var label[] rf_labels     = array.new_label()
+
+f_h_min_size() =>
+    int m = array.size(H_anchor)
+    m := math.min(m, array.size(H_bull), array.size(H_l1), array.size(H_l2), array.size(H_l3))
+    m := math.min(m, array.size(H_l4),   array.size(H_l5))
+    m := math.min(m, array.size(H_be2),  array.size(H_be3), array.size(H_be4), array.size(H_be5))
+    m := math.min(m, array.size(H_t1),   array.size(H_t2),  array.size(H_t3),  array.size(H_t4), array.size(H_t5))
+    m := math.min(m, array.size(H_lockX))
+    m
+
+f_h_trim() =>
+    int m = f_h_min_size()
+    while array.size(H_anchor) > m
+        array.shift(H_anchor)
+    while array.size(H_bull) > m
+        array.shift(H_bull)
+    while array.size(H_l1) > m
+        array.shift(H_l1)
+    while array.size(H_l2) > m
+        array.shift(H_l2)
+    while array.size(H_l3) > m
+        array.shift(H_l3)
+    while array.size(H_l4) > m
+        array.shift(H_l4)
+    while array.size(H_l5) > m
+        array.shift(H_l5)
+    while array.size(H_be2) > m
+        array.shift(H_be2)
+    while array.size(H_be3) > m
+        array.shift(H_be3)
+    while array.size(H_be4) > m
+        array.shift(H_be4)
+    while array.size(H_be5) > m
+        array.shift(H_be5)
+    while array.size(H_t1) > m
+        array.shift(H_t1)
+    while array.size(H_t2) > m
+        array.shift(H_t2)
+    while array.size(H_t3) > m
+        array.shift(H_t3)
+    while array.size(H_t4) > m
+        array.shift(H_t4)
+    while array.size(H_t5) > m
+        array.shift(H_t5)
+    while array.size(H_lockX) > m
+        array.shift(H_lockX)
+
+f_store_sig(a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15) =>
+    f_h_trim()
+    array.push(H_anchor, a0)
+    array.push(H_bull,   a1)
+    array.push(H_l1, a2)
+    array.push(H_l2, a3)
+    array.push(H_l3, a4)
+    array.push(H_l4, a5)
+    array.push(H_l5, a6)
+    array.push(H_be2, a7)
+    array.push(H_be3, a8)
+    array.push(H_be4, a9)
+    array.push(H_be5, a10)
+    array.push(H_t1, a11)
+    array.push(H_t2, a12)
+    array.push(H_t3, a13)
+    array.push(H_t4, a14)
+    array.push(H_t5, a15)
+    array.push(H_lockX, na)
+    while array.size(H_anchor) > MAX_SIG_STORE
+        array.shift(H_anchor)
+        array.shift(H_bull)
+        array.shift(H_l1)
+        array.shift(H_l2)
+        array.shift(H_l3)
+        array.shift(H_l4)
+        array.shift(H_l5)
+        array.shift(H_be2)
+        array.shift(H_be3)
+        array.shift(H_be4)
+        array.shift(H_be5)
+        array.shift(H_t1)
+        array.shift(H_t2)
+        array.shift(H_t3)
+        array.shift(H_t4)
+        array.shift(H_t5)
+        array.shift(H_lockX)
+
+f_draw_sig(i) =>
+    int need = i + 1
+    if f_h_min_size() < need
+        na
+    else
+        int   anc  = array.get(H_anchor, i)
+        bool  bull = array.get(H_bull,   i)
+        float l1   = array.get(H_l1,  i), float l2 = array.get(H_l2, i), float l3 = array.get(H_l3, i)
+        float l4   = array.get(H_l4,  i), float l5 = array.get(H_l5, i)
+        float be2  = array.get(H_be2, i), float be3 = array.get(H_be3, i)
+        float be4  = array.get(H_be4, i), float be5 = array.get(H_be5, i)
+        float t1   = array.get(H_t1,  i), float t2 = array.get(H_t2, i), float t3 = array.get(H_t3, i)
+        float t4   = array.get(H_t4,  i), float t5 = array.get(H_t5, i)
+        color sc2  = bull ? bull_color : bear_color
+        int ax     = lx(anc)
+        int ax2    = lx(anc + line_length)
+        int midx   = lx(anc + int(line_length / 22))
+
+        array.push(level_lines, line.new(ax, l1, ax2, l1, xloc=xloc.bar_index, color=sc2, width=lvl_width))
+        if show_level_labels
+            array.push(level_labels, label.new(lx(ax+int(line_length/27)), l1, "1x ("+str.tostring(l1,"#.#####")+")", xloc=xloc.bar_index, style=bull?label.style_label_up:label.style_label_down, color=sc2, textcolor=color.white, size=size.small))
+        array.push(level_lines, line.new(ax, l2, ax2, l2, xloc=xloc.bar_index, color=sc2, width=lvl_width))
+        if show_level_labels
+            array.push(level_labels, label.new(ax, l2, "2x ("+str.tostring(l2,"#.#####")+")", xloc=xloc.bar_index, style=bull?label.style_label_up:label.style_label_down, color=sc2, textcolor=color.white, size=size.small))
+        array.push(level_lines, line.new(ax, l3, ax2, l3, xloc=xloc.bar_index, color=sc2, width=lvl_width))
+        if show_level_labels
+            array.push(level_labels, label.new(ax, l3, "3x ("+str.tostring(l3,"#.#####")+")", xloc=xloc.bar_index, style=bull?label.style_label_up:label.style_label_down, color=sc2, textcolor=color.white, size=size.small))
+        array.push(level_lines, line.new(ax, l4, ax2, l4, xloc=xloc.bar_index, color=sc2, width=lvl_width))
+        if show_level_labels
+            array.push(level_labels, label.new(ax, l4, "4x ("+str.tostring(l4,"#.#####")+")", xloc=xloc.bar_index, style=bull?label.style_label_up:label.style_label_down, color=sc2, textcolor=color.white, size=size.small))
+        array.push(level_lines, line.new(ax, l5, ax2, l5, xloc=xloc.bar_index, color=sc2, width=lvl_width))
+        if show_level_labels
+            array.push(level_labels, label.new(ax, l5, "5x ("+str.tostring(l5,"#.#####")+")", xloc=xloc.bar_index, style=bull?label.style_label_up:label.style_label_down, color=sc2, textcolor=color.white, size=size.small))
+        if show_risk_reward
+            array.push(rf_lines,  line.new(ax, be2, ax2, be2, xloc=xloc.bar_index, color=rf_color_inp, style=line.style_dotted, width=rf_width))
+            array.push(rf_labels, label.new(midx, be2, "R/F: ("+str.tostring(be2,"#.#####")+")", xloc=xloc.bar_index, style=bull?label.style_label_down:label.style_label_up, color=rf_color_inp, textcolor=color.white, size=size.small))
+            array.push(rf_lines,  line.new(ax, be3, ax2, be3, xloc=xloc.bar_index, color=rf_color_inp, style=line.style_dotted, width=rf_width))
+            array.push(rf_labels, label.new(midx, be3, "R/F: ("+str.tostring(be3,"#.#####")+")", xloc=xloc.bar_index, style=bull?label.style_label_down:label.style_label_up, color=rf_color_inp, textcolor=color.white, size=size.small))
+            array.push(rf_lines,  line.new(ax, be4, ax2, be4, xloc=xloc.bar_index, color=rf_color_inp, style=line.style_dotted, width=rf_width))
+            array.push(rf_labels, label.new(midx, be4, "R/F: ("+str.tostring(be4,"#.#####")+")", xloc=xloc.bar_index, style=bull?label.style_label_down:label.style_label_up, color=rf_color_inp, textcolor=color.white, size=size.small))
+            array.push(rf_lines,  line.new(ax, be5, ax2, be5, xloc=xloc.bar_index, color=rf_color_inp, style=line.style_dotted, width=rf_width))
+            array.push(rf_labels, label.new(midx, be5, "R/F: ("+str.tostring(be5,"#.#####")+")", xloc=xloc.bar_index, style=bull?label.style_label_down:label.style_label_up, color=rf_color_inp, textcolor=color.white, size=size.small))
+        array.push(target_lines, line.new(ax, t1, ax2, t1, xloc=xloc.bar_index, color=tgt_color, style=line.style_dotted, width=tgt_width))
+        if show_target_labels
+            array.push(target_labels, label.new(lx(ax+int(line_length/17)), t1, "T: ("+str.tostring(t1,"#.#####")+")", xloc=xloc.bar_index, style=bull?label.style_label_down:label.style_label_up, color=color.new(tgt_color,0), textcolor=color.rgb(0,0,0), size=size.small))
+        array.push(target_lines, line.new(ax, t2, ax2, t2, xloc=xloc.bar_index, color=tgt_color, style=line.style_dotted, width=tgt_width))
+        if show_target_labels
+            array.push(target_labels, label.new(lx(ax+int(line_length/17)), t2, "T: ("+str.tostring(t2,"#.#####")+")", xloc=xloc.bar_index, style=bull?label.style_label_down:label.style_label_up, color=color.new(tgt_color,0), textcolor=color.rgb(0,0,0), size=size.small))
+        array.push(target_lines, line.new(ax, t3, ax2, t3, xloc=xloc.bar_index, color=tgt_color, style=line.style_dotted, width=tgt_width))
+        if show_target_labels
+            array.push(target_labels, label.new(lx(ax+int(line_length/17)), t3, "T: ("+str.tostring(t3,"#.#####")+")", xloc=xloc.bar_index, style=bull?label.style_label_down:label.style_label_up, color=color.new(tgt_color,0), textcolor=color.rgb(0,0,0), size=size.small))
+        array.push(target_lines, line.new(ax, t4, ax2, t4, xloc=xloc.bar_index, color=tgt_color, style=line.style_dotted, width=tgt_width))
+        if show_target_labels
+            array.push(target_labels, label.new(lx(ax+int(line_length/17)), t4, "T: ("+str.tostring(t4,"#.#####")+")", xloc=xloc.bar_index, style=bull?label.style_label_down:label.style_label_up, color=color.new(tgt_color,0), textcolor=color.rgb(0,0,0), size=size.small))
+        array.push(target_lines, line.new(ax, t5, ax2, t5, xloc=xloc.bar_index, color=tgt_color, style=line.style_dotted, width=tgt_width))
+        if show_target_labels
+            array.push(target_labels, label.new(lx(ax+int(line_length/17)), t5, "T: ("+str.tostring(t5,"#.#####")+")", xloc=xloc.bar_index, style=bull?label.style_label_down:label.style_label_up, color=color.new(tgt_color,0), textcolor=color.rgb(0,0,0), size=size.small))
+
+f_redraw_all() =>
+    while array.size(level_lines)  > 0
+        line.delete(array.pop(level_lines))
+    while array.size(level_labels) > 0
+        label.delete(array.pop(level_labels))
+    while array.size(target_lines) > 0
+        line.delete(array.pop(target_lines))
+    while array.size(target_labels) > 0
+        label.delete(array.pop(target_labels))
+    while array.size(rf_lines) > 0
+        line.delete(array.pop(rf_lines))
+    while array.size(rf_labels) > 0
+        label.delete(array.pop(rf_labels))
+    f_h_trim()
+    sz = f_h_min_size()
+    if sz > 0
+        start = math.max(0, sz - signals_to_display)
+        for i = start to sz - 1
+            f_draw_sig(i)
+
+int sig_lev = 5
+int sig_tgt = 5
+int sig_rf  = 4
+
+f_extend_lock() =>
+    if barstate.islast
+        int nSig = f_h_min_size()
+        if nSig > 0
+            int nVis = math.min(signals_to_display, nSig)
+            int startS = nSig - nVis
+            int ls = array.size(level_lines)
+            int ts = array.size(target_lines)
+            int rs = array.size(rf_lines)
+            int needL = nVis * sig_lev
+            int needT = nVis * sig_tgt
+            int needR = show_risk_reward ? (nVis * sig_rf) : 0
+            if (ls >= needL) and (ts >= needT) and (not show_risk_reward or rs >= needR)
+                int baseL = ls - needL
+                int baseT = ts - needT
+                int baseR = na
+                if show_risk_reward
+                    baseR := rs - needR
+                for i = 0 to nVis - 1
+                    int k   = startS + i
+                    int lx2 = na(array.get(H_lockX, k)) ? bar_index : lx(array.get(H_lockX, k))
+                    for j = 0 to sig_lev - 1
+                        line.set_x2(array.get(level_lines,  baseL + i*sig_lev  + j), lx2)
+                    for j = 0 to sig_tgt - 1
+                        line.set_x2(array.get(target_lines, baseT + i*sig_tgt + j), lx2)
+                    if show_risk_reward and not na(baseR)
+                        for j = 0 to sig_rf - 1
+                            line.set_x2(array.get(rf_lines, baseR + i*sig_rf + j), lx2)
+
+var int prev_N = na
+if na(prev_N)
+    prev_N := signals_to_display
+else if signals_to_display != prev_N
+    prev_N := signals_to_display
+    f_redraw_all()
+    f_extend_lock()
+
+//══════════════════════════════════════════════════════════════════
+//               SIGNAL FIRING + STRATEGY
+//══════════════════════════════════════════════════════════════════
+
+f_target_for_steps(_n) =>
+    // FIX v3.6: read the step target computed at signal time, so both TP modes
+    // ("BE average" and "Target from entry") stay consistent between the
+    // initial exit and the exit after each additional step fill.
+    float tgt = _n <= 1 ? ST1 : _n == 2 ? ST2 : _n == 3 ? ST3 : _n == 4 ? ST4 : ST5
+    round_tick(tgt)
+
+
+// Signal fire
+if bFire or sFire
+    lastSignalBar     := bar_index
+    lastSignalBullish := bFire
+    float entryPrice   = bFire ? low : high
+
+    if not na(entryPrice)
+        float _av2 = nz(atrv)
+        float d    = _av2 * atr_mult
+        d := d <= 0 ? math.max(atr_mult * syminfo.mintick, 1e-10) : d
+
+        float level1 = entryPrice
+        float level2 = lastSignalBullish ? level1 - d       : level1 + d
+        float level3 = lastSignalBullish ? level2 - 2*d     : level2 + 2*d
+        float level4 = lastSignalBullish ? level3 - 3*d     : level3 + 3*d
+        float level5 = lastSignalBullish ? level4 - 5*d     : level4 + 5*d
+
+        float be2 = (level1 + 2*level2) / 3.0
+        float be3 = (level1 + 2*level2 + 3*level3) / 6.0
+        float be4 = (level1 + 2*level2 + 3*level3 + 4*level4) / 10.0
+        float be5 = (level1 + 2*level2 + 3*level3 + 4*level4 + 5*level5) / 15.0
+
+        // FIX v3.6: with the v3.5 "BE average" rule the TP of step 2..5 lands
+        // BELOW the entry price on a long (BE2 = 1.0983 with entry 1.1000), i.e.
+        // a guaranteed loss when the exit fills. "Target from entry" keeps every
+        // step's TP on the profitable side: entry +/- k*ATR, k = 1..5.
+        bool  tpFromEntry = tp_mode == "Target from entry"
+        float dir         = lastSignalBullish ? 1.0 : -1.0
+        float dist        = math.abs(level2 - level1)
+        float b2 = tpFromEntry ? level1 : be2
+        float b3 = tpFromEntry ? level1 : be3
+        float b4 = tpFromEntry ? level1 : be4
+        float b5 = tpFromEntry ? level1 : be5
+        float m2 = tpFromEntry ? 2.0 * dist : dist / 2.0
+        float m3 = tpFromEntry ? 3.0 * dist : dist / 2.0
+        float m4 = tpFromEntry ? 4.0 * dist : dist / 2.0
+        float m5 = tpFromEntry ? 5.0 * dist : dist
+        float t1 = level1 + dir * dist
+        float t2 = b2 + dir * m2
+        float t3 = b3 + dir * m3
+        float t4 = b4 + dir * m4
+        float t5 = b5 + dir * m5
+
+        level1 := round_tick(level1)
+        level2 := round_tick(level2)
+        level3 := round_tick(level3)
+        level4 := round_tick(level4)
+        level5 := round_tick(level5)
+        be2    := round_tick(be2)
+        be3    := round_tick(be3)
+        be4    := round_tick(be4)
+        be5    := round_tick(be5)
+        t1     := round_tick(t1)
+        t2     := round_tick(t2)
+        t3     := round_tick(t3)
+        t4     := round_tick(t4)
+        t5     := round_tick(t5)
+
+        f_store_sig(bar_index, lastSignalBullish, level1, level2, level3, level4, level5, be2, be3, be4, be5, t1, t2, t3, t4, t5)
+        f_redraw_all()
+        f_extend_lock()
+
+        int new_sig_idx = array.size(H_anchor) - 1
+
+        if strategy.position_size == 0
+            if (lastSignalBullish and tradeLong) or ((not lastSignalBullish) and tradeShort)
+                setupActive := true
+                setupBull   := lastSignalBullish
+                stepsFilled := 0
+                SL1  := level1
+                SL2  := level2
+                SL3  := level3
+                SL4  := level4
+                SL5  := level5
+                BE2g := be2
+                BE3g := be3
+                BE4g := be4
+                BE5g := be5
+                ST1  := t1
+                ST2  := t2
+                ST3  := t3
+                ST4  := t4
+                ST5  := t5
+                stepsFilled       := 1
+                float q1 = eff_qty(1)
+                if setupBull
+                    strategy.entry(LONG_ID,  strategy.long,  qty=q1)
+                else
+                    strategy.entry(SHORT_ID, strategy.short, qty=q1)
+                awaitingFirstFill := true
+                totalOpened       += 1
+                currTradeMaxSteps := 1
+                float tgt1 = f_target_for_steps(1)
+                if setupBull
+                    strategy.exit(TPLONG_ID,  from_entry=LONG_ID,  limit=tgt1)
+                else
+                    strategy.exit(TPSHORT_ID, from_entry=SHORT_ID, limit=tgt1)
+                active_sig_idx    := new_sig_idx
+
+    if bFire
+        bFired   := true
+        bSweepOn := false
+    if sFire
+        sFired   := true
+        sSweepOn := false
+
+//══════════════════════════════════════════════════════════════════
+//               STRATEGY STEP LOGIC
+//══════════════════════════════════════════════════════════════════
+
+bool inPos         = strategy.position_size != 0
+int  _closedN      = strategy.closedtrades
+bool closedThisCalc = _closedN > prevClosedTrades
+
+if closedThisCalc
+    if not na(active_sig_idx) and active_sig_idx >= 0 and active_sig_idx < array.size(H_lockX)
+        array.set(H_lockX, active_sig_idx, bar_index)
+        active_sig_idx := na
+    int s = math.max(1, math.min(5, nz(currTradeMaxSteps, stepsFilled)))
+    if s == 1
+        tpAfter1 += 1
+    else if s == 2
+        tpAfter2 += 1
+    else if s == 3
+        tpAfter3 += 1
+    else if s == 4
+        tpAfter4 += 1
+    else
+        tpAfter5 += 1
+    totalClosedTP     += 1
+    currTradeMaxSteps := na
+
+f_extend_lock()
+
+if awaitingFirstFill and inPos
+    awaitingFirstFill := false
+
+if setupActive and not inPos and not awaitingFirstFill
+    setupActive := false
+    stepsFilled := 0
+    SL1  := na
+    SL2  := na
+    SL3  := na
+    SL4  := na
+    SL5  := na
+    ST1  := na
+    ST2  := na
+    ST3  := na
+    ST4  := na
+    ST5  := na
+    BE2g := na
+    BE3g := na
+    BE4g := na
+    BE5g := na
+
+if setupActive and inPos
+    int newSteps = stepsFilled
+    if setupBull and tradeLong
+        if low <= SL5
+            newSteps := 5
+        else if low <= SL4
+            newSteps := 4
+        else if low <= SL3
+            newSteps := 3
+        else if low <= SL2
+            newSteps := 2
+    if (not setupBull) and tradeShort
+        if high >= SL5
+            newSteps := 5
+        else if high >= SL4
+            newSteps := 4
+        else if high >= SL3
+            newSteps := 3
+        else if high >= SL2
+            newSteps := 2
+    if newSteps > stepsFilled
+        for sIdx = stepsFilled + 1 to newSteps
+            float qs = eff_qty(sIdx)
+            if setupBull
+                strategy.entry(LONG_ID,  strategy.long,  qty=qs)
+            else
+                strategy.entry(SHORT_ID, strategy.short, qty=qs)
+        stepsFilled       := newSteps
+        currTradeMaxSteps := math.max(nz(currTradeMaxSteps, 0), newSteps)
+        float tgtS = f_target_for_steps(stepsFilled)
+        if setupBull
+            strategy.exit(TPLONG_ID,  from_entry=LONG_ID,  limit=tgtS)
+        else
+            strategy.exit(TPSHORT_ID, from_entry=SHORT_ID, limit=tgtS)
+
+//══════════════════════════════════════════════════════════════════
+//               ALERTS
+//══════════════════════════════════════════════════════════════════
+
+alertcondition(bFire,          "Buy",  "VA-RSI v3.6 Buy")
+alertcondition(sFire,          "Sell", "VA-RSI v3.6 Sell")
+alertcondition(bFire or sFire, "Any",  "VA-RSI v3.6 Signal")
+
+if fire_immediate and (bFire or sFire)
+    string aDir = bFire ? "BUY" : "SELL"
+    float  aSc  = bFire ? bFrozenSc : sFrozenSc
+    string aGr  = f_grade_str(aSc)
+    alert("["+syminfo.ticker+"|"+timeframe.period+"] "+aDir+
+          " Q="+str.tostring(aSc,"#")+"/100 ["+aGr+"]"+
+          " RSI="+str.tostring(rsi1,"#.#"),
+          alert.freq_once_per_bar_close)
+
+//══════════════════════════════════════════════════════════════════
+//               STATS TABLE
+//══════════════════════════════════════════════════════════════════
+
+f_to_pos(_s) =>
+    _p = position.top_right
+    if _s == "top_left"
+        _p := position.top_left
+    else if _s == "bottom_left"
+        _p := position.bottom_left
+    else if _s == "bottom_right"
+        _p := position.bottom_right
+    _p
+
+var table  statsTbl     = na
+var string _prev_corner = na
+
+bool _schange = _prev_corner != stats_corner
+
+if show_stats_table and (na(statsTbl) or _schange)
+    if not na(statsTbl)
+        table.delete(statsTbl)
+    statsTbl     := table.new(f_to_pos(stats_corner), 2, 9, na,
+         color.new(color.gray,60), 1, color.new(color.gray,50), 1)
+    _prev_corner := stats_corner
+
+if show_stats_table and not na(statsTbl)
+    color hbg = color.new(color.blue,75)
+    color r1  = color.new(color.gray,85)
+    color r2  = color.new(color.gray,90)
+    table.cell(statsTbl,0,0,"آیتم",  text_color=color.white, bgcolor=hbg)
+    table.cell(statsTbl,1,0,"تعداد", text_color=color.white, bgcolor=hbg)
+    table.cell(statsTbl,0,1,"کل پوزیشن‌های بازشده",        text_color=color.white, bgcolor=r1)
+    table.cell(statsTbl,1,1,str.tostring(totalOpened),      text_color=color.white, bgcolor=r1)
+    table.cell(statsTbl,0,2,"کل معاملات بسته‌شده",           text_color=color.white, bgcolor=r2)
+    table.cell(statsTbl,1,2,str.tostring(totalClosedTP),    text_color=color.white, bgcolor=r2)
+    table.cell(statsTbl,0,3,"فقط پله ۱ → TP",              text_color=color.white, bgcolor=r1)
+    table.cell(statsTbl,1,3,str.tostring(tpAfter1),         text_color=color.white, bgcolor=r1)
+    table.cell(statsTbl,0,4,"پله ۱+۲ → TP",                text_color=color.white, bgcolor=r2)
+    table.cell(statsTbl,1,4,str.tostring(tpAfter2),         text_color=color.white, bgcolor=r2)
+    table.cell(statsTbl,0,5,"پله ۱+۲+۳ → TP",              text_color=color.white, bgcolor=r1)
+    table.cell(statsTbl,1,5,str.tostring(tpAfter3),         text_color=color.white, bgcolor=r1)
+    table.cell(statsTbl,0,6,"پله ۱+۲+۳+۴ → TP",            text_color=color.white, bgcolor=r2)
+    table.cell(statsTbl,1,6,str.tostring(tpAfter4),         text_color=color.white, bgcolor=r2)
+    table.cell(statsTbl,0,7,"پله ۱+۲+۳+۴+۵ → TP",          text_color=color.white, bgcolor=r1)
+    table.cell(statsTbl,1,7,str.tostring(tpAfter5),         text_color=color.white, bgcolor=r1)
+    table.cell(statsTbl,0,8,"پوزیشن باز",                    text_color=color.white, bgcolor=r2)
+    table.cell(statsTbl,1,8,str.tostring(strategy.position_size), text_color=color.white, bgcolor=r2)
+
+prevClosedTrades := _closedN
