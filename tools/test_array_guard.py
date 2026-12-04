@@ -118,6 +118,37 @@ def main():
                 missing.append(f"{f}:{arr}")
     check("both chain sides fenced everywhere", missing == [], missing)
 
+    print("6) PINE-REDECL: the lint rule catches a same-block re-declaration")
+    from subprocess import run
+    sample = (
+        "n = 5\n"
+        "if true\n"
+        "    float pb1 = na\n"
+        "    float pb2 = na\n"
+        "    int   ib1 = na\n"
+        "    float pb1 = n > 1 ? 1.0 : na\n"
+    )
+    tmp = ROOT / ".tmp_redecl.pine"
+    tmp.write_text(sample, encoding="utf-8")
+    try:
+        proc = run([sys.executable, str(ROOT / "tools" / "pine_lint.py"), str(tmp)],
+                   capture_output=True, text=True)
+        caught = "PINE-REDECL" in proc.stdout
+    finally:
+        tmp.unlink(missing_ok=True)
+    check("same-block re-declaration is reported", caught)
+    # and the clean shape (declaration in an outer block) must NOT be reported
+    sample2 = "n = 5\nfloat pb1 = na\nif n > 1\n    float q = 1.0\n"
+    tmp2 = ROOT / ".tmp_redecl2.pine"
+    tmp2.write_text(sample2, encoding="utf-8")
+    try:
+        proc = run([sys.executable, str(ROOT / "tools" / "pine_lint.py"), str(tmp2)],
+                   capture_output=True, text=True)
+        clean = "PINE-REDECL" not in proc.stdout
+    finally:
+        tmp2.unlink(missing_ok=True)
+    check("a nested declaration is not reported", clean)
+
     print()
     if FAILS:
         print(f"{len(FAILS)} FAILED: {FAILS}")

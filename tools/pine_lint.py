@@ -30,6 +30,8 @@ compiling or that silently ruin its results:
   PINE-EMPTYRANGE  'for i = 0 to array.size(a) - 1' over an array that can be
                    empty → RUNTIME crash "Index 0 is out of bounds, array size
                    is 0" (Pine runs one iteration even when size is 0)
+  PINE-REDECL      the same identifier declared twice in the same scope →
+                   "'name' is already defined" (hard compile error)
 
 Usage:  python3 tools/pine_lint.py FILE.pine [--json]
 Exit:   0 when no ERROR, 1 otherwise.
@@ -536,6 +538,53 @@ def analyze(path: str, src: str) -> Report:
                     "tuple declaration inside a local block",
                     "Pine v5 only allows '[a, b] = f(...)' in the global scope; "
                     "move the call to column 0 and use the results inside the block.")
+
+    # 9a3. re-declaration in the same block ("'x' is already defined")
+    #   Pine refuses two declarations of one name inside the SAME block. A
+    #   function body starts a fresh scope, and a block ends when a line comes
+    #   back with a smaller indent. To keep false positives at zero this only
+    #   fires when the two declarations share BOTH the indent and the parent
+    #   block's indent — i.e. they are unambiguously siblings.
+    BUILTIN_CONSTS = {"true", "false", "na", "var", "varip", "int", "float", "bool",
+                      "string", "color", "line", "label", "box", "table", "array", "matrix", "map"}
+    stack = []            # [(indent, name_set)]
+    fn_depth = 0
+    for i, c in enumerate(code, start=1):
+        st = c.strip()
+        if not st or st.startswith("//"):
+            continue
+        ind = len(c) - len(c.lstrip())
+        if re.match(r"^[A-Za-z_][A-Za-z0-9_]*\s*\([^)]*\)\s*=>", st) or st.endswith("=>"):
+            fn_depth += 1
+            stack = [(0, set())]
+            continue
+        # a global declaration is visible to every block below it
+        if ind == 0 or not stack:
+            while stack:
+                stack.pop()
+            stack.append((0, set()))
+        else:
+            while len(stack) > 1 and stack[-1][0] > ind:
+                stack.pop()
+            if stack[-1][0] < ind:
+                stack.append((ind, set()))
+        m = re.match(
+            r"^(?:(?:var|varip)\s+)?(?:float|int|bool|string|color|line|label|box|table|"
+            r"array<[^>]+>|matrix<[^>]+>|map<[^,>]+,[^>]+>|array|matrix|map)\s+"
+            r"([A-Za-z_][A-Za-z0-9_]*)\s*(?::?=|$)", st)
+        if not m:
+            continue
+        name = m.group(1)
+        if name in BUILTIN_CONSTS:
+            continue
+        seen = stack[-1][1]
+        if name in seen:
+            rep.add(i, "PINE-REDECL", "ERROR",
+                    f"'{name}' is already defined in this scope",
+                    "rename it (v3.9f: the triple detector's p1/p2 variables "
+                    "collided with the signal buffer's) or drop the type keyword "
+                    "to assign instead of re-declare.")
+        seen.add(name)
 
     # 9a4. empty-array loop ranges (runtime crash, not compile time)
     #   `for i = 0 to array.size(a) - 1` executes once with i = 0 even when the
