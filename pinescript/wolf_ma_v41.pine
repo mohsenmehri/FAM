@@ -66,9 +66,9 @@ isMobile    = displayMode == 'Mobile'
 // ═══════════════════════════════════════════════════════════════
 //                    INPUTS - TABLE
 // ═══════════════════════════════════════════════════════════════
-Stable1     = input.bool(true, 'Show Table Brief', group = 'Table Brief', inline = '0')
-posInput1   = input.string('Bottom Right', 'Position', options = ['Bottom Left','Bottom Right','Top Left','Top Right'], group = 'Table Brief', inline = '1')
-sizefont1   = input.string('size small',   'size text', options = ['size auto','size tiny','size small','size normal','size large','size huge'], group = 'Table Brief', inline = '1')
+Stable1     = input.bool(true, 'Show Table Brief', group = 'Table Brief')
+posInput1   = input.string('Bottom Right', 'Position',  options = ['Bottom Left','Bottom Right','Top Left','Top Right'], group = 'Table Brief')
+sizefont1   = input.string('size small',   'Text Size', options = ['size auto','size tiny','size small','size normal','size large','size huge'], group = 'Table Brief')
 
 tblBg       = input.color(color.rgb(12,12,22),   'Table Background',        group = 'Table')
 frameColor  = input.color(color.rgb(100,70,200), 'Table Frame',             group = 'Table')
@@ -102,7 +102,7 @@ ob_mitigation = input.string('Wick', 'Mitigation Method', options = ['Wick','Clo
 //                    PRICE INPUTS
 // ═══════════════════════════════════════════════════════════════
 price          = input.source(close, 'Price Source')
-confirmOnClose = input.bool(true, '✅ تأیید روی بسته شدن کندل', group = 'Signal Settings', inline = 'confirm')
+confirmOnClose = input.bool(true, '✅ تأیید روی بسته شدن کندل', group = 'Signal Settings')
 
 // ═══════════════════════════════════════════════════════════════
 //                    CONSTANTS
@@ -148,11 +148,11 @@ structMinPbPct          = input.float(15.0, 'Min Pullback % of Leg', minval = 0.
      tooltip = 'حداقل درصد اصلاح نسبت به طول لگ فعلی برای تأیید پولبک واقعی (پیشنهادی ۱۵ تا ۲۳.۶ درصد)')
 structMinPbAtr          = input.float(0.5,  'Min Pullback (ATR)',    minval = 0.0, maxval = 5.0,  step = 0.1, group = 'Structures',
      tooltip = 'حداقل عمق اصلاح بر حسب ATR برای حذف نویزهای ریز در بازارهای فشرده')
-useDisplacementFilter   = input.bool(false, 'Use Displacement Filter', group = 'Structures', inline = 'disp')
-displacementMult        = input.float(1.5,  'ATR Multiplier',          group = 'Structures', inline = 'disp', minval = 0.1, step = 0.1)
-atrLen                  = input.int(14,     'ATR Length',               group = 'Structures', inline = 'disp', minval = 1, maxval = 200)
-useBreakQuality         = input.bool(false, 'استفاده از Break Quality', group = 'Structures', inline = 'bq')
-breakQualityThresh      = input.float(0.3,  'حداقل Break Strength',     group = 'Structures', inline = 'bq', minval = 0.0, step = 0.05)
+useDisplacementFilter   = input.bool(false, 'Use Displacement Filter', group = 'Structures')
+displacementMult        = input.float(1.5,  'Displacement ATR Mult',   group = 'Structures', minval = 0.1, step = 0.1)
+atrLen                  = input.int(14,     'ATR Length',              group = 'Structures', minval = 1, maxval = 200)
+useBreakQuality         = input.bool(false, 'استفاده از Break Quality', group = 'Structures')
+breakQualityThresh      = input.float(0.3,  'حداقل Break Strength',     group = 'Structures', minval = 0.0, step = 0.05)
 
 isStructBodyCandleBreak = input.bool(true,  'Break with candle close',  group = 'Structures',
      tooltip = 'فعال: شکست ساختار فقط با بسته شدن کندل (close) تأیید می‌شود و شدوها سوییپ نقدینگی محسوب می‌شوند | غیرفعال: شکست با شدو')
@@ -200,7 +200,7 @@ fiboPriceSource     = input.string('Wick', 'Fibo Anchor Source', options = ['Wic
      tooltip = 'Wick: دقیق‌ترین نوک شدو (high/low) | Body: بدنهٔ کندل (حذف شدوهای خبری)')
 showFiboAnchorGuide = input.bool(true, 'Show Anchor Diagonal & Points (1.0 → 0.0)', group = 'Structure Fibonacci',
      tooltip = 'رسم خط راهنمای مورّب و نقاط دقیق روی دو کندل مبدأ (1.0 ★) و انتها (0.0) فیبوناچی')
-nn = input.int(3, 'Label Offset (bars)', minval = 0, maxval = 100, group = 'Structure Fibonacci', inline = 'Fasele')
+nn = input.int(3, 'Label Offset (bars)', minval = 0, maxval = 100, group = 'Structure Fibonacci')
 
 fibo1Value  = input.float(1.618, '', group = 'Structure Fibonacci', inline = 'Fibo1')
 fibo1Color  = input.color(#ffffff,     '', group = 'Structure Fibonacci', inline = 'Fibo1')
@@ -1648,6 +1648,7 @@ if not na(_zzPh) or not na(_zzPl)
             _zzLowBody  := _zzBLo
 
 // محاسبهٔ بدون شرط ta.sma برای حذف هشدار کامپایلر و برابری کامل با f_tfState
+bosValid    = not useDisplacementFilter or isDisplacement
 _chartVol20 = ta.sma(volume, 20)
 _relVol     = na(volume) or na(_chartVol20) or _chartVol20 <= 0.0 ? 1.0 : volume / _chartVol20
 _impulse    = f_safeDiv(math.abs(close - open), atrValue)
