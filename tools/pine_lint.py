@@ -27,6 +27,9 @@ compiling or that silently ruin its results:
                    (Pine v5: "Cannot use tuple declaration in a local scope")
   PINE-STYLETYPE   a *style* parameter typed 'int' (Pine wants 'string') or the
                    other way round → "const string ... series int is expected"
+  PINE-EMPTYRANGE  'for i = 0 to array.size(a) - 1' over an array that can be
+                   empty → RUNTIME crash "Index 0 is out of bounds, array size
+                   is 0" (Pine runs one iteration even when size is 0)
 
 Usage:  python3 tools/pine_lint.py FILE.pine [--json]
 Exit:   0 when no ERROR, 1 otherwise.
@@ -533,6 +536,32 @@ def analyze(path: str, src: str) -> Report:
                     "tuple declaration inside a local block",
                     "Pine v5 only allows '[a, b] = f(...)' in the global scope; "
                     "move the call to column 0 and use the results inside the block.")
+
+    # 9a4. empty-array loop ranges (runtime crash, not compile time)
+    #   `for i = 0 to array.size(a) - 1` executes once with i = 0 even when the
+    #   array is empty, and then array.get(a, 0) throws
+    #   "Index 0 is out of bounds, array size is 0".
+    def _guarded(idx, arr):
+        """True when the loop at line idx sits inside `if array.size(arr) > 0`."""
+        ind = len(code[idx - 1]) - len(code[idx - 1].lstrip())
+        for j in range(idx - 2, -1, -1):
+            ln = code[j]
+            if not ln.strip() or ln.strip().startswith("//"):
+                continue
+            jind = len(ln) - len(ln.lstrip())
+            if jind < ind:
+                return bool(re.search(
+                    rf"if\s+array\.size\(\s*{arr}\s*\)\s*(>\s*0|>=\s*1|!=\s*0)\b", ln))
+        return False
+
+    for i, c in enumerate(code, start=1):
+        for m in re.finditer(r"\bfor\s+(\w+)\s*=\s*0\s+to\s+array\.size\(\s*(\w+)\s*\)\s*-\s*1\b", c):
+            if _guarded(i, m.group(2)):
+                continue
+            rep.add(i, "PINE-EMPTYRANGE", "ERROR",
+                    f"loop over '{m.group(2)}' can run on an empty array",
+                    "guard it: for i = 0 to (array.size(" + m.group(2) +
+                    ") > 0 ? array.size(" + m.group(2) + ") - 1 : -1)")
 
     # 9a5. style parameters are strings (line.style_*, label.style_*, hline.style_*)
     STY_BUILTIN = {

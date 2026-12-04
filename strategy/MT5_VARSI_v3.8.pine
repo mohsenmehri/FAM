@@ -1233,9 +1233,12 @@ if bFire
     while array.size(chFy) > 0
         array.shift(chFy)
     chFb := divChainB
-    for i = 0 to array.size(chainBx) - 1
-        array.push(chFx, array.get(chainBx, i))
-        array.push(chFy, array.get(chainBy, i))
+    // FIX v3.8e: an empty array makes this loop run once with index 0 and
+    // crash on array.get(): "Index 0 is out of bounds, array size is 0".
+    if array.size(chainBx) > 0
+        for i = 0 to array.size(chainBx) - 1
+            array.push(chFx, array.get(chainBx, i))
+            array.push(chFy, array.get(chainBy, i))
 
 if sFire
     sFrozenSc    := f_grade_effective(bearSc, sBosHit)
@@ -1258,9 +1261,10 @@ if sFire
     while array.size(chFy) > 0
         array.shift(chFy)
     chFb := divChainS
-    for i = 0 to array.size(chainSx) - 1
-        array.push(chFx, array.get(chainSx, i))
-        array.push(chFy, array.get(chainSy, i))
+    if array.size(chainSx) > 0
+        for i = 0 to array.size(chainSx) - 1
+            array.push(chFx, array.get(chainSx, i))
+            array.push(chFy, array.get(chainSy, i))
 
 //══════════════════════════════════════════════════════════════════
 //               DRAW (Price Chart)
@@ -1496,12 +1500,23 @@ f_draw_sig(i) =>
     else
         int   anc  = array.get(H_anchor, i)
         bool  bull = array.get(H_bull,   i)
-        float l1   = array.get(H_l1,  i), float l2 = array.get(H_l2, i), float l3 = array.get(H_l3, i)
-        float l4   = array.get(H_l4,  i), float l5 = array.get(H_l5, i)
-        float be2  = array.get(H_be2, i), float be3 = array.get(H_be3, i)
-        float be4  = array.get(H_be4, i), float be5 = array.get(H_be5, i)
-        float t1   = array.get(H_t1,  i), float t2 = array.get(H_t2, i), float t3 = array.get(H_t3, i)
-        float t4   = array.get(H_t4,  i), float t5 = array.get(H_t5, i)
+        // FIX v3.9b: one declaration per line. The old comma-packed form
+        // ("float l1 = ..., float l2 = ...") is not a valid Pine tuple and
+        // risks a type/mis-parse error while compiling.
+        float l1   = array.get(H_l1,  i)
+        float l2   = array.get(H_l2,  i)
+        float l3   = array.get(H_l3,  i)
+        float l4   = array.get(H_l4,  i)
+        float l5   = array.get(H_l5,  i)
+        float be2  = array.get(H_be2, i)
+        float be3  = array.get(H_be3, i)
+        float be4  = array.get(H_be4, i)
+        float be5  = array.get(H_be5, i)
+        float t1   = array.get(H_t1,  i)
+        float t2   = array.get(H_t2,  i)
+        float t3   = array.get(H_t3,  i)
+        float t4   = array.get(H_t4,  i)
+        float t5   = array.get(H_t5,  i)
         color sc2  = bull ? bull_color : bear_color
         int ax     = lx(anc)
         int ax2    = lx(anc + line_length)

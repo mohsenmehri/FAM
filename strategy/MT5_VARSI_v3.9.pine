@@ -1343,9 +1343,13 @@ if bFire
     while array.size(chFy) > 0
         array.shift(chFy)
     chFb := divChainB
-    for i = 0 to array.size(chainBx) - 1
-        array.push(chFx, array.get(chainBx, i))
-        array.push(chFy, array.get(chainBy, i))
+    // FIX v3.9b: a 0..size-1 loop crashes at RUNTIME on an empty array — Pine still executes the first iteration and then calls
+    // array.get(a, 0) on a zero-length array: "Index 0 is out of bounds,
+    // array size is 0". Fencing it with an explicit size check is the only fix.
+    if array.size(chainBx) > 0
+        for i = 0 to array.size(chainBx) - 1
+            array.push(chFx, array.get(chainBx, i))
+            array.push(chFy, array.get(chainBy, i))
 
 if sFire
     sFrozenSc    := f_grade_effective(bearSc, sBosHit)
@@ -1370,9 +1374,10 @@ if sFire
     while array.size(chFy) > 0
         array.shift(chFy)
     chFb := divChainS
-    for i = 0 to array.size(chainSx) - 1
-        array.push(chFx, array.get(chainSx, i))
-        array.push(chFy, array.get(chainSy, i))
+    if array.size(chainSx) > 0
+        for i = 0 to array.size(chainSx) - 1
+            array.push(chFx, array.get(chainSx, i))
+            array.push(chFy, array.get(chainSy, i))
 
 //══════════════════════════════════════════════════════════════════
 //               DRAW (Price Chart)
@@ -1417,43 +1422,45 @@ if bFire and show_chain_lines and chFb >= 2 and array.size(chFx) >= 2
 //      peak 1 = ib2  (older pivot)   peak 2 = ib1                  peak 3 = now
 //  Lines run peak→peak along the price, numbered labels sit above/below, and a
 //  small "RSI" tag shows what the RSI did between the peaks.
-if tdiv_draw and tdiv_labels and bFire and tdBQFrozen > 0
+if tdiv_draw and bFire and tdBQFrozen > 0
     if not na(ib2) and not na(pb2) and not na(ib1) and not na(pb1)
         f_sL(line.new(lx(ib2), pb2, lx(ib1), pb1, xloc=xloc.bar_index,
              color=tdiv_bull_col, width=tdiv_line_w))
         f_sL(line.new(lx(ib1), pb1, lx(bar_index), low, xloc=xloc.bar_index,
              color=tdiv_bull_col, width=tdiv_line_w))
-        f_sLb(label.new(lx(ib2), pb2, "1", xloc=xloc.bar_index, style=label.style_label_up,
-             color=tdiv_bull_col, textcolor=color.black, size=size.small))
-        f_sLb(label.new(lx(ib1), pb1, "2", xloc=xloc.bar_index, style=label.style_label_up,
-             color=tdiv_bull_col, textcolor=color.black, size=size.small))
-        f_sLb(label.new(bar_index, low, "3", xloc=xloc.bar_index, style=label.style_label_up,
-             color=tdiv_bull_col, textcolor=color.black, size=size.small))
-        f_sLb(label.new(lx(ib2), pb2, "RSI " + str.tostring(f_nz(rb2, 0), "#.#"), xloc=xloc.bar_index,
-             style=label.style_label_down, color=color.new(color.gray, 70), textcolor=color.white, size=size.tiny))
-        f_sLb(label.new(lx(ib1), pb1, "RSI " + str.tostring(f_nz(rb1, 0), "#.#"), xloc=xloc.bar_index,
-             style=label.style_label_down, color=color.new(color.gray, 70), textcolor=color.white, size=size.tiny))
-        f_sLb(label.new(bar_index, low, "RSI " + str.tostring(rsi1, "#.#"), xloc=xloc.bar_index,
-             style=label.style_label_down, color=color.new(color.gray, 70), textcolor=color.white, size=size.tiny))
+        if tdiv_labels
+            f_sLb(label.new(lx(ib2), pb2, "1", xloc=xloc.bar_index, style=label.style_label_up,
+                 color=tdiv_bull_col, textcolor=color.black, size=size.small))
+            f_sLb(label.new(lx(ib1), pb1, "2", xloc=xloc.bar_index, style=label.style_label_up,
+                 color=tdiv_bull_col, textcolor=color.black, size=size.small))
+            f_sLb(label.new(bar_index, low, "3", xloc=xloc.bar_index, style=label.style_label_up,
+                 color=tdiv_bull_col, textcolor=color.black, size=size.small))
+            f_sLb(label.new(lx(ib2), pb2, "RSI " + str.tostring(f_nz(rb2, 0), "#.#"), xloc=xloc.bar_index,
+                 style=label.style_label_down, color=color.new(color.gray, 70), textcolor=color.white, size=size.tiny))
+            f_sLb(label.new(lx(ib1), pb1, "RSI " + str.tostring(f_nz(rb1, 0), "#.#"), xloc=xloc.bar_index,
+                 style=label.style_label_down, color=color.new(color.gray, 70), textcolor=color.white, size=size.tiny))
+            f_sLb(label.new(bar_index, low, "RSI " + str.tostring(rsi1, "#.#"), xloc=xloc.bar_index,
+                 style=label.style_label_down, color=color.new(color.gray, 70), textcolor=color.white, size=size.tiny))
 
-if tdiv_draw and tdiv_labels and sFire and tdSQFrozen > 0
+if tdiv_draw and sFire and tdSQFrozen > 0
     if not na(is2) and not na(ps2) and not na(is1) and not na(ps1)
         f_sL(line.new(lx(is2), ps2, lx(is1), ps1, xloc=xloc.bar_index,
              color=tdiv_bear_col, width=tdiv_line_w))
         f_sL(line.new(lx(is1), ps1, lx(bar_index), high, xloc=xloc.bar_index,
              color=tdiv_bear_col, width=tdiv_line_w))
-        f_sLb(label.new(lx(is2), ps2, "1", xloc=xloc.bar_index, style=label.style_label_down,
-             color=tdiv_bear_col, textcolor=color.white, size=size.small))
-        f_sLb(label.new(lx(is1), ps1, "2", xloc=xloc.bar_index, style=label.style_label_down,
-             color=tdiv_bear_col, textcolor=color.white, size=size.small))
-        f_sLb(label.new(bar_index, high, "3", xloc=xloc.bar_index, style=label.style_label_down,
-             color=tdiv_bear_col, textcolor=color.white, size=size.small))
-        f_sLb(label.new(lx(is2), ps2, "RSI " + str.tostring(f_nz(rs2, 0), "#.#"), xloc=xloc.bar_index,
-             style=label.style_label_up, color=color.new(color.gray, 70), textcolor=color.white, size=size.tiny))
-        f_sLb(label.new(lx(is1), ps1, "RSI " + str.tostring(f_nz(rs1, 0), "#.#"), xloc=xloc.bar_index,
-             style=label.style_label_up, color=color.new(color.gray, 70), textcolor=color.white, size=size.tiny))
-        f_sLb(label.new(bar_index, high, "RSI " + str.tostring(rsi1, "#.#"), xloc=xloc.bar_index,
-             style=label.style_label_up, color=color.new(color.gray, 70), textcolor=color.white, size=size.tiny))
+        if tdiv_labels
+            f_sLb(label.new(lx(is2), ps2, "1", xloc=xloc.bar_index, style=label.style_label_down,
+                 color=tdiv_bear_col, textcolor=color.white, size=size.small))
+            f_sLb(label.new(lx(is1), ps1, "2", xloc=xloc.bar_index, style=label.style_label_down,
+                 color=tdiv_bear_col, textcolor=color.white, size=size.small))
+            f_sLb(label.new(bar_index, high, "3", xloc=xloc.bar_index, style=label.style_label_down,
+                 color=tdiv_bear_col, textcolor=color.white, size=size.small))
+            f_sLb(label.new(lx(is2), ps2, "RSI " + str.tostring(f_nz(rs2, 0), "#.#"), xloc=xloc.bar_index,
+                 style=label.style_label_up, color=color.new(color.gray, 70), textcolor=color.white, size=size.tiny))
+            f_sLb(label.new(lx(is1), ps1, "RSI " + str.tostring(f_nz(rs1, 0), "#.#"), xloc=xloc.bar_index,
+                 style=label.style_label_up, color=color.new(color.gray, 70), textcolor=color.white, size=size.tiny))
+            f_sLb(label.new(bar_index, high, "RSI " + str.tostring(rsi1, "#.#"), xloc=xloc.bar_index,
+                 style=label.style_label_up, color=color.new(color.gray, 70), textcolor=color.white, size=size.tiny))
 
 if bFire and show_div_labels
     float fsc2 = bFrozenSc
@@ -1659,12 +1666,23 @@ f_draw_sig(i) =>
     else
         int   anc  = array.get(H_anchor, i)
         bool  bull = array.get(H_bull,   i)
-        float l1   = array.get(H_l1,  i), float l2 = array.get(H_l2, i), float l3 = array.get(H_l3, i)
-        float l4   = array.get(H_l4,  i), float l5 = array.get(H_l5, i)
-        float be2  = array.get(H_be2, i), float be3 = array.get(H_be3, i)
-        float be4  = array.get(H_be4, i), float be5 = array.get(H_be5, i)
-        float t1   = array.get(H_t1,  i), float t2 = array.get(H_t2, i), float t3 = array.get(H_t3, i)
-        float t4   = array.get(H_t4,  i), float t5 = array.get(H_t5, i)
+        // FIX v3.9b: one declaration per line. The old comma-packed form
+        // ("float l1 = ..., float l2 = ...") is not a valid Pine tuple and
+        // risks a type/mis-parse error while compiling.
+        float l1   = array.get(H_l1,  i)
+        float l2   = array.get(H_l2,  i)
+        float l3   = array.get(H_l3,  i)
+        float l4   = array.get(H_l4,  i)
+        float l5   = array.get(H_l5,  i)
+        float be2  = array.get(H_be2, i)
+        float be3  = array.get(H_be3, i)
+        float be4  = array.get(H_be4, i)
+        float be5  = array.get(H_be5, i)
+        float t1   = array.get(H_t1,  i)
+        float t2   = array.get(H_t2,  i)
+        float t3   = array.get(H_t3,  i)
+        float t4   = array.get(H_t4,  i)
+        float t5   = array.get(H_t5,  i)
         color sc2  = bull ? bull_color : bear_color
         int ax     = lx(anc)
         int ax2    = lx(anc + line_length)
