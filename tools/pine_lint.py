@@ -21,6 +21,10 @@ compiling or that silently ruin its results:
   PINE-BUDGET      drawing budget estimate
   PINE-DUPINPUT    duplicate input titles
   PINE-BACKSLASH   a '\\' line continuation — Pine v5 has none (compile error)
+  PINE-CONTSCOPE   wrapped line indented at a multiple of 4 → Pine reads it as a
+                   new scope ("Mismatched input 'end of line ...'")
+  PINE-TUPLELOCAL  tuple declaration '[a, b] = f()' inside a local block
+                   (Pine v5: "Cannot use tuple declaration in a local scope")
 
 Usage:  python3 tools/pine_lint.py FILE.pine [--json]
 Exit:   0 when no ERROR, 1 otherwise.
@@ -475,6 +479,32 @@ def analyze(path: str, src: str) -> Report:
                     "Pine v5 does not support '\\' line continuation; wrap the "
                     "expression in parentheses instead (TradingView: "
                     "\"no viable alternative at character '\\\\'\").")
+
+    # 9a3. a wrapped (continuation) line must not sit at a 4-space boundary
+    dd = 0
+    for i, r in enumerate(raw, start=1):
+        c = code[i - 1]
+        if c.strip() and dd > 0:
+            ind = len(r) - len(r.lstrip(" \t"))
+            if ind % 4 == 0:
+                rep.add(i, "PINE-CONTSCOPE", "ERROR",
+                        f"wrapped line indented {ind} spaces (multiple of 4)",
+                        "Pine reads a 4-space-aligned line as a new scope; "
+                        "indent the wrapped part by 1-3 spaces (e.g. 5 or 9) "
+                        "or move the trailing operator to the end of the line.")
+        dd += (c.count("(") - c.count(")") + c.count("[") - c.count("]"))
+        dd = max(dd, 0)
+
+    # 9a4. tuple declaration in a local (indented, non-positional) scope
+    for i, (r, c) in enumerate(zip(raw, code), start=1):
+        if not c.strip():
+            continue
+        ind = len(r) - len(r.lstrip(" \t"))
+        if ind > 0 and re.match(r"^\s*\[[^\]]+\]\s*=(?!=)", c):
+            rep.add(i, "PINE-TUPLELOCAL", "ERROR",
+                    "tuple declaration inside a local block",
+                    "Pine v5 only allows '[a, b] = f(...)' in the global scope; "
+                    "move the call to column 0 and use the results inside the block.")
 
     # 9. duplicate input titles
     titles = defaultdict(list)

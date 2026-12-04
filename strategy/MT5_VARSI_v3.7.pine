@@ -558,12 +558,12 @@ f_bos_norm(isHit, lvl, cur, recov, isBull) =>
 f_div_engine(float p1, float p2, float r1, float r2, float p3, float r3, bool isBull, int i1, int i2, int i3) =>
     // FIX v3.7b: Pine v5 has NO backslash line continuation — the condition has
     // to sit inside parentheses to be wrapped (this was a hard compile error).
-    bool have = (barstate.isconfirmed and not na(p1) and not na(p2) and not na(p3)
-        and not na(r1) and not na(r2) and not na(r3)
-        and not na(i1) and not na(i2) and not na(i3)
-        and i1 != i2 and i1 > i2 and i3 > i1
-        and (i1 - i2) >= div_pivot_min_gap
-        and (pivot_max_age <= 0 or (bar_index - i2) <= pivot_max_age))
+    bool have = (barstate.isconfirmed and not na(p1) and not na(p2) and not na(p3) and
+         not na(r1) and not na(r2) and not na(r3) and
+         not na(i1) and not na(i2) and not na(i3) and
+         i1 != i2 and i1 > i2 and i3 > i1 and
+         (i1 - i2) >= div_pivot_min_gap and
+         (pivot_max_age <= 0 or (bar_index - i2) <= pivot_max_age))
     float q    = 0.0
     int   kind = 0
     if have and atrv > 0
@@ -604,14 +604,10 @@ f_div_engine(float p1, float p2, float r1, float r2, float p3, float r3, bool is
     q := math.min(1.0, math.max(0.0, q))
     [kind != 0 and q > 0.0, q, kind]
 
-// Engine result, re-declared on every bar (0 = no divergence) and frozen when a
-// signal fires so the chart label never changes afterwards.
-float bDivQ  = 0.0
-bool  bDivOk = false
-int   bDivK  = 0
-float sDivQ  = 0.0
-bool  sDivOk = false
-int   sDivK  = 0
+// FIX v3.7c: the engine is called in GLOBAL scope. Pine v5 does not allow a
+// tuple declaration (`[a, b] = f()`) inside a local block such as `if`.
+[bDivOk, bDivQ, bDivK] = f_div_engine(pb1, pb2, rb1, rb2, b3p, b3rsi, true, ib1, ib2, b3ix)
+[sDivOk, sDivQ, sDivK] = f_div_engine(ps1, ps2, rs1, rs2, s3p, s3rsi, false, is1, is2, s3ix)
 
 var float bDivQFrozen   = 0.0
 var int   bDivKindFrozen = 0
@@ -945,10 +941,6 @@ if vpB and not bFired
     float bRecov = not na(bBestRsi) and not na(b3rsi) ? (bBestRsi - b3rsi) : 0.0
     sc_swp_b := bSweepOn ? float(w_sweep) * f_sweep_norm(bSweepType, f_nz(bAtrPen, 0.0)) : 0.0
     sc_bos_b := float(w_bos) * f_bos_norm(bBosHit, bBosLvl, close, bRecov, true)
-    [okB, qB, kB] = f_div_engine(pb1, pb2, rb1, rb2, b3p, b3rsi, true, ib1, ib2, b3ix)
-    bDivOk    := okB
-    bDivQ     := qB
-    bDivK     := kB
     sc_div_b  := float(w_divergence) * bDivQ
     float b_rN = bSweepOn ? f_rsi_rec(f_nz(bBestRsi,f_nz(b3rsi,0.0)), f_nz(b3rsi,0.0), true)  : 0.0
     float b_pN = bSweepOn ? f_prc_rec(f_nz(bBestPrc,f_nz(b3p,0.0)),   f_nz(b3p,0.0), atrv, price_rec_cap, true) : 0.0
@@ -979,10 +971,6 @@ if vpS and not sFired
     float sRecov = not na(sBestRsi) and not na(s3rsi) ? (s3rsi - sBestRsi) : 0.0
     sc_swp_s := sSweepOn ? float(w_sweep) * f_sweep_norm(sSweepType, f_nz(sAtrPen, 0.0)) : 0.0
     sc_bos_s := float(w_bos) * f_bos_norm(sBosHit, sBosLvl, close, sRecov, false)
-    [okS, qS, kS] = f_div_engine(ps1, ps2, rs1, rs2, s3p, s3rsi, false, is1, is2, s3ix)
-    sDivOk    := okS
-    sDivQ     := qS
-    sDivK     := kS
     sc_div_s  := float(w_divergence) * sDivQ
     float s_rN = sSweepOn ? f_rsi_rec(f_nz(sBestRsi,f_nz(s3rsi,100.0)), f_nz(s3rsi,100.0), false) : 0.0
     float s_pN = sSweepOn ? f_prc_rec(f_nz(sBestPrc,f_nz(s3p,0.0)),     f_nz(s3p,0.0), atrv, price_rec_cap, false) : 0.0
