@@ -1186,35 +1186,38 @@ int   tdSK = 0
 // peak: on the chart it produced a "3" sitting mid-fall at RSI 41.4.
 h3B = array.size(uP) >= 3
 h3S = array.size(tP) >= 3
-float pb3 = h3B ? f_lf(uP, 2) : na
-float rb3 = h3B ? f_lf(uR, 2) : na
-int   ib3 = h3B ? f_li(uI, 2) : na
-float ps3 = h3S ? f_lf(tP, 2) : na
-float rs3 = h3S ? f_lf(tR, 2) : na
-int   is3 = h3S ? f_li(tI, 2) : na
-float pb1 = array.size(uP) >= 1 ? f_lf(uP, 0) : na
-float rb1 = array.size(uR) >= 1 ? f_lf(uR, 0) : na
-int   ib1 = array.size(uI) >= 1 ? f_li(uI, 0) : na
-float pb2 = array.size(uP) >= 2 ? f_lf(uP, 1) : na
-float rb2 = array.size(uR) >= 2 ? f_lf(uR, 1) : na
-int   ib2 = array.size(uI) >= 2 ? f_li(uI, 1) : na
-float ps1 = array.size(tP) >= 1 ? f_lf(tP, 0) : na
-float rs1 = array.size(tR) >= 1 ? f_lf(tR, 0) : na
-int   is1 = array.size(tI) >= 1 ? f_li(tI, 0) : na
-float ps2 = array.size(tP) >= 2 ? f_lf(tP, 1) : na
-float rs2 = array.size(tR) >= 2 ? f_lf(tR, 1) : na
-int   is2 = array.size(tI) >= 2 ? f_li(tI, 1) : na
+float tdbp3 = h3B ? f_lf(uP, 2) : na
+float tdbr3 = h3B ? f_lf(uR, 2) : na
+int   tdbi3 = h3B ? f_li(uI, 2) : na
+float tdsp3 = h3S ? f_lf(tP, 2) : na
+float tdsr3 = h3S ? f_lf(tR, 2) : na
+int   tdsi3 = h3S ? f_li(tI, 2) : na
+// FIX v3.9f: pb1/pb2/rb1/... are ALREADY declared at the top of this scope (the
+// signal buffers). Re-declaring them is a hard compile error
+// ("'pb1' is already defined"). The triple detector uses its own names.
+float tdbp1 = array.size(uP) >= 1 ? f_lf(uP, 0) : na
+float tdbr1 = array.size(uR) >= 1 ? f_lf(uR, 0) : na
+int   tdbi1 = array.size(uI) >= 1 ? f_li(uI, 0) : na
+float tdbp2 = array.size(uP) >= 2 ? f_lf(uP, 1) : na
+float tdbr2 = array.size(uR) >= 2 ? f_lf(uR, 1) : na
+int   tdbi2 = array.size(uI) >= 2 ? f_li(uI, 1) : na
+float tdsp1 = array.size(tP) >= 1 ? f_lf(tP, 0) : na
+float tdsr1 = array.size(tR) >= 1 ? f_lf(tR, 0) : na
+int   tdsi1 = array.size(tI) >= 1 ? f_li(tI, 0) : na
+float tdsp2 = array.size(tP) >= 2 ? f_lf(tP, 1) : na
+float tdsr2 = array.size(tR) >= 2 ? f_lf(tR, 1) : na
+int   tdsi2 = array.size(tI) >= 2 ? f_li(tI, 1) : na
 
-[okTB, qTB, kTB] = f_tdiv(pb3, pb2, pb1, rb3, rb2, rb1, ib3, ib2, ib1, true)
-[okTS, qTS, kTS] = f_tdiv(ps3, ps2, ps1, rs3, rs2, rs1, is3, is2, is1, false)
+[okTB, qTB, kTB] = f_tdiv(tdbp3, tdbp2, tdbp1, tdbr3, tdbr2, tdbr1, tdbi3, tdbi2, tdbi1, true)
+[okTS, qTS, kTS] = f_tdiv(tdsp3, tdsp2, tdsp1, tdsr3, tdsr2, tdsr1, tdsi3, tdsi2, tdsi1, false)
 
 // one detection per pattern: keyed on the third pivot's bar index
-tdBNew := okTB and (na(tdBEvtBar) or tdB1I != tdBEvtBar) and not na(ib1)
-tdSNew := okTS and (na(tdSEvtBar) or tdS1I != tdSEvtBar) and not na(is1)
+tdBNew := okTB and (na(tdBEvtBar) or tdB1I != tdBEvtBar) and not na(tdbi1)
+tdSNew := okTS and (na(tdSEvtBar) or tdS1I != tdSEvtBar) and not na(tdsi1)
 if tdBNew
-    tdBEvtBar := ib1
+    tdBEvtBar := tdbi1
 if tdSNew
-    tdSEvtBar := is1
+    tdSEvtBar := tdsi1
 tdBQ := okTB ? qTB : 0.0
 tdBK := okTB ? kTB : 0
 tdSQ := okTS ? qTS : 0.0
@@ -1338,11 +1341,11 @@ bool sDivGate = (not div_require or sDivOk) and (not div_require_chain or divCha
 float bEvalRsi = f_nz(bBestRsi, f_nz(b3rsi, 0.0))
 float sEvalRsi = f_nz(sBestRsi, f_nz(s3rsi, 100.0))
 
-bool bRsiStruct = not na(rb1) and not na(rb2) and (bEvalRsi > rb1) and (rb1 > rb2)
-bool sRsiStruct = not na(rs1) and not na(rs2) and (sEvalRsi < rs1) and (rs1 < rs2)
+bool bRsiStruct = not na(tdbr1) and not na(tdbr2) and (bEvalRsi > tdbr1) and (tdbr1 > tdbr2)
+bool sRsiStruct = not na(tdsr1) and not na(tdsr2) and (sEvalRsi < tdsr1) and (tdsr1 < tdsr2)
 
-bool bLiftOk = not use_rsi_lift or (not na(rb1) and (bEvalRsi - rb1 >= min_rsi_lift_val))
-bool sLiftOk = not use_rsi_lift or (not na(rs1) and (rs1 - sEvalRsi >= min_rsi_lift_val))
+bool bLiftOk = not use_rsi_lift or (not na(tdbr1) and (bEvalRsi - tdbr1 >= min_rsi_lift_val))
+bool sLiftOk = not use_rsi_lift or (not na(tdsr1) and (tdsr1 - sEvalRsi >= min_rsi_lift_val))
 
 bool bZ3ok = f_zone_ok(1, bEvalRsi, pivot_cfg3)
 bool sZ3ok = f_zone_ok(0, sEvalRsi, pivot_cfg3)
@@ -1417,6 +1420,9 @@ if bFire
     bFrozenBos   := bBosHit
     b3rsi_frozen := b3rsi
     b3ix_frozen  := b3ix
+    // FIX v3.9f: these freeze the SINGLE-LEG divergence, which is scored from the
+    // GATED buffer (bP/sP). The bulk rename above had pointed them at the ungated
+    // triple buffer, which would have drawn the wrong line.
     rb2_frozen   := rb2
     rb1_frozen   := rb1
     ib2_frozen   := ib2
@@ -1430,15 +1436,15 @@ if bFire
     bDivChainFrozen := divChainB
     tdBQFrozen := tdBQ
     tdBKFrozen := tdBK
-    tdB1P := pb3
-    tdB1I := ib3
-    tdB1R := rb3
-    tdB2P := pb2
-    tdB2I := ib2
-    tdB2R := rb2
-    tdB3P := pb1
-    tdB3I := ib1
-    tdB3R := rb1
+    tdB1P := tdbp3
+    tdB1I := tdbi3
+    tdB1R := tdbr3
+    tdB2P := tdbp2
+    tdB2I := tdbi2
+    tdB2R := tdbr2
+    tdB3P := tdbp1
+    tdB3I := tdbi1
+    tdB3R := tdbr1
     while array.size(chFx) > 0
         array.shift(chFx)
     while array.size(chFy) > 0
@@ -1457,12 +1463,12 @@ if sFire
     sFrozenBos   := sBosHit
     s3rsi_frozen := s3rsi
     s3ix_frozen  := s3ix
-    rs2_frozen   := rs2
-    rs1_frozen   := rs1
-    is2_frozen   := is2
-    is1_frozen   := is1
-    ps2_frozen      := ps2
-    ps1_frozen      := ps1
+    rs2_frozen   := tdsr2
+    rs1_frozen   := tdsr1
+    is2_frozen   := tdsi2
+    is1_frozen   := tdsi1
+    ps2_frozen      := tdsp2
+    ps1_frozen      := tdsp1
     sDivP3_frozen   := s3p
     sDivI3_frozen   := s3ix
     sDivQFrozen     := sDivQ
@@ -1470,15 +1476,15 @@ if sFire
     sDivChainFrozen := divChainS
     tdSQFrozen := tdSQ
     tdSKFrozen := tdSK
-    tdS1P := ps3
-    tdS1I := is3
-    tdS1R := rs3
-    tdS2P := ps2
-    tdS2I := is2
-    tdS2R := rs2
-    tdS3P := ps1
-    tdS3I := is1
-    tdS3R := rs1
+    tdS1P := tdsp3
+    tdS1I := tdsi3
+    tdS1R := tdsr3
+    tdS2P := tdsp2
+    tdS2I := tdsi2
+    tdS2R := tdsr2
+    tdS3P := tdsp1
+    tdS3I := tdsi1
+    tdS3R := tdsr1
     while array.size(chFx) > 0
         array.shift(chFx)
     while array.size(chFy) > 0
@@ -1532,23 +1538,23 @@ var float dtB2R = na
 var int   dtB3I = na
 var float dtB3R = na
 
-if show_td and tdSNew and not na(is3) and lastTdDrawS != is1
-    lastTdDrawS := is1
-    dtS1I := is3
-    dtS1R := rs3
-    dtS2I := is2
-    dtS2R := rs2
-    dtS3I := is1
-    dtS3R := rs1
+if show_td and tdSNew and not na(tdsi3) and lastTdDrawS != tdsi1
+    lastTdDrawS := tdsi1
+    dtS1I := tdsi3
+    dtS1R := tdsr3
+    dtS2I := tdsi2
+    dtS2R := tdsr2
+    dtS3I := tdsi1
+    dtS3R := tdsr1
 
-if show_td and tdBNew and not na(ib3) and lastTdDrawB != ib1
-    lastTdDrawB := ib1
-    dtB1I := ib3
-    dtB1R := rb3
-    dtB2I := ib2
-    dtB2R := rb2
-    dtB3I := ib1
-    dtB3R := rb1
+if show_td and tdBNew and not na(tdbi3) and lastTdDrawB != tdbi1
+    lastTdDrawB := tdbi1
+    dtB1I := tdbi3
+    dtB1R := tdbr3
+    dtB2I := tdbi2
+    dtB2R := tdbr2
+    dtB3I := tdbi1
+    dtB3R := tdbr1
 
 // dashed help-lines make the three levels line up visually
 if show_td and not na(dtS3I) and not na(dtS1I)
@@ -1612,8 +1618,8 @@ if show_td and not na(dtB3I) and not na(dtB1I)
 //  guess. Open "Data Window" on the chart (the values appear there).
 plot(pL, "pivot len left",  display=display.data_window)
 plot(pR, "pivot len right", display=display.data_window)
-plot(ib1, "last bull pivot bar",  display=display.data_window)
-plot(is1, "last bear pivot bar",  display=display.data_window)
+plot(tdbi1, "last bull pivot bar",  display=display.data_window)
+plot(tdsi1, "last bear pivot bar",  display=display.data_window)
 plot(array.size(bP), "bull pivots stored", display=display.data_window)
 plot(array.size(sP), "bear pivots stored", display=display.data_window)
 plot(tdBQ, "bull triple quality", display=display.data_window)
@@ -1626,34 +1632,34 @@ plot(atrv, "ATR", display=display.data_window)
 if show_debug
     // the three stored bearish pivots
     if array.size(sP) >= 1
-        label.new(is1, rs1, "S3", xloc=xloc.bar_index, style=label.style_circle,
+        label.new(tdsi1, tdsr1, "S3", xloc=xloc.bar_index, style=label.style_circle,
              color=color.new(color.gray, 20), textcolor=color.white, size=size.tiny)
     if array.size(sP) >= 2
-        label.new(is2, rs2, "S2", xloc=xloc.bar_index, style=label.style_circle,
+        label.new(tdsi2, tdsr2, "S2", xloc=xloc.bar_index, style=label.style_circle,
              color=color.new(color.gray, 40), textcolor=color.white, size=size.tiny)
     if array.size(sP) >= 3
-        label.new(is3, rs3, "S1", xloc=xloc.bar_index, style=label.style_circle,
+        label.new(tdsi3, tdsr3, "S1", xloc=xloc.bar_index, style=label.style_circle,
              color=color.new(color.gray, 55), textcolor=color.white, size=size.tiny)
     if array.size(bP) >= 1
-        label.new(ib1, rb1, "B3", xloc=xloc.bar_index, style=label.style_circle,
+        label.new(tdbi1, tdbr1, "B3", xloc=xloc.bar_index, style=label.style_circle,
              color=color.new(color.gray, 20), textcolor=color.white, size=size.tiny)
     if array.size(bP) >= 2
-        label.new(ib2, rb2, "B2", xloc=xloc.bar_index, style=label.style_circle,
+        label.new(tdbi2, tdbr2, "B2", xloc=xloc.bar_index, style=label.style_circle,
              color=color.new(color.gray, 40), textcolor=color.white, size=size.tiny)
     if array.size(bP) >= 3
-        label.new(ib3, rb3, "B1", xloc=xloc.bar_index, style=label.style_circle,
+        label.new(tdbi3, tdbr3, "B1", xloc=xloc.bar_index, style=label.style_circle,
              color=color.new(color.gray, 55), textcolor=color.white, size=size.tiny)
 
     if barstate.islast
         string txt = "bear pivots: " + str.tostring(array.size(sP)) + "  bull pivots: " + str.tostring(array.size(bP)) + "\n"
         if array.size(sP) >= 3
-            txt += "RSI  " + str.tostring(rs3, "#.#") + " -> " + str.tostring(rs2, "#.#") + " -> " + str.tostring(rs1, "#.#") +
+            txt += "RSI  " + str.tostring(tdsr3, "#.#") + " -> " + str.tostring(tdsr2, "#.#") + " -> " + str.tostring(tdsr1, "#.#") +
                  "  (need DOWN " + str.tostring(tdiv_min_rsi, "#.#") + ")\n"
-            txt += "PRC  " + str.tostring(ps3, "#.####") + " -> " + str.tostring(ps2, "#.####") + " -> " + str.tostring(ps1, "#.####") +
+            txt += "PRC  " + str.tostring(tdsp3, "#.####") + " -> " + str.tostring(tdsp2, "#.####") + " -> " + str.tostring(tdsp1, "#.####") +
                  "  (need UP)\n"
-            txt += "legs " + str.tostring(is2 - is3) + " / " + str.tostring(is1 - is2) +
+            txt += "legs " + str.tostring(tdsi2 - tdsi3) + " / " + str.tostring(tdsi1 - tdsi2) +
                  "  (allowed " + str.tostring(tdiv_min_leg) + "-" + str.tostring(tdiv_max_leg) + ")" +
-                 "  span " + str.tostring(is1 - is3) + "/" + str.tostring(tdiv_max_span) + "\n"
+                 "  span " + str.tostring(tdsi1 - tdsi3) + "/" + str.tostring(tdiv_max_span) + "\n"
             txt += "quality " + str.tostring(tdSQ, "#.##")
         else
             txt += "not enough pivots yet - try a smaller Pivot Type"
