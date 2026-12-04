@@ -134,3 +134,20 @@ strategy/reports/test-levels.txt      all level/score tests passed
 3. اگر ورودی‌ای را در استراتژی تغییر داده‌اید، در اندیکاتور هم همان را بگذارید.
 
 وضعیت: `lint-panel.txt` → `ERROR=0 WARN=0 INFO=10` (HE `max_labels_count`/`max_bars_back` را به‌عنوان پارامتر می‌شناسد، فقط INFO است).
+
+### ۵-۵) خطای کامپایل پنل و اصلاح آن (v3.8c)
+
+```
+Cannot call 'f_mk' with argument 'st'='line.style_solid'.
+An argument of 'const string' type was used but a 'series int' is expected.
+```
+
+**علت:** در تعریف تابع کمکی، پارامتر استایل را `int st` نوشته بودم، در حالی که در Pine v5 آرگومان `style=` از نوع **string** است (`line.style_solid`, `line.style_dashed`, …). یک اشتباه تایپ در امضای تابع، خودش را در همهٔ ۵ فراخوانی نشان داد (پنج خطای «۶ مشکل» در ادیتور).
+
+**اصلاح:**
+```pine
+f_mk(int x1, float y1, int x2, float y2, color c, string st) =>
+    line.new(x1, y1, x2, y2, xloc=xloc.bar_index, color=c, width=lw, style=st)
+```
+
+**قاعدهٔ تازه در لینتر:** `PINE-STYLETYPE` — اگر آرگومان `style=` یک متغیر باشد که `int/float/bool` اعلان شده، خطای ERROR می‌دهد. با نسخهٔ شکسته تست شد و آن را می‌گیرد؛ فایل فعلی پاس می‌شود. (این همان کلاسی است که قبلاً از فیلتر رد شده بود، چون هیچ‌کدام از سه قاعدهٔ قبلی تایپ پارامترها را چک نمی‌کردند.)

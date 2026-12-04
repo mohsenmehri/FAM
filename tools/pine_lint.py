@@ -25,6 +25,8 @@ compiling or that silently ruin its results:
                    new scope ("Mismatched input 'end of line ...'")
   PINE-TUPLELOCAL  tuple declaration '[a, b] = f()' inside a local block
                    (Pine v5: "Cannot use tuple declaration in a local scope")
+  PINE-STYLETYPE   a *style* parameter typed 'int' (Pine wants 'string') or the
+                   other way round → "const string ... series int is expected"
 
 Usage:  python3 tools/pine_lint.py FILE.pine [--json]
 Exit:   0 when no ERROR, 1 otherwise.
@@ -530,6 +532,40 @@ def analyze(path: str, src: str) -> Report:
                     "tuple declaration inside a local block",
                     "Pine v5 only allows '[a, b] = f(...)' in the global scope; "
                     "move the call to column 0 and use the results inside the block.")
+
+    # 9a5. style parameters are strings (line.style_*, label.style_*, hline.style_*)
+    STY_BUILTIN = {
+        "line.new": "style",
+        "label.new": "style",
+        "box.new": "style",
+    }
+    for i, c in enumerate(code, start=1):
+        for fn, par in STY_BUILTIN.items():
+            if not re.search(rf"(?<![\w.]){re.escape(fn)}\s*\(", c):
+                continue
+            m = re.search(rf"\b{par}\s*=\s*([A-Za-z_][\w.]*)\s*[,)]", c)
+            if not m:
+                continue
+            val = m.group(1)
+            # a literal such as line.style_solid is fine; a variable is only fine
+            # if it was declared as a string
+            if "." in val or val in ("na",):
+                continue
+            # the most recent declaration wins (a parameter can be re-declared
+            # further down, e.g. inside a function signature)
+            decls = list(re.finditer(
+                rf"(?<![\w])(?:var\s+)?(int|string|float|bool)\s+{re.escape(val)}\b", src))
+            decl = decls[0] if decls else None
+            if decls:
+                # prefer a declaration that comes before this line
+                before = [d for d in decls if src.count("\n", 0, d.start()) < i]
+                if before:
+                    decl = before[-1]
+            if decl and decl.group(1) != "string":
+                rep.add(i, "PINE-STYLETYPE", "ERROR",
+                        f"{fn}({par}=...) receives '{val}' declared as {decl.group(1)}",
+                        "style arguments are strings in Pine v5 "
+                        "(line.style_solid / label.style_label_up / hline.style_dashed).")
 
     # 9. duplicate input titles
     titles = defaultdict(list)
