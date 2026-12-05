@@ -1,0 +1,505 @@
+//@version=5
+//══════════════════════════════════════════════════════════════════════════
+//   VA-RSI DIVERGENCE PANEL — v5.0
+//──────────────────────────────────────────────────────────────────────────
+//  The job of this pane: draw the SAME three peaks the strategy draws, at the
+//  same bar indices, with labels 1-2-3 sitting exactly on the pivots.
+//
+//  v5.0 replaces the hand-made rule of v4.0 with a copy of the strategy's own
+//  kernel, function for function:
+//
+//      strategy f_tdivQ()  ->  panel f_tdivQ()     (identical body)
+//      strategy triple scan -> panel triple scan    (identical loop)
+//      strategy tdBNew      ->  panel tdBNew        (identical event test)
+//      strategy peak buffer ->  panel peak buffer   (same gate, same cap 6)
+//
+//  What makes the two panes agree, in order of importance:
+//    a) the SAME pivot series and lengths (price pivots, Major = 8L/5R),
+//    b) the SAME buffers — and note that the triple reads the UNGATED buffers,
+//       tP/tR/tI and uP/uR/uI; the gated sP/bP pair feeds the single-divergence
+//       signal, not the triple, so it is not needed here at all,
+//    c) the same kernel and scan,
+//    d) the same event test.
+//
+//  v4.0 failed on (a): it detected pivots on the RSI series, so every peak was a
+//  different bar and no line could ever line up with the strategy's.
+//
+//  Drawing style is copied from the user's original 2.txt:
+//    * one straight line between two consecutive peaks, at the peak values,
+//    * a square label 1 / 2 / 3 ON each peak,
+//    * nothing else on the pane.
+//
+//  Anti-repaint: a peak enters the buffer only on a confirmed bar, and the RSI
+//  value is the one already stored with that peak — the live bar is never a
+//  vertex.
+//══════════════════════════════════════════════════════════════════════════
+
+indicator("VA-RSI Divergence Panel v5.0", overlay = false, max_labels_count = 500,
+     max_lines_count = 500, max_bars_back = 5000)
+
+//══════════════════════════════════════════════════════════════════
+//                          INPUTS
+//══════════════════════════════════════════════════════════════════
+//  Names and defaults are copied from the strategy so the two input panels read
+//  the same. If you change one here, change it there too — the panel is a
+//  mirror, and a mirror with different settings is worse than none.
+
+grpLevels = "Levels"
+grpVARSI  = "VA-RSI"
+grpPiv    = "Pivot Settings"
+grpTDiv   = "Triple Divergence (3 peaks)"
+grpDisp   = "Display"
+
+ll1 = input.int(30, "Oversold",   minval=0, maxval=100, group=grpLevels)
+mid = input.int(50, "Middle",     minval=0, maxval=100, group=grpLevels)
+hh1 = input.int(70, "Overbought", minval=0, maxval=100, group=grpLevels)
+
+rsi_length    = input.int(14,  "RSI Length",       minval=1, group=grpVARSI)
+varsi_atr_len = input.int(14,  "ATR Len (VA-RSI)", minval=1, group=grpVARSI)
+
+L                 = input.int(10,   "Left Pivot",  minval=1, group=grpPiv)
+pRight            = input.int(3,    "Right Pivot", minval=1, group=grpPiv)
+pivot_src         = input.string("Close (Body)", "Pivot Source",
+     options=["Wick (High/Low)","Close (Body)","HL2 (Median)","HLC3 (Typical)","OHLC4 (Weighted)"], group=grpPiv)
+pivot_type_price  = input.string("Major", "Pivot Type",
+     options=["Major","Mid Major","Minor","Super Minor","Custom"], group=grpPiv)
+tdiv_use      = input.bool(true,  "Detect the classic triple divergence", group=grpTDiv)
+tdiv_mode     = input.string("Regular", "Type", options=["Regular","Hidden","Both"], group=grpTDiv)
+tdiv_min_prc  = input.float(0.15, "Min price step per leg (xATR)", step=0.05, minval=0, group=grpTDiv)
+tdiv_min_rsi  = input.float(2.0,  "Min RSI step per leg", step=0.5, minval=0, group=grpTDiv)
+tdiv_min_leg  = input.int(3,     "Min bars between peaks", minval=1, maxval=100, group=grpTDiv)
+tdiv_max_leg  = input.int(150,   "Max bars between peaks", minval=5, maxval=1000, group=grpTDiv)
+tdiv_max_span = input.int(300,   "Max bars peak 1 - 3",    minval=10, maxval=2000, group=grpTDiv)
+tdiv_mono     = input.bool(true, "Every peak must beat the previous one", group=grpTDiv,
+     tooltip="OFF relaxes the rule to 'peak 1 vs peak 3 only'. On 1-minute gold the strict setting yields about 2.6 patterns per 900 bars; relaxed about 8.5.")
+tdiv_eq_atr   = input.float(0.05, "Equal-price tolerance (xATR)", step=0.01, minval=0, group=grpTDiv)
+tdiv_eq_rsi   = input.float(0.6,  "Equal-RSI tolerance", step=0.1, minval=0, group=grpTDiv)
+
+showBear  = input.bool(true, "Bearish triples (price up / RSI down)", group=grpDisp)
+showBull  = input.bool(true, "Bullish triples (price down / RSI up)", group=grpDisp)
+showLines = input.bool(true, "Divergence lines",  group=grpDisp)
+showNums  = input.bool(true, "Numbers 1-2-3 on the peaks", group=grpDisp)
+showVals  = input.bool(false, "RSI value under each number", group=grpDisp)
+lineW     = input.int(2, "Line width", minval=1, maxval=4, group=grpDisp)
+colBear   = input.color(#ff5252, "Bearish colour", group=grpDisp)
+colBull   = input.color(#18dbed, "Bullish colour", group=grpDisp)
+fillZones = input.bool(true, "Shade over/under zones", group=grpDisp)
+showTable = input.bool(true, "Status table", group=grpDisp)
+
+// Same buffer depth as the strategy (TD_BUFSZ = 6). Four candidate triples.
+int TD_BUFSZ = 6
+
+//══════════════════════════════════════════════════════════════════
+//             VA-RSI — identical formula to the strategy
+//══════════════════════════════════════════════════════════════════
+
+_av  = ta.atr(varsi_atr_len)
+_ch  = close - close[1]
+_ad  = _av > 0 ? _ch / _av : 0.0
+_g   = math.max(_ad, 0.0)
+_lo  = math.abs(math.min(_ad, 0.0))
+_ag  = ta.ema(_g, rsi_length)
+_al  = ta.ema(_lo, rsi_length)
+_r   = _al > 0 ? _ag / _al : 100.0
+rsi1 = 100.0 - (100.0 / (1.0 + _r))
+
+atrv = ta.atr(14)
+
+//══════════════════════════════════════════════════════════════════
+//                    PIVOT SETTINGS (as in the strategy)
+//══════════════════════════════════════════════════════════════════
+
+f_src_pair(_o) =>
+    _t = switch _o
+        "Wick (High/Low)" => high
+        "Close (Body)"    => close
+        "HL2 (Median)"    => hl2
+        "HLC3 (Typical)"  => hlc3
+        => ohlc4
+    _b = switch _o
+        "Wick (High/Low)" => low
+        "Close (Body)"    => close
+        "HL2 (Median)"    => hl2
+        "HLC3 (Typical)"  => hlc3
+        => ohlc4
+    [_t, _b]
+
+[pTS, pBS] = f_src_pair(pivot_src)
+
+// A plain switch keeps the length a "simple int"; ta.pivothigh rejects a series
+// length.
+pL = switch pivot_type_price
+    "Major"       => 8
+    "Mid Major"   => 5
+    "Minor"       => 3
+    "Super Minor" => 2
+    => L
+pR = switch pivot_type_price
+    "Major"       => 5
+    "Mid Major"   => 3
+    "Minor"       => 2
+    "Super Minor" => 2
+    => pRight
+
+//══════════════════════════════════════════════════════════════════
+//                   PIVOT DETECTION (on price)
+//══════════════════════════════════════════════════════════════════
+//  The pivots are PRICE pivots. That is what the strategy uses, and matching it
+//  is the whole point: the labels have to land on the same bars the strategy
+//  put its lines on. The RSI is read AT those bars.
+
+tPiv = ta.pivothigh(pTS, pL, pR)
+bPiv = ta.pivotlow (pBS, pL, pR)
+
+f_lastI(array<int> a, int d) =>
+    array.size(a) == 0 ? d : array.get(a, array.size(a) - 1)
+
+f_lf(array<float> a, int n) =>
+    array.size(a) > n ? array.get(a, array.size(a) - 1 - n) : na
+
+f_li(array<int> a, int n) =>
+    array.size(a) > n ? array.get(a, array.size(a) - 1 - n) : na
+
+// Same helper as the strategy: push and cap.
+f_pushN(array<float> pA, array<float> rA, array<int> iA, float p, float r, int bi, int cap) =>
+    array.push(pA, p)
+    array.push(rA, r)
+    array.push(iA, bi)
+    if array.size(pA) > cap
+        array.shift(pA)
+    if array.size(rA) > cap
+        array.shift(rA)
+    if array.size(iA) > cap
+        array.shift(iA)
+
+// Ungated buffers that feed the triple detector, exactly as in the strategy
+// (cap TD_BUFSZ). NOTE: the strategy calls these tP/tR/tI and uP/uR/uI, where
+// "t" holds the HIGH pivots and "u" the LOW pivots — the naming is confusing but
+// it is what the strategy does, and matching it bar for bar is the goal.
+//   tP/tR/tI  <- bearish source (RSI high pivots)
+//   uP/uR/uI  <- bullish source (RSI low pivots)
+var array<float> tP = array.new_float()
+var array<float> tR = array.new_float()
+var array<int>   tI = array.new_int()
+var array<float> uP = array.new_float()
+var array<float> uR = array.new_float()
+var array<int>   uI = array.new_int()
+
+// Anti-repaint + dedupe: ta.pivothigh repeats the same pivot on several bars, so
+// the bar index is compared before storing. barstate.isconfirmed keeps the live
+// bar out of the buffer.
+bool isNewTPivU = not na(tPiv) and (bar_index[pR] != f_lastI(tI, -1))
+bool isNewBPivU = not na(bPiv) and (bar_index[pR] != f_lastI(uI, -1))
+
+if barstate.isconfirmed and bar_index > pR and isNewTPivU
+    f_pushN(tP, tR, tI, pTS[pR], rsi1[pR], bar_index[pR], TD_BUFSZ)
+if barstate.isconfirmed and bar_index > pR and isNewBPivU
+    f_pushN(uP, uR, uI, pBS[pR], rsi1[pR], bar_index[pR], TD_BUFSZ)
+
+//══════════════════════════════════════════════════════════════════
+//   f_tdivQ — VERBATIM copy of the strategy's kernel
+//══════════════════════════════════════════════════════════════════
+//  Every constant, every branch and every tolerance is the same as the
+//  strategy's. tools/test_panel_match.py compares this body against the
+//  strategy's body line by line and fails if they ever drift apart.
+//
+//  No return type: Pine forbids one on a user function.
+
+f_tdivQ(float p1, float p2, float p3, float r1, float r2, float r3, int i1, int i2, int i3, bool isBull) =>
+    float q = 0.0
+    if tdiv_use and atrv > 0 and not (na(p1) or na(p2) or na(p3) or na(r1) or na(r2) or na(r3) or na(i1) or na(i2) or na(i3)) and i1 < i2 and i2 < i3
+        float stepP = tdiv_min_prc * atrv
+        int   leg1  = i2 - i1
+        int   leg2  = i3 - i2
+        if leg1 >= tdiv_min_leg and leg1 <= tdiv_max_leg and leg2 >= tdiv_min_leg and leg2 <= tdiv_max_leg and (i3 - i1) <= tdiv_max_span
+            float dP21 = isBull ? (p1 - p2) : (p2 - p1)
+            float dP32 = isBull ? (p2 - p3) : (p3 - p2)
+            float dR21 = isBull ? (r2 - r1) : (r1 - r2)
+            float dR32 = isBull ? (r3 - r2) : (r2 - r3)
+            float eqP  = tdiv_eq_atr * atrv
+            float eqR  = tdiv_eq_rsi
+            bool  prReg = dP21 >= -eqP and dP32 >= -eqP and (dP21 > 0 or dP32 > 0)
+            bool  rsReg = dR21 >= -eqR and dR32 >= -eqR and (dR21 > 0 or dR32 > 0)
+            bool  prHid = -dP21 >= -eqP and -dP32 >= -eqP and (dP21 < 0 or dP32 < 0)
+            bool  rsHid = -dR21 >= -eqR and -dR32 >= -eqR and (dR21 < 0 or dR32 < 0)
+            if not tdiv_mono
+                float dP31 = isBull ? (p1 - p3) : (p3 - p1)
+                float dR31 = isBull ? (r3 - r1) : (r1 - r3)
+                prReg := dP31 > -eqP and dP31 != 0.0
+                rsReg := dR31 >  eqR
+                prHid := dP31 <  eqP and dP31 != 0.0
+                rsHid := dR31 < -eqR
+            int kind = 0
+            if (tdiv_mode == "Regular" or tdiv_mode == "Both") and prReg and rsReg
+                kind := 1
+            else if (tdiv_mode == "Hidden" or tdiv_mode == "Both") and prHid and rsHid
+                kind := 2
+            if kind != 0
+                float pStr = stepP > 0 ? math.min(1.0, math.min(math.abs(dP21), math.abs(dP32)) / stepP) : 1.0
+                float rStr = tdiv_min_rsi > 0 ? math.min(1.0, math.min(math.abs(dR21), math.abs(dR32)) / tdiv_min_rsi) : 1.0
+                q := 0.5 * pStr + 0.5 * rStr
+                bool clean = (dP21 > eqP and dP32 > eqP and dR21 > eqR and dR32 > eqR) or (dP21 < -eqP and dP32 < -eqP and dR21 < -eqR and dR32 < -eqR)
+                if not clean
+                    q := q * 0.85
+                if kind == 2
+                    q := q * 0.7
+                q := math.min(1.0, math.max(0.0, q))
+    q
+
+//══════════════════════════════════════════════════════════════════
+//        TRIPLE SCAN — same loop, same order, same buffers
+//══════════════════════════════════════════════════════════════════
+//  The strategy walks the buffer newest-first and takes the FIRST window that
+//  scores. The loop condition `bestB < 0` does the stopping, because Pine has no
+//  `break`.
+
+float tdBQ = 0.0
+int   tdBK = 0
+float tdSQ = 0.0
+int   tdSK = 0
+
+int   bestB = -1
+int   bestS = -1
+float qB    = 0.0
+float qS    = 0.0
+if array.size(uP) >= 3
+    for k = 0 to array.size(uP) - 3
+        int a1 = array.size(uP) - 1 - k
+        int a2 = a1 - 1
+        int a3 = a2 - 1
+        if bestB < 0
+            float qq = f_tdivQ(array.get(uP, a3), array.get(uP, a2), array.get(uP, a1), array.get(uR, a3), array.get(uR, a2), array.get(uR, a1), array.get(uI, a3), array.get(uI, a2), array.get(uI, a1), true)
+            if qq > 0.0
+                bestB := a1
+                qB    := qq
+if array.size(tP) >= 3
+    for k = 0 to array.size(tP) - 3
+        int c1 = array.size(tP) - 1 - k
+        int c2 = c1 - 1
+        int c3 = c2 - 1
+        if bestS < 0
+            float qq2 = f_tdivQ(array.get(tP, c3), array.get(tP, c2), array.get(tP, c1), array.get(tR, c3), array.get(tR, c2), array.get(tR, c1), array.get(tI, c3), array.get(tI, c2), array.get(tI, c1), false)
+            if qq2 > 0.0
+                bestS := c1
+                qS    := qq2
+
+bool okTB = bestB >= 0
+bool okTS = bestS >= 0
+int  kTB  = okTB ? 1 : 0
+int  kTS  = okTS ? 1 : 0
+
+// The winning triple, published under the same names as the strategy.
+int   winB1 = okTB ? bestB - 2 : na
+int   winB2 = okTB ? bestB - 1 : na
+int   winB3 = okTB ? bestB     : na
+int   winS1 = okTS ? bestS - 2 : na
+int   winS2 = okTS ? bestS - 1 : na
+int   winS3 = okTS ? bestS     : na
+float tdbp1 = okTB ? array.get(uP, winB3) : na
+float tdbp2 = okTB ? array.get(uP, winB2) : na
+float tdbp3 = okTB ? array.get(uP, winB1) : na
+float tdbr1 = okTB ? array.get(uR, winB3) : na
+float tdbr2 = okTB ? array.get(uR, winB2) : na
+float tdbr3 = okTB ? array.get(uR, winB1) : na
+int   tdbi1 = okTB ? array.get(uI, winB3) : na
+int   tdbi2 = okTB ? array.get(uI, winB2) : na
+int   tdbi3 = okTB ? array.get(uI, winB1) : na
+float tdsp1 = okTS ? array.get(tP, winS3) : na
+float tdsp2 = okTS ? array.get(tP, winS2) : na
+float tdsp3 = okTS ? array.get(tP, winS1) : na
+float tdsr1 = okTS ? array.get(tR, winS3) : na
+float tdsr2 = okTS ? array.get(tR, winS2) : na
+float tdsr3 = okTS ? array.get(tR, winS1) : na
+int   tdsi1 = okTS ? array.get(tI, winS3) : na
+int   tdsi2 = okTS ? array.get(tI, winS2) : na
+int   tdsi3 = okTS ? array.get(tI, winS1) : na
+
+//══════════════════════════════════════════════════════════════════
+//   THE EVENT — the same test the strategy uses to draw its lines
+//══════════════════════════════════════════════════════════════════
+//  THIS is the piece that was missing. The strategy only draws when
+//      okTB and barstate.isconfirmed and tdbi1 == bar_index[pR]
+//  i.e. on the exact bar that DISCOVERED the third pivot, and only once per
+//  pattern (dedupe on the third pivot's index).
+//
+//  Copying this test — rather than "draw whenever a pattern exists" — is what
+//  makes a line appear in this pane on exactly the bars where a line appears on
+//  the price chart. It also stops the pane from redrawing an old pattern on
+//  every new bar, which is what the previous version did.
+
+var int tdBEvtBar = na
+var int tdSEvtBar = na
+
+var bool  tdBNew = false
+var bool  tdSNew = false
+
+tdBNew := okTB and barstate.isconfirmed and tdbi1 == bar_index[pR] and (na(tdBEvtBar) or tdBEvtBar != tdbi1)
+tdSNew := okTS and barstate.isconfirmed and tdsi1 == bar_index[pR] and (na(tdSEvtBar) or tdSEvtBar != tdsi1)
+if tdBNew
+    tdBEvtBar := tdbi1
+if tdSNew
+    tdSEvtBar := tdsi1
+
+tdBQ := qB
+tdBK := okTB ? kTB : 0
+tdSQ := qS
+tdSK := okTS ? kTS : 0
+
+//══════════════════════════════════════════════════════════════════
+//                  RSI LINE + ZONES (before drawing)
+//══════════════════════════════════════════════════════════════════
+
+plot(rsi1, "VA-RSI", color=color.new(color.blue, 0), linewidth=2)
+hline(ll1, "Oversold",   color=color.new(color.gray, 60), linestyle=hline.style_dashed)
+hline(hh1, "Overbought", color=color.new(color.gray, 60), linestyle=hline.style_dashed)
+hline(mid, "Middle",     color=color.new(color.gray, 80), linestyle=hline.style_dotted)
+
+p1z = plot(fillZones ? hh1 : na, "zone top",  display=display.none)
+p2z = plot(fillZones ? 100 : na, "100",       display=display.none)
+fill(p1z, p2z, color=color.new(#ff5252, 92), title="Overbought zone")
+p3z = plot(fillZones ? ll1 : na, "zone bottom", display=display.none)
+p4z = plot(fillZones ? 0 : na,   "0",         display=display.none)
+fill(p3z, p4z, color=color.new(#18dbed, 92), title="Oversold zone")
+
+//══════════════════════════════════════════════════════════════════
+//                          DRAWING
+//══════════════════════════════════════════════════════════════════
+//  Copied from the strategy's own drawing block so the two charts look the same.
+//  The RSI value of each peak is taken from the buffer (tdbr*/tdsr*), which is
+//  the RSI at that exact pivot bar. That is what puts label 1/2/3 exactly ON the
+//  pivot instead of somewhere nearby.
+
+var int   dtB1I = na
+var int   dtB2I = na
+var int   dtB3I = na
+var int   dtS1I = na
+var int   dtS2I = na
+var int   dtS3I = na
+var float dtB1R = na
+var float dtB2R = na
+var float dtB3R = na
+var float dtS1R = na
+var float dtS2R = na
+var float dtS3R = na
+
+var line  bl1 = na
+var line  bl2 = na
+var line  ul1 = na
+var line  ul2 = na
+var label bLb1 = na
+var label bLb2 = na
+var label bLb3 = na
+var label uLb1 = na
+var label uLb2 = na
+var label uLb3 = na
+
+if showBull and tdSNew and not na(tdsi3)
+    dtB1I := tdsi3
+    dtB1R := tdsr3
+    dtB2I := tdsi2
+    dtB2R := tdsr2
+    dtB3I := tdsi1
+    dtB3R := tdsr1
+    if showLines
+        if not na(bl1)
+            line.delete(bl1)
+        if not na(bl2)
+            line.delete(bl2)
+        bl1 := line.new(dtB1I, dtB1R, dtB2I, dtB2R, xloc=xloc.bar_index, color=colBull, width=lineW)
+        bl2 := line.new(dtB2I, dtB2R, dtB3I, dtB3R, xloc=xloc.bar_index, color=colBull, width=lineW)
+    if showNums
+        if not na(bLb1)
+            label.delete(bLb1)
+        if not na(bLb2)
+            label.delete(bLb2)
+        if not na(bLb3)
+            label.delete(bLb3)
+        bLb1 := label.new(dtB1I, dtB1R, "1", xloc=xloc.bar_index, style=label.style_label_up,
+             color=colBull, textcolor=color.black, size=size.small)
+        bLb2 := label.new(dtB2I, dtB2R, "2", xloc=xloc.bar_index, style=label.style_label_up,
+             color=colBull, textcolor=color.black, size=size.small)
+        bLb3 := label.new(dtB3I, dtB3R, "3", xloc=xloc.bar_index, style=label.style_label_up,
+             color=colBull, textcolor=color.black, size=size.small)
+    if showVals
+        label.new(dtB1I, dtB1R, str.tostring(dtB1R, "#.#"), xloc=xloc.bar_index,
+             style=label.style_label_down, color=color.new(color.gray, 70), textcolor=color.white, size=size.tiny)
+        label.new(dtB2I, dtB2R, str.tostring(dtB2R, "#.#"), xloc=xloc.bar_index,
+             style=label.style_label_down, color=color.new(color.gray, 70), textcolor=color.white, size=size.tiny)
+        label.new(dtB3I, dtB3R, str.tostring(dtB3R, "#.#"), xloc=xloc.bar_index,
+             style=label.style_label_down, color=color.new(color.gray, 70), textcolor=color.white, size=size.tiny)
+
+if showBear and tdBNew and not na(tdbi3)
+    dtS1I := tdbi3
+    dtS1R := tdbr3
+    dtS2I := tdbi2
+    dtS2R := tdbr2
+    dtS3I := tdbi1
+    dtS3R := tdbr1
+    if showLines
+        if not na(ul1)
+            line.delete(ul1)
+        if not na(ul2)
+            line.delete(ul2)
+        ul1 := line.new(dtS1I, dtS1R, dtS2I, dtS2R, xloc=xloc.bar_index, color=colBear, width=lineW)
+        ul2 := line.new(dtS2I, dtS2R, dtS3I, dtS3R, xloc=xloc.bar_index, color=colBear, width=lineW)
+    if showNums
+        if not na(uLb1)
+            label.delete(uLb1)
+        if not na(uLb2)
+            label.delete(uLb2)
+        if not na(uLb3)
+            label.delete(uLb3)
+        uLb1 := label.new(dtS1I, dtS1R, "1", xloc=xloc.bar_index, style=label.style_label_down,
+             color=colBear, textcolor=color.white, size=size.small)
+        uLb2 := label.new(dtS2I, dtS2R, "2", xloc=xloc.bar_index, style=label.style_label_down,
+             color=colBear, textcolor=color.white, size=size.small)
+        uLb3 := label.new(dtS3I, dtS3R, "3", xloc=xloc.bar_index, style=label.style_label_down,
+             color=colBear, textcolor=color.white, size=size.small)
+    if showVals
+        label.new(dtS1I, dtS1R, str.tostring(dtS1R, "#.#"), xloc=xloc.bar_index,
+             style=label.style_label_up, color=color.new(color.gray, 70), textcolor=color.white, size=size.tiny)
+        label.new(dtS2I, dtS2R, str.tostring(dtS2R, "#.#"), xloc=xloc.bar_index,
+             style=label.style_label_up, color=color.new(color.gray, 70), textcolor=color.white, size=size.tiny)
+        label.new(dtS3I, dtS3R, str.tostring(dtS3R, "#.#"), xloc=xloc.bar_index,
+             style=label.style_label_up, color=color.new(color.gray, 70), textcolor=color.white, size=size.tiny)
+
+//══════════════════════════════════════════════════════════════════
+//                        STATUS TABLE
+//══════════════════════════════════════════════════════════════════
+//  Readable diagnostics: if the pane is empty, this table says why.
+
+if showTable and barstate.islast
+    var table tb = table.new(position.top_right, 1, 6, border_width=1,
+         bgcolor=color.new(color.black, 12), border_color=color.new(color.gray, 40))
+    string sVer = "v5.0  |  mirrors the strategy"
+    string sBuf = "peaks buffered: bear-src " + str.tostring(array.size(tP)) + " / bull-src " + str.tostring(array.size(uP)) +
+                  "  (cap " + str.tostring(TD_BUFSZ) + ")"
+    string sRule = (tdiv_mono ? "strict: every peak beats the last" : "relaxed: peak 1 vs peak 3") +
+                   "   legs " + str.tostring(tdiv_min_leg) + "-" + str.tostring(tdiv_max_leg)
+    string sLast = na(tdBEvtBar) and na(tdSEvtBar) ? "no pattern yet" :
+                   "last bear #" + str.tostring(tdBEvtBar) + "  last bull #" + str.tostring(tdSEvtBar)
+    string sB = okTB ? "BEAR ready q" + str.tostring(qB, "#.##") + "  RSI " + str.tostring(tdbr3, "#.#") + ">" + str.tostring(tdbr2, "#.#") + ">" + str.tostring(tdbr1, "#.#") : "BEAR: no triple in buffer"
+    string sU = okTS ? "BULL ready q" + str.tostring(qS, "#.##") + "  RSI " + str.tostring(tdsr3, "#.#") + "<" + str.tostring(tdsr2, "#.#") + "<" + str.tostring(tdsr1, "#.#") : "BULL: no triple in buffer"
+    table.cell(tb, 0, 0, sVer,  text_color=color.white, text_size=size.small)
+    table.cell(tb, 0, 1, sBuf,  text_color=color.silver, text_size=size.small)
+    table.cell(tb, 0, 2, sRule, text_color=color.silver, text_size=size.small)
+    table.cell(tb, 0, 3, sLast, text_color=color.yellow, text_size=size.small)
+    table.cell(tb, 0, 4, sB,    text_color=okTB ? colBear : color.gray, text_size=size.small)
+    table.cell(tb, 0, 5, sU,    text_color=okTS ? colBull : color.gray, text_size=size.small)
+
+//══════════════════════════════════════════════════════════════════
+//                       ALERTS + DATA WINDOW
+//══════════════════════════════════════════════════════════════════
+
+alertcondition(tdBNew, "Panel BEAR triple", "VA-RSI panel: bearish triple divergence (same event as the strategy)")
+alertcondition(tdSNew, "Panel BULL triple", "VA-RSI panel: bullish triple divergence (same event as the strategy)")
+
+plotshape(tdBNew, "bear event", shape.triangledown, location.top,    color=colBear, size=size.tiny)
+plotshape(tdSNew, "bull event", shape.triangleup,   location.bottom, color=colBull, size=size.tiny)
+
+plot(array.size(tP), "bear source pivots", display=display.data_window)
+plot(array.size(uP), "bull source pivots", display=display.data_window)
+plot(tdBQ, "bear quality", display=display.data_window)
+plot(tdSQ, "bull quality", display=display.data_window)
+plot(tdbi1, "winning bear peak bar", display=display.data_window)
+plot(tdsi1, "winning bull peak bar", display=display.data_window)

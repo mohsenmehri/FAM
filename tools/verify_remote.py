@@ -21,7 +21,7 @@ import sys
 
 FILES = [
     "strategy/MT5_VARSI_v3.9.pine",
-    "strategy/VA-RSI-Divergence-Panel-v4.pine",
+    "strategy/VA-RSI-Divergence-Panel-v5.pine",
 ]
 REPO = "mohsenmehri/FAM"
 BRANCH = sys.argv[1] if len(sys.argv) > 1 else "arena/d376385e-fam"
