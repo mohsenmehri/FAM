@@ -32,7 +32,7 @@
 //@version=6
 strategy(
   title                 = "Wolf Math-Scalp v1.0 [φ · sin/cos · |x| · VWAP]",
-  shorttitle            = "Wolf MathScalp v1",
+  shorttitle            = "WolfMath1",
   overlay               = true,
   initial_capital       = 10000,
   currency              = currency.USD,
@@ -185,8 +185,8 @@ float  i_maxLev    = input.float(25.0, "Max Leverage (× Equity)", minval = 1.0,
 bool   i_useDayLim = input.bool(false, "Enable Daily Loss Circuit Breaker", group = GRP_RSK)
 float  i_maxDayPct = input.float(3.0,  "Max Daily Loss (% Day Start Eq)", minval = 0.5, maxval = 15.0, step = 0.5, group = GRP_RSK)
 bool   i_useDate   = input.bool(false, "Enable Custom Backtest Window", group = GRP_RSK)
-int    i_tStart    = input.time(timestamp("2021-01-01T00:00:00Z"), "Start Time (UTC)", group = GRP_RSK)
-int    i_tEnd      = input.time(timestamp("2030-01-01T00:00:00Z"), "End Time (UTC)",   group = GRP_RSK)
+int    i_tStart    = input.time(timestamp("2021-01-01T00:00:00"), "Start Time (UTC)", group = GRP_RSK)
+int    i_tEnd      = input.time(timestamp("2030-01-01T00:00:00"), "End Time (UTC)",   group = GRP_RSK)
 
 string GRP_VIS = "🎨 9. Visuals & Quant Telemetry HUD"
 bool   i_showNoise = input.bool(true,  "Show Zarattini Noise-Area Bands", group = GRP_VIS)
@@ -801,7 +801,7 @@ fill(pe, pt, color = color.new(#00E676, 86), title = "Active Target Zone")
 // Crisp signal badges (with tooltip carrying full mathematical context)
 if i_showLbl and sigLblDir != 0
     color bCol = sigLblDir == 1 ? color.new(#00C853, 10) : color.new(#D50000, 10)
-    string tip = sigLblTxt + "\nσ_TOD: " + str.tostring(todSig * 10000.0, "#.1") + " bps" +
+    string tip = sigLblTxt + "\nσ_TOD: " + str.tostring(todSig * 10000.0, "0.0") + " bps" +
       "\nIMP ΔP: " + str.tostring(impNorm, "#.##") + "×√m·ATR" +
       "\nsin(φ): " + str.tostring(sinPhi, "#.##") + " | lead: " + str.tostring(sinLead, "#.##") +
       "\nZ_21 (L1): " + str.tostring(z21, "#.##") + " | ER_13: " + str.tostring(er13, "#.##") +
@@ -870,10 +870,10 @@ if barstate.islast and i_hudMode != "Off"
     table.cell(hud, 1, 1, (engStr == "" ? "NONE" : str.trim(engStr)) + " · " + tfWarn, text_color = isIntradayOk ? cGold : cRed, text_size = sz, text_halign = text.align_right)
 
     table.cell(hud, 0, 2, "Net Profit | PF", text_color = cLbl, text_size = sz, text_halign = text.align_left)
-    table.cell(hud, 1, 2, (netUsd >= 0 ? "+" : "") + "$" + str.tostring(netUsd, "#,##0") + " (" + (netPct >= 0 ? "+" : "") + str.tostring(netPct, "#.1") + "%) | " + str.tostring(pf, "#.##"), text_color = netUsd >= 0 ? cGrn : cRed, text_size = sz, text_halign = text.align_right)
+    table.cell(hud, 1, 2, (netUsd >= 0 ? "+" : "") + "$" + str.tostring(netUsd, "#,##0") + " (" + (netPct >= 0 ? "+" : "") + str.tostring(netPct, "0.0") + "%) | " + str.tostring(pf, "0.00"), text_color = netUsd >= 0 ? cGrn : cRed, text_size = sz, text_halign = text.align_right)
 
     table.cell(hud, 0, 3, "Trades | WR | DD", text_color = cLbl, text_size = sz, text_halign = text.align_left)
-    table.cell(hud, 1, 3, str.tostring(nTot) + " | " + str.tostring(wr, "#.1") + "% | -" + str.tostring(ddPct, "#.1") + "%", text_color = cVal, text_size = sz, text_halign = text.align_right)
+    table.cell(hud, 1, 3, str.tostring(nTot) + " | " + str.tostring(wr, "0.0") + "% | -" + str.tostring(ddPct, "0.0") + "%", text_color = cVal, text_size = sz, text_halign = text.align_right)
 
     table.cell(hud, 0, 4, "Comm Paid | AvgHold", text_color = cLbl, text_size = sz, text_halign = text.align_left)
     table.cell(hud, 1, 4, "$" + str.tostring(totCommUsd, "#,##0.0") + " | " + str.tostring(avgHold, "#") + " min", text_color = cGold, text_size = sz, text_halign = text.align_right)
@@ -883,7 +883,7 @@ if barstate.islast and i_hudMode != "Off"
     table.cell(hud, 1, 5, mtfTxt, text_color = f_biasCol(d1Bias == h1Bias ? d1Bias : 0), text_size = sz, text_halign = text.align_right)
 
     table.cell(hud, 0, 6, "σ_TOD |C/O−1| (k)", text_color = cLbl, text_size = sz, text_halign = text.align_left)
-    string sigTxt = todSig > 0 ? (str.tostring(todSig * 10000.0, "#.1") + " bps (×" + str.tostring(cfgKZar, "#.###") + ", d=" + str.tostring(slotSeen) + ")") : ("Warmup " + str.tostring(slotSeen) + "/" + str.tostring(i_todMinDay) + "d")
+    string sigTxt = todSig > 0 ? (str.tostring(todSig * 10000.0, "0.0") + " bps (×" + str.tostring(cfgKZar, "#.###") + ", d=" + str.tostring(slotSeen) + ")") : ("Warmup " + str.tostring(slotSeen) + "/" + str.tostring(i_todMinDay) + "d")
     table.cell(hud, 1, 6, sigTxt, text_color = todSig > 0 ? cCyan : cGold, text_size = sz, text_halign = text.align_right)
 
     string posStr = posSize == 0 ? ("FLAT (ZAR " + str.tostring(zarDayCnt) + "/" + str.tostring(cfgZarMaxD) + " today)") : (actTag + (actDir == 1 ? " LONG" : " SHORT") + " · " + str.tostring((bar_index - actEntBar) * tfMin, "#") + "m")
