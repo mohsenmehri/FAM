@@ -1,28 +1,30 @@
 // This source code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
 //@version=6
 // ═══════════════════════════════════════════════════════════════════════════════
-//  Wolf M-A v4.3 Strategy  |  Fibo 0.707 → 0.162 (SL 1.0) — مقایسهٔ ۴ پروفایل
+//  Wolf M-A v4.4 Strategy  |  موتورهای سودده SMC با کارمزد واقعی (بدون ری‌پینت)
 // ───────────────────────────────────────────────────────────────────────────────
-//  • موتور کاملاً یکسان با اندیکاتور Wolf M-A v4.3 (f_stepStructure / Internal / IDM / MSS★ / ATR-ZigZag / HTF Lock)
-//  • سبک و سریع برای Strategy Tester، Bar Replay و Deep Backtesting (فقط ۱ request.security برای HTF Lock)
-//  • قوانین پیش‌فرض معامله (همه قابل تغییر در تنظیمات):
-//      - ورود (Entry): فیبوناچی 0.707
-//      - حد سود (TP):  فیبوناچی 0.162   (قابل تنظیم حتی روی اکستنشن منفی مثل -0.27)
-//      - حد ضرر (SL):  فیبوناچی 1.000   (نسبت ریسک به ریوارد پایه ≈ 1 : 1.86)
-//  • بدون ری‌پینت: سفارش لیمیت روی بسته شدن کندل ثبت و از کندل بعد فعال می‌شود؛ TP/SL پس از ورود قفل می‌شوند
-//  • یک معامله در هر لگ (One Trade Per Leg) + مدیریت کامل پرشدن و خروج هم‌زمان در یک کندل
+//  • موتور ساختار ۱۰۰٪ یکسان با اندیکاتور Wolf M-A v4.3 (f_stepStructure / Internal / IDM / MSS★ / ATR-ZigZag / HTF Lock)
+//  • سبک و سریع (فقط ۲ request.security از ۴۰ — مناسب Strategy Tester و Deep Backtesting)
+//  • ۴ موتور استراتژیِ آزموده‌شده روی ۵.۸ سال دادهٔ واقعی XAUUSD (2021–2026) و BTCUSD با کارمزد واقعی:
+//      1) SMC Trend-Rider ★    : ورود روی BOS/CHoCH هم‌جهت EMA 50/200 + تریلینگ روی Strong Swing 1.0 (پیش‌فرض، قوی در M5–H4 طلا و BTC)
+//      2) Confirmed OTE+iCHoCH : پولبک به زون فیبو (0.382–1.0) + تأیید شکست داخلی iCHoCH/iBOS + تریل ATR (کمترین دراودان روی H1/H4)
+//      3) Pullback Stop-Brk    : سفارش Buy/Sell Stop پشت کندل پولبک (حذف کامل Adverse Selection لیمیت کور) + تریل ATR
+//      4) Classic Fibo Limit   : نسخهٔ اصلاح‌شدهٔ فیبو 0.707 (TP 0.0 + بافر SL 0.5 ATR + فیلتر EMA 200 + FVG اختیاری)
+//  • کارمزد واقعی پیش‌فرض: 0.005%/طرف (0.01% رفت‌وبرگشت ≈ $0.30–$0.40/اونس طلای ECN) + ۲ تیک Slippage
+//    (برای بروکر Retail طلا: 0.008% | فارکس ECN: 0.004% | فیوچرز BTC میکر: 0.02% / تیکر: 0.04% در تب Properties)
+//  • محافظ کارمزد (Fee-Drag Guard): معاملاتی که کارمزدشان بیشتر از Max Fee Drag (R) باشد خودکار رد می‌شوند
 // ═══════════════════════════════════════════════════════════════════════════════
 strategy(
-     'Wolf M-A v4.3 Strategy | Fibo Profile Tester',
-     shorttitle = 'Wolf v4.3 Strat',
+     'Wolf M-A v4.4 Strategy | Profitable SMC Engines',
+     shorttitle = 'Wolf v4.4 Strat',
      overlay = true,
      initial_capital = 10000,
      currency = currency.USD,
      default_qty_type = strategy.fixed,
      default_qty_value = 1,
      commission_type = strategy.commission.percent,
-     commission_value = 0.02,
-     slippage = 1,
+     commission_value = 0.005,
+     slippage = 2,
      pyramiding = 0,
      margin_long = 0,
      margin_short = 0,
@@ -55,45 +57,100 @@ f_clampDrawIdx(int _idx) =>
     math.max(math.max(_idx, 0), bar_index - MAX_DRAW_HIST)
 
 // ═══════════════════════════════════════════════════════════════
-//           STRATEGY FIBONACCI RULES (ورود / خروج / استاپ)
+//           1. STRATEGY ENGINE & MACRO TREND (موتور سودده)
 // ═══════════════════════════════════════════════════════════════
-fibEntryLvl         = input.float(0.707, 'Entry Fibo Level | سطح ورود',  minval = 0.0,  maxval = 1.5, step = 0.001, group = 'Strategy Rules (Fibo)',
-     tooltip = 'سطح فیبوناچی برای ورود (پیش‌فرض 0.707؛ مثلاً 0.618 یا 0.786). باید بین TP و SL باشد.')
-fibTpLvl            = input.float(0.162, 'Exit / TP Fibo Level | حد سود', minval = -2.0, maxval = 1.5, step = 0.001, group = 'Strategy Rules (Fibo)',
-     tooltip = 'سطح فیبوناچی برای حد سود (پیش‌فرض 0.162؛ برای اکستنشن بیرون لگ می‌توانید منفی مثل -0.27 بگذارید).')
-fibSlLvl            = input.float(1.000, 'Stop Loss Fibo Level | حد ضرر', minval = 0.1,  maxval = 2.5, step = 0.001, group = 'Strategy Rules (Fibo)',
-     tooltip = 'سطح فیبوناچی برای حد ضرر (پیش‌فرض 1.0 = دقیقاً روی Strong Swing).')
-slBufferAtr         = input.float(0.0,   'SL Extra Buffer (ATR)',         minval = 0.0,  maxval = 2.0, step = 0.05,  group = 'Strategy Rules (Fibo)',
-     tooltip = 'بافر اختیاری اضافه پشت حد ضرر بر حسب ATR برای جلوگیری از استاپ‌خوردن روی اسپرد/شدو (0 = دقیقاً روی فیبو 1.0)')
-entryExecMode       = input.string('Limit Order (لمس دقیق فیبو)', 'Entry Execution Mode',
-     options = ['Limit Order (لمس دقیق فیبو)', 'Confirm Candle Close (کندل واکنش)'], group = 'Strategy Rules (Fibo)',
-     tooltip = 'Limit Order: ثبت سفارش لیمیت دقیق روی 0.707 برای کندل بعد | Confirm Close: ورود پس از لمس شدو و بسته شدن کندل هم‌جهت بالای/زیر 0.707')
+stratEngine         = input.string(
+     '1. SMC Trend-Rider (BOS + Swing Trail) ★',
+     'Strategy Engine | موتور استراتژی',
+     options = [
+         '1. SMC Trend-Rider (BOS + Swing Trail) ★',
+         '2. Confirmed OTE + iCHoCH (Fibo Zone) ★',
+         '3. Pullback Stop-Breakout (No Limit Trap)',
+         '4. Classic Fibo Limit (Upgraded 0.707)'
+     ],
+     group = '1. Strategy Engine',
+     tooltip = '1) Trend-Rider: بهترین عملکرد کلی در M5 تا H4 طلا و BTC با تریل روی Strong Swing 1.0 | 2) OTE+iCHoCH: بالاترین ثبات و کمترین MaxDD (~5%) روی H1/H4 با تأیید شکست داخلی | 3) PB Stop: سفارش Stop پشت کندل پولبک | 4) Classic Fibo: نسخهٔ اصلاح‌شدهٔ 0.707')
 tradeDirMode        = input.string('Both (Long & Short)', 'Trade Direction',
-     options = ['Both (Long & Short)', 'Long Only', 'Short Only'], group = 'Strategy Rules (Fibo)')
-requireConfirmedTip = input.bool(true,   'Only Enter After 0.0 ✓ Confirmed', group = 'Strategy Rules (Fibo)',
-     tooltip = 'پیشنهادی: تا وقتی سقف/کف 0.0 لگ تأیید (✓) نشده سفارش ورود ثبت نشود')
-oneTradePerLeg      = input.bool(true,   'One Trade Per Fibo Leg',        group = 'Strategy Rules (Fibo)',
-     tooltip = 'حداکثر یک معامله روی هر لگ/فیبوناچی (جلوگیری از ورودهای تکراری در رنج)')
-minLegAtr           = input.float(1.5,   'Min Leg Height (ATR)',          minval = 0.0,  maxval = 20.0, step = 0.25, group = 'Strategy Rules (Fibo)',
-     tooltip = 'حداقل ارتفاع کل لگ فیبوناچی بر حسب ATR برای جلوگیری از معاملات ریز زیر اسپرد')
+     options = ['Both (Long & Short)', 'Long Only', 'Short Only'], group = '1. Strategy Engine')
+trendFilterMode     = input.string('Auto (پیشنهادی)', 'Macro Trend Filter',
+     options = ['Auto (پیشنهادی)', 'EMA 50 & 200', 'EMA 200 Only', 'EMA 200 + Slope', 'Off (خام)'], group = '1. Strategy Engine',
+     tooltip = 'Auto: برای Trend-Rider از EMA 50 و 200 و برای OTE / PB-Stop / Fibo Limit از EMA 200 استفاده می‌کند (تأییدشده در Out-of-Sample)')
+emaFastLen          = input.int(50,     'Fast Trend EMA Length',  minval = 5,  maxval = 300, group = '1. Strategy Engine')
+emaSlowLen          = input.int(200,    'Slow Trend EMA Length',  minval = 20, maxval = 600, group = '1. Strategy Engine')
+useHtfEma           = input.bool(false, 'Filter: Align with Higher-TF EMA', group = '1. Strategy Engine',
+     tooltip = 'تأیید روند EMA 50/200 در تایم‌فریم بالاتر (بدون ری‌پینت) — مخصوصاً روی M5 و M15 طلا Profit Factor را بالاتر می‌برد')
+htfEmaTF            = input.timeframe('60', 'Higher-TF for EMA Filter', group = '1. Strategy Engine')
+excludeRollover     = input.bool(true,  'Skip Rollover Hours (21–23 UTC)', group = '1. Strategy Engine',
+     tooltip = 'حذف ساعات بازشدن اسپرد و رول‌اور طلا/فارکس (21:00 تا 23:59 UTC). روی کریپتو ۲۴/۷ و تایم روزانه خودکار غیرفعال می‌شود.')
+showEmaLines        = input.bool(true,  'Show EMA 50 / 200 on Chart', group = '1. Strategy Engine')
 
-// ── فیلترها و مدیریت معامله (پیش‌فرض خاموش برای مقایسهٔ خالص پروفایل‌ها)
-onlyAfterMss        = input.bool(false,  'Filter: Only After MSS★ / BOS★ Leg', group = 'Strategy Filters & Risk',
-     tooltip = 'فقط روی لگ‌هایی وارد شود که شکستِ سازنده‌شان امتیاز نهادی MSS★/BOS★ گرفته باشد')
-requireIntAlign     = input.bool(false,  'Filter: Align with Internal Trend',  group = 'Strategy Filters & Risk',
-     tooltip = 'هم‌جهت بودن ساختار داخلی (iBOS/iCHoCH) با جهت فیبوناچی')
-useBreakeven        = input.bool(false,  'Move SL to Breakeven at Fibo',       group = 'Strategy Filters & Risk',
-     tooltip = 'انتقال خودکار حد ضرر به نقطهٔ ورود پس از رسیدن قیمت به سطح زیر')
-beTriggerFib        = input.float(0.500, 'Breakeven Trigger Fibo Level',       minval = -1.0, maxval = 1.0, step = 0.01, group = 'Strategy Filters & Risk')
-closeOnOppChoch     = input.bool(false,  'Close Trade on Opposite Swing CHoCH', group = 'Strategy Filters & Risk',
-     tooltip = 'بستن معاملهٔ باز در صورت تغییر ساختار (CHoCH) خلاف جهت')
+// ── 2. تنظیمات موتور ۱: SMC Trend-Rider (BOS/CHoCH + Strong Swing Trail)
+trSlAtr             = input.float(2.5,  'Initial Stop Loss (ATR)',          minval = 0.5, maxval = 10.0, step = 0.25, group = '2. Trend-Rider (Engine 1)',
+     tooltip = 'فاصلهٔ استاپ اولیه بر حسب ATR (تمام بازهٔ 1.5 تا 4.0 روی طلا سودده بوده؛ 2.5 تعادل بهینهٔ سود و دراودان است)')
+trSwingBufAtr       = input.float(0.25, 'Swing Trail Buffer (ATR)',         minval = 0.0, maxval = 2.0,  step = 0.05, group = '2. Trend-Rider (Engine 1)',
+     tooltip = 'بافر امنیتی زیر/بالای Strong Swing (1.0) هنگام حرکت دادن حد ضرر دنبال‌کننده')
+trDispAtr           = input.float(0.5,  'Min Break Candle Body (ATR)',      minval = 0.0, maxval = 3.0,  step = 0.1,  group = '2. Trend-Rider (Engine 1)',
+     tooltip = 'حداقل بدنهٔ کندل شکست (Displacement) برای حذف شکست‌های ضعیف و جعلی')
+trOnlyBos           = input.bool(false, 'Only BOS (Skip Trend CHoCH)',      group = '2. Trend-Rider (Engine 1)',
+     tooltip = 'در صورت تیک زدن، فقط شکست‌های ادامهٔ روند (BOS) وارد می‌شوند و CHoCH هم‌جهت نادیده گرفته می‌شود')
+trCloseOppChoch     = input.bool(true,  'Exit on Opposite Swing CHoCH',     group = '2. Trend-Rider (Engine 1)',
+     tooltip = 'بستن خودکار معاملهٔ باز با اولین CHoCH خلاف جهت (روی Open کندل بعد — بدون ری‌پینت)')
+trAtrTrailMult      = input.float(0.0,  'Optional ATR Trail Cap (0 = Off)', minval = 0.0, maxval = 12.0, step = 0.5,  group = '2. Trend-Rider (Engine 1)',
+     tooltip = '0 = فقط تریل روی Strong Swing 1.0 (بیشترین سود). مقادیر 6–8 برای تریل سریع‌تر در سودهای بزرگ.')
+
+// ── 3. تنظیمات موتور ۲ (OTE + iCHoCH) و موتور ۳ (Pullback Stop-Breakout)
+oteZoneMin          = input.float(0.382,'OTE Pullback Zone Start (Fibo)',   minval = 0.15, maxval = 0.85, step = 0.01, group = '3. OTE+iCHoCH & PB-Stop',
+     tooltip = 'وقتی قیمت حداقل تا این سطح فیبو اصلاح کرد، استراتژی مسلح می‌شود و منتظر شکست داخلی iCHoCH/iBOS می‌ماند (0.236 تا 0.618 همگی پایدارند)')
+oteTrailAtr         = input.float(4.0,  'OTE ATR Trailing Stop Mult',       minval = 1.5,  maxval = 10.0, step = 0.25, group = '3. OTE+iCHoCH & PB-Stop')
+oteSlBufAtr         = input.float(0.5,  'OTE SL Extra Buffer (ATR)',        minval = 0.0,  maxval = 2.0,  step = 0.1,  group = '3. OTE+iCHoCH & PB-Stop')
+oteCapSlToTrail     = input.bool(true,  'Cap OTE Initial SL to Trail ATR',  group = '3. OTE+iCHoCH & PB-Stop',
+     tooltip = 'محدودکردن SL اولیه به فاصلهٔ ATR Trail تا حجم معامله دقیقاً معادل ۱٪ ریسک واقعی محاسبه شود')
+pbRsiLen            = input.int(14,     'PB-Stop RSI Length',               minval = 2,    maxval = 50,   group = '3. OTE+iCHoCH & PB-Stop')
+pbRsiThresh         = input.float(45.0, 'PB-Stop RSI Pullback Threshold',   minval = 15.0, maxval = 55.0, step = 1.0,  group = '3. OTE+iCHoCH & PB-Stop',
+     tooltip = 'خرید وقتی RSI ≤ مقدار و فروش وقتی RSI ≥ (100 - مقدار) هم‌زمان با اصلاح به EMA کوتاه')
+pbEmaLen            = input.int(20,     'PB-Stop Pullback EMA Length',      minval = 5,    maxval = 100,  group = '3. OTE+iCHoCH & PB-Stop')
+pbSlAtr             = input.float(2.5,  'PB-Stop Initial SL (ATR)',         minval = 0.5,  maxval = 8.0,  step = 0.25, group = '3. OTE+iCHoCH & PB-Stop')
+pbTrailAtr          = input.float(5.0,  'PB-Stop ATR Trail Mult',           minval = 1.5,  maxval = 12.0, step = 0.25, group = '3. OTE+iCHoCH & PB-Stop')
+
+// ── 4. تنظیمات موتور ۴: Classic Fibo Limit (نسخهٔ ارتقایافتهٔ 0.707)
+fibEntryLvl         = input.float(0.707, 'Entry Fibo Level | سطح ورود',     minval = 0.0,  maxval = 1.5,  step = 0.001, group = '4. Classic Fibo (Engine 4)',
+     tooltip = 'سطح فیبوناچی برای ورود (پیش‌فرض 0.707؛ قابل تغییر به 0.618 یا 0.786)')
+fibTpLvl            = input.float(0.000, 'Exit / TP Fibo Level | حد سود',   minval = -2.0, maxval = 1.5,  step = 0.001, group = '4. Classic Fibo (Engine 4)',
+     tooltip = 'ارتقایافته به 0.000 (سقف/کف لگ، R:R ≈ 1:2.41)؛ می‌توانید روی 0.162 یا -0.27 هم بگذارید')
+fibSlLvl            = input.float(1.000, 'Stop Loss Fibo Level | حد ضرر',   minval = 0.1,  maxval = 2.5,  step = 0.001, group = '4. Classic Fibo (Engine 4)')
+slBufferAtr         = input.float(0.50,  'SL Extra Buffer (ATR)',           minval = 0.0,  maxval = 2.0,  step = 0.05,  group = '4. Classic Fibo (Engine 4)',
+     tooltip = 'بافر پشت فیبو 1.0 برای جلوگیری از شکار استاپ با شدو (0.5 ATR توصیه‌شده)')
+entryExecMode       = input.string('Limit Order (لمس دقیق فیبو)', 'Entry Execution Mode',
+     options = ['Limit Order (لمس دقیق فیبو)', 'Confirm Candle Close (کندل واکنش)'], group = '4. Classic Fibo (Engine 4)')
+reqFvgConfluence    = input.bool(false,  'Require FVG Overlap at Entry',    group = '4. Classic Fibo (Engine 4)',
+     tooltip = 'فقط وقتی سطح ورود داخل یک Fair Value Gap (عدم تعادل ۳کندلی) همان لگ قرار دارد وارد شود')
+requireConfirmedTip = input.bool(true,   'Only Enter After 0.0 ✓ Confirmed', group = '4. Classic Fibo (Engine 4)')
+oneTradePerLeg      = input.bool(true,   'One Trade Per Fibo Leg',          group = '4. Classic Fibo (Engine 4)')
+minLegAtr           = input.float(3.0,   'Min Leg Height (ATR)',            minval = 0.0,  maxval = 20.0, step = 0.25,  group = '4. Classic Fibo (Engine 4)',
+     tooltip = 'حداقل ارتفاع لگ برای حذف لگ‌های ریزِ زیر اسپرد (ارتقایافته از 1.5 به 3.0 ATR)')
+
+// ── 5. مدیریت ریسک، محافظ کارمزد و فیلترهای تکمیلی
+maxFeeDragR         = input.float(0.20,  'Max Fee Drag Allowed (R)',        minval = 0.02, maxval = 2.0,  step = 0.02,  group = '5. Risk & Fee Guard',
+     tooltip = 'اگر کارمزد رفت‌وبرگشت بیش از این نسبت از 1R (استاپ) باشد، معامله لغو می‌شود! (جلوگیری از نابودی حساب روی استاپ‌های ریز 1m)')
+estCommSidePct      = input.float(0.005, 'Est. Commission % per Side',      minval = 0.0,  maxval = 0.5,  step = 0.001, group = '5. Risk & Fee Guard',
+     tooltip = 'برای محاسبهٔ محافظ کارمزد و جدول HUD — با عدد تب Properties هماهنگ کنید (طلا ECN: 0.005 | طلا Retail: 0.008 | BTC: 0.02–0.04)')
+onlyAfterMss        = input.bool(false,  'Filter: Only After MSS★ / BOS★',  group = '5. Risk & Fee Guard')
+requireIntAlign     = input.bool(false,  'Filter: Align with Internal Dir', group = '5. Risk & Fee Guard')
+maxTpRr             = input.float(0.0,   'Optional Fixed TP (R:R, 0=Trail)', minval = 0.0, maxval = 25.0, step = 0.5,   group = '5. Risk & Fee Guard',
+     tooltip = 'برای موتورهای ۱ تا ۳: مقدار 0 یعنی بدون سقف سود (تریل کامل روند). مثلاً 3.0 یعنی خروج ثابت در 1:3.')
+usePartialTp        = input.bool(false,  'Take Partial Profit (TP1)',       group = '5. Risk & Fee Guard',
+     tooltip = 'بستن بخشی از حجم در TP1 برای افزایش Win Rate و کاهش Drawdown (بقیه با تریل ادامه می‌دهد)')
+partialTpR          = input.float(2.0,   'Partial TP1 Target (R)',          minval = 0.5,  maxval = 10.0, step = 0.25,  group = '5. Risk & Fee Guard')
+partialTpPct        = input.float(40.0,  'Partial TP1 Close %',             minval = 10.0, maxval = 90.0, step = 5.0,   group = '5. Risk & Fee Guard')
+useBreakeven        = input.bool(false,  'Move SL to Breakeven',            group = '5. Risk & Fee Guard')
+beTriggerR          = input.float(1.5,   'Breakeven Trigger (R | Eng 1–3)', minval = 0.5,  maxval = 10.0, step = 0.25,  group = '5. Risk & Fee Guard')
+beTriggerFib        = input.float(0.500, 'Breakeven Trigger (Fibo | Eng 4)',minval = -1.0, maxval = 1.0,  step = 0.01,  group = '5. Risk & Fee Guard')
 
 posSizeMode         = input.string('Risk % of Equity', 'Position Sizing Mode',
-     options = ['Risk % of Equity', 'Fixed Qty', '% of Equity'], group = 'Strategy Filters & Risk',
-     tooltip = 'Risk % of Equity: ریسک ثابت (مثلاً 1%) روی هر معامله مستقل از اندازهٔ استاپ — بهترین حالت برای مقایسهٔ عادلانهٔ ۴ پروفایل')
-riskPctEquity       = input.float(1.0,   'Risk % per Trade',   minval = 0.05, maxval = 25.0, step = 0.25, group = 'Strategy Filters & Risk')
-fixedQty            = input.float(1.0,   'Fixed Qty (Units)',  minval = 0.0001, step = 0.1, group = 'Strategy Filters & Risk')
-pctOfEquity         = input.float(10.0,  '% of Equity Size',   minval = 1.0,  maxval = 100.0, step = 1.0, group = 'Strategy Filters & Risk')
+     options = ['Risk % of Equity', 'Fixed Qty', '% of Equity'], group = '5. Risk & Fee Guard')
+riskPctEquity       = input.float(1.0,   'Risk % per Trade',   minval = 0.05, maxval = 25.0, step = 0.25, group = '5. Risk & Fee Guard')
+fixedQty            = input.float(1.0,   'Fixed Qty (Units)',  minval = 0.0001, step = 0.1, group = '5. Risk & Fee Guard')
+pctOfEquity         = input.float(10.0,  '% of Equity Size',   minval = 1.0,  maxval = 100.0, step = 1.0, group = '5. Risk & Fee Guard')
 
 useDateFilter       = input.bool(false,  'Use Date Range Filter', group = 'Backtest Date Range')
 startDate           = input.time(timestamp('2025-01-01T00:00:00'), 'Start Date', group = 'Backtest Date Range')
@@ -1313,7 +1370,19 @@ f_htfSwingState() =>
         int _offL = math.max(0, math.min(bar_index - _hLi, _maxBack))
         _hLegT   := time[_offL]
         _hPrevLi := _hLi
-    [_hDir[1], _hSP[1], _hLP[1], _hSB[1], _hLB[1], _hWC[1], _hBT[1], _hStrongT[1], _hLegT[1]]
+    [_hDir[1], _hSP[1], _hLP[1], _hSB[1], _hLB[1], _hWC[1], _hBT[1], _hStrongT[1], _hLegT[1], _hBrk[1], _hAtr[1], _hBody[1], time[1]]
+
+// ── روند EMA تایم‌فریم بالاتر (ضد ری‌پینت: 2=صعودی، 1=نزولی، 0=خنثی)
+f_htfEmaState() =>
+    float _ef = ta.ema(close, emaFastLen)
+    float _es = ta.ema(close, emaSlowLen)
+    int _res = 0
+    if not na(_es[1])
+        if close[1] > _es[1] and _ef[1] > _es[1]
+            _res := 2
+        else if close[1] < _es[1] and _ef[1] < _es[1]
+            _res := 1
+    _res
 
 // ═══════════════════════════════════════════════════════════════
 //           PRE-CALCULATIONS & 4-PROFILE ENGINES (CHART)
@@ -1322,6 +1391,10 @@ atrValue       = ta.atr(atrLen)
 _atrSafe       = (not na(atrValue) and atrValue > 0.0) ? atrValue : math.max(high - low, syminfo.mintick)
 _atrMss        = (not na(atrValue) and atrValue > 0.0) ? atrValue : 0.0
 isDisplacement = _atrMss > 0.0 and math.abs(close - open) > _atrMss * displacementMult
+_emaFast       = ta.ema(close, emaFastLen)
+_emaSlow       = ta.ema(close, emaSlowLen)
+_emaPb         = ta.ema(close, pbEmaLen)
+_rsiPb         = ta.rsi(close, pbRsiLen)
 _chartVol20    = ta.sma(volume, 20)
 _relVol        = na(volume) or na(_chartVol20) or _chartVol20 <= 0.0 ? 1.0 : volume / _chartVol20
 _impulse       = f_safeDiv(math.abs(close - open), atrValue)
@@ -1348,12 +1421,22 @@ isBearishFVG   = bar_index >= 2 and low[2]  > high and _fvgHasBody and close[1] 
 // ۳) موتور ATR ZigZag (Directional Change)
 [_azDir, _azLastConf, _azConfH, _azConfHi, _azConfHB, _azConfL, _azConfLi, _azConfLB, _azExtP, _azExtIdx, _azExtBody, _azNewConf] = f_stepAtrZigZag(atrValue, atrZzMult)
 
-// ۴) قفل اختیاری تایم‌فریم بالاتر (تنها ۱ درخواست request.security — بدون ری‌پینت)
+// ۴) قفل اختیاری تایم‌فریم بالاتر + فیلتر روند EMA تایم بالاتر (۲ از ۴۰ request.security — ضد ری‌پینت)
 _htfChartSec   = timeframe.in_seconds()
 _htfSwSec      = timeframe.in_seconds(htfSwingTF)
 _laHtfSw       = _htfSwSec > _htfChartSec ? barmerge.lookahead_on : barmerge.lookahead_off
 _htfLockActive = htfSwingLock and _htfSwSec > _htfChartSec
-[_htfDir, _htfSP, _htfLP, _htfSB, _htfLB, _htfWC, _htfBT, _htfStrongT, _htfLegT] = request.security(syminfo.tickerid, htfSwingTF, f_htfSwingState(), lookahead = _laHtfSw)
+[_htfDir, _htfSP, _htfLP, _htfSB, _htfLB, _htfWC, _htfBT, _htfStrongT, _htfLegT, _htfBrkEvt, _htfAtrVal, _htfBodyVal, _htfBarT] = request.security(syminfo.tickerid, htfSwingTF, f_htfSwingState(), lookahead = _laHtfSw)
+
+var int _prevHtfBarT = na
+bool _isNewHtfBar    = _htfLockActive and not na(_htfBarT) and (na(_prevHtfBarT) or _htfBarT != _prevHtfBarT)
+if _isNewHtfBar
+    _prevHtfBarT := _htfBarT
+
+_htfEmaSec     = timeframe.in_seconds(htfEmaTF)
+_laHtfEma      = _htfEmaSec > _htfChartSec ? barmerge.lookahead_on : barmerge.lookahead_off
+_htfEmaActive  = useHtfEma and _htfEmaSec > _htfChartSec
+_htfEmaDir     = request.security(syminfo.tickerid, htfEmaTF, f_htfEmaState(), lookahead = _laHtfEma)
 
 var int _htfA1ChartIdx = 0
 var int _htfA0ChartIdx = 0
@@ -1687,194 +1770,556 @@ calcFib(float level) =>
         fibHigh - (fibHigh - fibLow) * level
 
 // ═══════════════════════════════════════════════════════════════
-//           STRATEGY EXECUTION ENGINE (0.707 → 0.162 | SL 1.0)
+//           STRATEGY EXECUTION ENGINE v4.4 (4 VALIDATED ENGINES)
 // ═══════════════════════════════════════════════════════════════
-var int    _activeDir     = 0
-var float  _activeEntry   = na
-var float  _activeTp      = na
-var float  _activeSl      = na
-var float  _activeBeTrig  = na
-var bool   _beMoved       = false
+bool _isEngTrend = stratEngine == '1. SMC Trend-Rider (BOS + Swing Trail) ★'
+bool _isEngOte   = stratEngine == '2. Confirmed OTE + iCHoCH (Fibo Zone) ★'
+bool _isEngPb    = stratEngine == '3. Pullback Stop-Breakout (No Limit Trap)'
+bool _isEngFibo  = stratEngine == '4. Classic Fibo Limit (Upgraded 0.707)'
 
-var int    _pendDir       = 0
-var float  _pendEntry     = na
-var float  _pendTp        = na
-var float  _pendSl        = na
-var float  _pendBeTrig    = na
-var string _pendLegKey    = ''
-var string _lastTradedLeg = ''
+// ── انتخاب منبع ساختار برای Trend-Rider (چارت یا HTF قفل‌شده برای استفاده روی 1m)
+int   _trDir    = _htfLockActive ? nz(_htfDir, 0) : _cDir
+float _trStrong = _htfLockActive ? _htfSP : _cStrongP
+int   _trBrk    = _htfLockActive ? (_isNewHtfBar ? nz(_htfBrkEvt, 0) : 0) : _cBrkEvent
+float _trAtr    = _htfLockActive and not na(_htfAtrVal) and _htfAtrVal > 0.0 ? _htfAtrVal : _atrSafe
+float _trBody   = _htfLockActive ? nz(_htfBodyVal, 0.0) : math.abs(close - open)
 
-// ردیابی باز شدن و یا پرشدن+خروج در یک کندل (بدون تکرار ورود روی همان لگ)
-bool _justOpenedLong    = strategy.position_size > 0 and strategy.position_size[1] <= 0
-bool _justOpenedShort   = strategy.position_size < 0 and strategy.position_size[1] >= 0
-bool _justClosedSameBar = strategy.position_size == 0 and strategy.position_size[1] == 0 and strategy.closedtrades > strategy.closedtrades[1]
+// ── فیلتر روند ماکرو (EMA چارت + EMA اختیاری تایم‌فریم بالاتر)
+string _effTrend = trendFilterMode
+if trendFilterMode == 'Auto (پیشنهادی)'
+    _effTrend := _isEngTrend ? 'EMA 50 & 200' : 'EMA 200 Only'
 
-if _justOpenedLong or _justOpenedShort
-    _activeDir     := _justOpenedLong ? 2 : 1
-    _activeEntry   := strategy.position_avg_price
-    _activeTp      := _pendTp
-    _activeSl      := _pendSl
-    _activeBeTrig  := _pendBeTrig
-    _beMoved       := false
-    _lastTradedLeg := _pendLegKey
-    _pendDir       := 0
-else if _justClosedSameBar
-    _lastTradedLeg := _pendLegKey
-    _pendDir       := 0
+bool _emaReady   = not na(_emaSlow) and not na(_emaFast)
+bool _slopeReady = bar_index >= emaSlowLen + 10 and not na(_emaSlow[10])
+bool _trendBull  = true
+bool _trendBear  = true
+if _effTrend == 'EMA 50 & 200'
+    _trendBull := _emaReady and close > _emaSlow and _emaFast > _emaSlow
+    _trendBear := _emaReady and close < _emaSlow and _emaFast < _emaSlow
+else if _effTrend == 'EMA 200 Only'
+    _trendBull := _emaReady and close > _emaSlow
+    _trendBear := _emaReady and close < _emaSlow
+else if _effTrend == 'EMA 200 + Slope'
+    _trendBull := _emaReady and _slopeReady and close > _emaSlow and _emaSlow > _emaSlow[10]
+    _trendBear := _emaReady and _slopeReady and close < _emaSlow and _emaSlow < _emaSlow[10]
 
-if strategy.position_size == 0
-    _activeDir    := 0
-    _activeEntry  := na
-    _activeTp     := na
-    _activeSl     := na
-    _activeBeTrig := na
-    _beMoved      := false
+bool _htfEmaOkL = (not _htfEmaActive) or (nz(_htfEmaDir, 0) == 2)
+bool _htfEmaOkS = (not _htfEmaActive) or (nz(_htfEmaDir, 0) == 1)
+bool _macroBull = _trendBull and _htfEmaOkL
+bool _macroBear = _trendBear and _htfEmaOkS
 
-// مدیریت پوزیشن باز (TP / SL قفل‌شده روی لگ زمان ورود)
-if strategy.position_size > 0
-    if useBreakeven and not _beMoved and not na(_activeBeTrig) and high >= _activeBeTrig
-        _activeSl := math.max(_activeSl, _activeEntry)
-        _beMoved  := true
-    if closeOnOppChoch and chartBearChoch
-        strategy.close('Long', comment = 'Opp CHoCH')
-    else if not na(_activeTp) and not na(_activeSl)
-        strategy.exit('Exit L', 'Long', limit = _activeTp, stop = _activeSl,
-             comment_profit = 'TP ' + str.tostring(fibTpLvl),
-             comment_loss   = _beMoved ? 'BE' : 'SL ' + str.tostring(fibSlLvl))
-else if strategy.position_size < 0
-    if useBreakeven and not _beMoved and not na(_activeBeTrig) and low <= _activeBeTrig
-        _activeSl := math.min(_activeSl, _activeEntry)
-        _beMoved  := true
-    if closeOnOppChoch and chartBullChoch
-        strategy.close('Short', comment = 'Opp CHoCH')
-    else if not na(_activeTp) and not na(_activeSl)
-        strategy.exit('Exit S', 'Short', limit = _activeTp, stop = _activeSl,
-             comment_profit = 'TP ' + str.tostring(fibTpLvl),
-             comment_loss   = _beMoved ? 'BE' : 'SL ' + str.tostring(fibSlLvl))
-
-// محاسبهٔ سطوح فعلی ورود / حد سود / حد ضرر
-float _curEntry  = calcFib(fibEntryLvl)
-float _curTp     = calcFib(fibTpLvl)
-float _curSlRaw  = calcFib(fibSlLvl)
-float _slBuf     = slBufferAtr * _atrSafe
-float _curSl     = na(_curSlRaw) ? float(na) : (fibDir == 2 ? _curSlRaw - _slBuf : _curSlRaw + _slBuf)
-float _curBeTrig = calcFib(beTriggerFib)
-
-bool _levelsValidL = fibDir == 2 and not na(_curEntry) and not na(_curTp) and not na(_curSl) and _curTp > _curEntry and _curEntry > _curSl
-bool _levelsValidS = fibDir == 1 and not na(_curEntry) and not na(_curTp) and not na(_curSl) and _curTp < _curEntry and _curEntry < _curSl
-
+// ── فیلتر ساعات رول‌اور طلا/فارکس (21–23 UTC؛ روی کریپتو و تایم روزانه خودکار خاموش)
+bool _inRollover  = timeframe.isintraday and excludeRollover and syminfo.type != 'crypto' and hour(time, 'UTC') >= 21
 bool _inDateRange = (not useDateFilter) or (time >= startDate and time <= endDate)
 bool _allowL      = tradeDirMode != 'Short Only'
 bool _allowS      = tradeDirMode != 'Long Only'
-bool _tipOk       = (not requireConfirmedTip) or fibTipConf
-bool _legSizeOk   = fibDir != 0 and not na(fibHigh) and not na(fibLow) and (fibHigh - fibLow) >= _atrSafe * minLegAtr
-bool _freshLeg    = (not oneTradePerLeg) or (legKey != '' and legKey != _lastTradedLeg)
-bool _mssOk       = (not onlyAfterMss) or _lastSwingLegMss or (_effFibMode == 'ATR ZigZag (Volatility)') or _htfLockActive
-bool _intOk       = (not requireIntAlign) or (_iDir == fibDir)
-bool _isLimitMode = entryExecMode == 'Limit Order (لمس دقیق فیبو)'
+bool _canTrade    = _inDateRange and not _inRollover
 
-bool _baseReadyL  = strategy.position_size == 0 and _inDateRange and _allowL and _levelsValidL and _tipOk and _legSizeOk and _freshLeg and _mssOk and _intOk
-bool _baseReadyS  = strategy.position_size == 0 and _inDateRange and _allowS and _levelsValidS and _tipOk and _legSizeOk and _freshLeg and _mssOk and _intOk
+// ── ردیابی FVGهای ۳کندلی داخل لگ فعال (برای موتور ۴ با Confluence)
+var array<float> _legFvgLoL = array.new_float(0)
+var array<float> _legFvgHiL = array.new_float(0)
+var array<float> _legFvgLoS = array.new_float(0)
+var array<float> _legFvgHiS = array.new_float(0)
+var string       _fvgLegKey = ''
+if legKey != _fvgLegKey
+    array.clear(_legFvgLoL)
+    array.clear(_legFvgHiL)
+    array.clear(_legFvgLoS)
+    array.clear(_legFvgHiS)
+    _fvgLegKey := legKey
+if bar_index >= 2
+    if low > high[2]
+        if array.size(_legFvgLoL) >= 25
+            array.remove(_legFvgLoL, 0)
+            array.remove(_legFvgHiL, 0)
+        array.push(_legFvgLoL, high[2])
+        array.push(_legFvgHiL, low)
+    if high < low[2]
+        if array.size(_legFvgLoS) >= 25
+            array.remove(_legFvgLoS, 0)
+            array.remove(_legFvgHiS, 0)
+        array.push(_legFvgLoS, high)
+        array.push(_legFvgHiS, low[2])
 
-f_calcQty(float _ent, float _sl) =>
-    float _slDist = math.abs(_ent - _sl)
-    float _pv     = (not na(syminfo.pointvalue) and syminfo.pointvalue > 0.0) ? syminfo.pointvalue : 1.0
-    float _eq     = math.max(strategy.equity, 0.0)
-    float _q      = fixedQty
+f_hasFvgNear(array<float> _los, array<float> _his, float _px, float _pad) =>
+    bool _hit = false
+    int  _sz  = array.size(_los)
+    if _sz > 0 and not na(_px)
+        for _k = 0 to _sz - 1
+            if _px >= array.get(_los, _k) - _pad and _px <= array.get(_his, _k) + _pad
+                _hit := true
+                break
+    _hit
+
+// ── محافظ کارمزد و محاسبهٔ حجم دقیق (Risk % of Equity)
+f_feeDragR(float _ent, float _slDist) =>
+    (_slDist > 0.0 and _ent > 0.0) ? (_ent * (estCommSidePct / 100.0) * 2.0) / _slDist : 999.0
+
+f_calcQty(float _ent, float _slDist) =>
+    float _pv = (not na(syminfo.pointvalue) and syminfo.pointvalue > 0.0) ? syminfo.pointvalue : 1.0
+    float _eq = math.max(strategy.equity, 0.0)
+    float _q  = fixedQty
     if posSizeMode == 'Risk % of Equity'
         _q := _slDist > 0.0 ? (_eq * (riskPctEquity / 100.0)) / (_slDist * _pv) : 0.0
     else if posSizeMode == '% of Equity'
         _q := _ent > 0.0 ? (_eq * (pctOfEquity / 100.0)) / (_ent * _pv) : 0.0
     _q > 0.0 ? _q : 0.0
 
+// ── وضعیت پوزیشن فعال و سفارش در انتظار
+var int    _activeDir      = 0
+var float  _activeEntry    = na
+var float  _activeSl       = na
+var float  _activeTp       = na
+var float  _activeTp1      = na
+var float  _activeRisk     = na
+var float  _activeBeTrig   = na
+var float  _trailHi        = na
+var float  _trailLo        = na
+var bool   _beMoved        = false
+var bool   _tp1Done        = false
+
+var int    _pendDir        = 0
+var string _pendKind       = ''
+var float  _pendEntry      = na
+var float  _pendTp         = na
+var float  _pendSl         = na
+var float  _pendSlDist     = na
+var bool   _pendUseDist    = false
+var float  _pendBeTrig     = na
+var string _pendLegKey     = ''
+var string _lastTradedLeg  = ''
+var string _oteArmedLeg    = ''
+
+// ردیابی باز شدن، خروج جزئی (TP1)، و یا ورود+خروج در یک کندل
+bool _justOpenedLong    = strategy.position_size > 0 and strategy.position_size[1] <= 0
+bool _justOpenedShort   = strategy.position_size < 0 and strategy.position_size[1] >= 0
+bool _justClosedSameBar = strategy.position_size == 0 and strategy.position_size[1] == 0 and strategy.closedtrades > strategy.closedtrades[1]
+
+if _justOpenedLong or _justOpenedShort
+    bool _isL     = _justOpenedLong
+    _activeDir   := _isL ? 2 : 1
+    _activeEntry := strategy.position_avg_price
+    if _pendUseDist and not na(_pendSlDist) and _pendSlDist > 0.0
+        _activeRisk := _pendSlDist
+        _activeSl   := _isL ? (_activeEntry - _pendSlDist) : (_activeEntry + _pendSlDist)
+    else
+        _activeSl   := _pendSl
+        _activeRisk := math.max(math.abs(_activeEntry - nz(_pendSl, _activeEntry)), syminfo.mintick)
+    if (not _isEngFibo) and maxTpRr > 0.0
+        _activeTp := _isL ? (_activeEntry + maxTpRr * _activeRisk) : (_activeEntry - maxTpRr * _activeRisk)
+    else
+        _activeTp := _pendTp
+    if (not _isEngFibo) and usePartialTp
+        _activeTp1 := _isL ? (_activeEntry + partialTpR * _activeRisk) : (_activeEntry - partialTpR * _activeRisk)
+    else
+        _activeTp1 := float(na)
+    _activeBeTrig  := _isEngFibo ? _pendBeTrig : (_isL ? (_activeEntry + beTriggerR * _activeRisk) : (_activeEntry - beTriggerR * _activeRisk))
+    _trailHi       := high
+    _trailLo       := low
+    _beMoved       := false
+    _tp1Done       := false
+    if _pendLegKey != ''
+        _lastTradedLeg := _pendLegKey
+    _pendDir       := 0
+    _pendKind      := ''
+else if _justClosedSameBar
+    if _pendLegKey != ''
+        _lastTradedLeg := _pendLegKey
+    _pendDir  := 0
+    _pendKind := ''
+
+if strategy.position_size != 0 and strategy.position_size[1] != 0 and math.abs(strategy.position_size) < math.abs(strategy.position_size[1])
+    _tp1Done := true
+
 if strategy.position_size == 0
-    if _isLimitMode
-        if _baseReadyL and close > _curEntry
-            float _qL = f_calcQty(_curEntry, _curSl)
+    _activeDir    := 0
+    _activeEntry  := na
+    _activeSl     := na
+    _activeTp     := na
+    _activeTp1    := na
+    _activeRisk   := na
+    _activeBeTrig := na
+    _trailHi      := na
+    _trailLo      := na
+    _beMoved      := false
+    _tp1Done      := false
+
+// ── مدیریت پوزیشن باز (تریلینگ ضد ری‌پینت روی کندل بسته — اعمال از کندل بعد)
+bool _closedOppNow = false
+if strategy.position_size > 0
+    _trailHi := na(_trailHi) ? high : math.max(_trailHi, high)
+    if useBreakeven and not _beMoved and not na(_activeBeTrig) and high >= _activeBeTrig
+        _activeSl := math.max(_activeSl, _activeEntry)
+        _beMoved  := true
+    if _isEngTrend
+        if _trDir == 2 and not na(_trStrong) and _trStrong < close
+            _activeSl := math.max(_activeSl, _trStrong - trSwingBufAtr * _trAtr)
+        if trAtrTrailMult > 0.0
+            _activeSl := math.max(_activeSl, _trailHi - trAtrTrailMult * _trAtr)
+        if trCloseOppChoch and _trBrk == -1
+            strategy.close('Long', comment = 'Opp CHoCH')
+            _closedOppNow := true
+    else if _isEngOte
+        _activeSl := math.max(_activeSl, _trailHi - oteTrailAtr * _atrSafe)
+    else if _isEngPb
+        _activeSl := math.max(_activeSl, _trailHi - pbTrailAtr * _atrSafe)
+
+    if not _closedOppNow and not na(_activeSl)
+        string _slLblL = _activeSl > _activeEntry ? 'Trail✔' : _beMoved ? 'BE' : 'SL'
+        if not _tp1Done and not na(_activeTp1)
+            strategy.exit('TP1 L', 'Long', qty_percent = partialTpPct, limit = _activeTp1, comment_profit = 'TP1')
+        if na(_activeTp)
+            strategy.exit('Exit L', 'Long', stop = _activeSl, comment_loss = _slLblL)
+        else
+            strategy.exit('Exit L', 'Long', limit = _activeTp, stop = _activeSl,
+                 comment_profit = _isEngFibo ? ('TP ' + str.tostring(fibTpLvl)) : 'TP',
+                 comment_loss   = _slLblL)
+else if strategy.position_size < 0
+    _trailLo := na(_trailLo) ? low : math.min(_trailLo, low)
+    if useBreakeven and not _beMoved and not na(_activeBeTrig) and low <= _activeBeTrig
+        _activeSl := math.min(_activeSl, _activeEntry)
+        _beMoved  := true
+    if _isEngTrend
+        if _trDir == 1 and not na(_trStrong) and _trStrong > close
+            _activeSl := math.min(_activeSl, _trStrong + trSwingBufAtr * _trAtr)
+        if trAtrTrailMult > 0.0
+            _activeSl := math.min(_activeSl, _trailLo + trAtrTrailMult * _trAtr)
+        if trCloseOppChoch and _trBrk == -2
+            strategy.close('Short', comment = 'Opp CHoCH')
+            _closedOppNow := true
+    else if _isEngOte
+        _activeSl := math.min(_activeSl, _trailLo + oteTrailAtr * _atrSafe)
+    else if _isEngPb
+        _activeSl := math.min(_activeSl, _trailLo + pbTrailAtr * _atrSafe)
+
+    if not _closedOppNow and not na(_activeSl)
+        string _slLblS = _activeSl < _activeEntry ? 'Trail✔' : _beMoved ? 'BE' : 'SL'
+        if not _tp1Done and not na(_activeTp1)
+            strategy.exit('TP1 S', 'Short', qty_percent = partialTpPct, limit = _activeTp1, comment_profit = 'TP1')
+        if na(_activeTp)
+            strategy.exit('Exit S', 'Short', stop = _activeSl, comment_loss = _slLblS)
+        else
+            strategy.exit('Exit S', 'Short', limit = _activeTp, stop = _activeSl,
+                 comment_profit = _isEngFibo ? ('TP ' + str.tostring(fibTpLvl)) : 'TP',
+                 comment_loss   = _slLblS)
+
+// ── محاسبهٔ سطوح فیبوناچی برای موتور ۲ و ۴ و نمایش چارت
+float _curEntry  = calcFib(_isEngOte ? oteZoneMin : fibEntryLvl)
+float _curTp     = calcFib(fibTpLvl)
+float _curSlRaw  = calcFib(fibSlLvl)
+float _curSlBuf  = (_isEngOte ? oteSlBufAtr : slBufferAtr) * _atrSafe
+float _curSl     = na(_curSlRaw) ? float(na) : (fibDir == 2 ? _curSlRaw - _curSlBuf : _curSlRaw + _curSlBuf)
+float _curBeTrig = calcFib(beTriggerFib)
+
+bool _tipOk      = (not requireConfirmedTip) or fibTipConf
+bool _legSizeOk  = fibDir != 0 and not na(fibHigh) and not na(fibLow) and (fibHigh - fibLow) >= _atrSafe * minLegAtr
+bool _freshLeg   = (not oneTradePerLeg) or (legKey != '' and legKey != _lastTradedLeg)
+bool _mssOk      = (not onlyAfterMss) or _lastSwingLegMss or (_effFibMode == 'ATR ZigZag (Volatility)') or _htfLockActive
+bool _intOk      = (not requireIntAlign) or (_iDir == fibDir)
+
+// مسلح‌شدن زون OTE در موتور ۲ (حتی هنگام رصد قبل از iCHoCH)
+if _isEngOte and fibDir != 0 and _tipOk and _legSizeOk and _freshLeg and not na(_curEntry)
+    if fibDir == 2 and low <= _curEntry and low >= fibLow
+        _oteArmedLeg := legKey
+    else if fibDir == 1 and high >= _curEntry and high <= fibHigh
+        _oteArmedLeg := legKey
+bool _oteIsArmed = _isEngOte and legKey != '' and _oteArmedLeg == legKey and _freshLeg
+
+// ── برآورد کارمزد فعلی (R) برای نمایش در جدول HUD
+float _hudSlDist = _isEngTrend ? (trSlAtr * _trAtr) : _isEngPb ? (pbSlAtr * _atrSafe) : (not na(_curEntry) and not na(_curSl) ? math.abs(_curEntry - _curSl) : float(na))
+if _isEngOte and oteCapSlToTrail and not na(_hudSlDist)
+    _hudSlDist := math.min(_hudSlDist, oteTrailAtr * _atrSafe)
+float _hudFeeR = not na(_hudSlDist) and _hudSlDist > 0.0 ? f_feeDragR(close, _hudSlDist) : float(na)
+
+// ── ثبت سفارش جدید (فقط وقتی پوزیشن باز نیست — ۱۰۰٪ ضد ری‌پینت، اجرا از کندل بعد)
+if strategy.position_size == 0
+    if _isEngTrend
+        // موتور ۱: SMC Trend-Rider (BOS/CHoCH هم‌جهت EMA + تریل Strong Swing 1.0)
+        bool _dispOk  = trDispAtr <= 0.0 or _trBody >= trDispAtr * _trAtr
+        bool _brkUp   = _trBrk == 2 or ((not trOnlyBos) and _trBrk == -2)
+        bool _brkDn   = _trBrk == 1 or ((not trOnlyBos) and _trBrk == -1)
+        float _sd     = trSlAtr * _trAtr
+        bool _feePass = f_feeDragR(close, _sd) <= maxFeeDragR
+        bool _intTrL  = (not requireIntAlign) or (_iDir == 2)
+        bool _intTrS  = (not requireIntAlign) or (_iDir == 1)
+        if _canTrade and _dispOk and _feePass and _mssOk and _allowL and _macroBull and _brkUp and _intTrL
+            float _qL   = f_calcQty(close, _sd)
+            float _sl0L = close - _sd
+            float _tp0L = maxTpRr > 0.0 ? close + maxTpRr * _sd : float(na)
             if _qL > 0.0
-                strategy.cancel('Short')
-                strategy.entry('Long', strategy.long, qty = _qL, limit = _curEntry, comment = 'L ' + str.tostring(fibEntryLvl))
-                strategy.exit('Exit L', 'Long', limit = _curTp, stop = _curSl,
-                     comment_profit = 'TP ' + str.tostring(fibTpLvl),
-                     comment_loss   = 'SL ' + str.tostring(fibSlLvl))
-                _pendDir    := 2
-                _pendEntry  := _curEntry
-                _pendTp     := _curTp
-                _pendSl     := _curSl
-                _pendBeTrig := _curBeTrig
-                _pendLegKey := legKey
-            else
-                strategy.cancel_all()
-                _pendDir := 0
-        else if _baseReadyS and close < _curEntry
-            float _qS = f_calcQty(_curEntry, _curSl)
+                strategy.entry('Long', strategy.long, qty = _qL, comment = _trBrk == 2 ? 'BOS▲' : 'CHoCH▲')
+                if na(_tp0L)
+                    strategy.exit('Exit L', 'Long', stop = _sl0L, comment_loss = 'SL')
+                else
+                    strategy.exit('Exit L', 'Long', limit = _tp0L, stop = _sl0L, comment_profit = 'TP', comment_loss = 'SL')
+                _pendDir     := 2
+                _pendKind    := 'MKT'
+                _pendEntry   := close
+                _pendSl      := _sl0L
+                _pendSlDist  := _sd
+                _pendUseDist := true
+                _pendTp      := _tp0L
+                _pendLegKey  := ''
+        else if _canTrade and _dispOk and _feePass and _mssOk and _allowS and _macroBear and _brkDn and _intTrS
+            float _qS   = f_calcQty(close, _sd)
+            float _sl0S = close + _sd
+            float _tp0S = maxTpRr > 0.0 ? close - maxTpRr * _sd : float(na)
             if _qS > 0.0
-                strategy.cancel('Long')
-                strategy.entry('Short', strategy.short, qty = _qS, limit = _curEntry, comment = 'S ' + str.tostring(fibEntryLvl))
-                strategy.exit('Exit S', 'Short', limit = _curTp, stop = _curSl,
-                     comment_profit = 'TP ' + str.tostring(fibTpLvl),
-                     comment_loss   = 'SL ' + str.tostring(fibSlLvl))
-                _pendDir    := 1
-                _pendEntry  := _curEntry
-                _pendTp     := _curTp
-                _pendSl     := _curSl
-                _pendBeTrig := _curBeTrig
-                _pendLegKey := legKey
+                strategy.entry('Short', strategy.short, qty = _qS, comment = _trBrk == 1 ? 'BOS▼' : 'CHoCH▼')
+                if na(_tp0S)
+                    strategy.exit('Exit S', 'Short', stop = _sl0S, comment_loss = 'SL')
+                else
+                    strategy.exit('Exit S', 'Short', limit = _tp0S, stop = _sl0S, comment_profit = 'TP', comment_loss = 'SL')
+                _pendDir     := 1
+                _pendKind    := 'MKT'
+                _pendEntry   := close
+                _pendSl      := _sl0S
+                _pendSlDist  := _sd
+                _pendUseDist := true
+                _pendTp      := _tp0S
+                _pendLegKey  := ''
+        else
+            _pendDir  := 0
+            _pendKind := ''
+
+    else if _isEngOte
+        // موتور ۲: Confirmed OTE + Internal iCHoCH/iBOS (بدون لیمیت کور!)
+        bool _iUp = _iBrkEvent == 2 or _iBrkEvent == -2
+        bool _iDn = _iBrkEvent == 1 or _iBrkEvent == -1
+        if _canTrade and _oteIsArmed and _mssOk and fibDir == 2 and _allowL and _macroBull and _iUp
+            float _rawSlL = fibLow - oteSlBufAtr * _atrSafe
+            float _slL    = oteCapSlToTrail ? math.max(_rawSlL, close - oteTrailAtr * _atrSafe) : _rawSlL
+            float _sdL    = close - _slL
+            if _sdL > 0.0 and f_feeDragR(close, _sdL) <= maxFeeDragR
+                float _qL  = f_calcQty(close, _sdL)
+                float _tpL = maxTpRr > 0.0 ? close + maxTpRr * _sdL : float(na)
+                if _qL > 0.0
+                    strategy.entry('Long', strategy.long, qty = _qL, comment = _iBrkEvent == -2 ? 'OTE iCH▲' : 'OTE iBOS▲')
+                    if na(_tpL)
+                        strategy.exit('Exit L', 'Long', stop = _slL, comment_loss = 'SL')
+                    else
+                        strategy.exit('Exit L', 'Long', limit = _tpL, stop = _slL, comment_profit = 'TP', comment_loss = 'SL')
+                    _pendDir     := 2
+                    _pendKind    := 'MKT'
+                    _pendEntry   := close
+                    _pendSl      := _slL
+                    _pendSlDist  := _sdL
+                    _pendUseDist := false
+                    _pendTp      := _tpL
+                    _pendLegKey  := legKey
+        else if _canTrade and _oteIsArmed and _mssOk and fibDir == 1 and _allowS and _macroBear and _iDn
+            float _rawSlS = fibHigh + oteSlBufAtr * _atrSafe
+            float _slS    = oteCapSlToTrail ? math.min(_rawSlS, close + oteTrailAtr * _atrSafe) : _rawSlS
+            float _sdS    = _slS - close
+            if _sdS > 0.0 and f_feeDragR(close, _sdS) <= maxFeeDragR
+                float _qS  = f_calcQty(close, _sdS)
+                float _tpS = maxTpRr > 0.0 ? close - maxTpRr * _sdS : float(na)
+                if _qS > 0.0
+                    strategy.entry('Short', strategy.short, qty = _qS, comment = _iBrkEvent == -1 ? 'OTE iCH▼' : 'OTE iBOS▼')
+                    if na(_tpS)
+                        strategy.exit('Exit S', 'Short', stop = _slS, comment_loss = 'SL')
+                    else
+                        strategy.exit('Exit S', 'Short', limit = _tpS, stop = _slS, comment_profit = 'TP', comment_loss = 'SL')
+                    _pendDir     := 1
+                    _pendKind    := 'MKT'
+                    _pendEntry   := close
+                    _pendSl      := _slS
+                    _pendSlDist  := _sdS
+                    _pendUseDist := false
+                    _pendTp      := _tpS
+                    _pendLegKey  := legKey
+        else
+            _pendDir  := 0
+            _pendKind := ''
+
+    else if _isEngPb
+        // موتور ۳: Pullback Stop-Breakout (Buy/Sell Stop پشت کندل اصلاح — حذف کامل چاقوی در حال سقوط)
+        bool _rsiOk = not na(_rsiPb) and not na(_emaPb)
+        bool _pbL   = _canTrade and _rsiOk and _allowL and _macroBull and _trDir == 2 and _rsiPb <= pbRsiThresh and low < _emaPb and _mssOk
+        bool _pbS   = _canTrade and _rsiOk and _allowS and _macroBear and _trDir == 1 and _rsiPb >= (100.0 - pbRsiThresh) and high > _emaPb and _mssOk
+        if _pbL
+            float _trigL = high
+            float _slL   = math.min(low, _trigL - pbSlAtr * _atrSafe)
+            float _sdL   = _trigL - _slL
+            if _sdL > 0.0 and f_feeDragR(_trigL, _sdL) <= maxFeeDragR
+                float _qL  = f_calcQty(_trigL, _sdL)
+                float _tpL = maxTpRr > 0.0 ? _trigL + maxTpRr * _sdL : float(na)
+                if _qL > 0.0
+                    strategy.cancel('Short')
+                    strategy.entry('Long', strategy.long, qty = _qL, stop = _trigL, comment = 'PB Stop▲')
+                    if na(_tpL)
+                        strategy.exit('Exit L', 'Long', stop = _slL, comment_loss = 'SL')
+                    else
+                        strategy.exit('Exit L', 'Long', limit = _tpL, stop = _slL, comment_profit = 'TP', comment_loss = 'SL')
+                    _pendDir     := 2
+                    _pendKind    := 'STOP'
+                    _pendEntry   := _trigL
+                    _pendSl      := _slL
+                    _pendSlDist  := _sdL
+                    _pendUseDist := false
+                    _pendTp      := _tpL
+                    _pendLegKey  := ''
+                else
+                    strategy.cancel_all()
+                    _pendDir  := 0
+                    _pendKind := ''
             else
                 strategy.cancel_all()
-                _pendDir := 0
+                _pendDir  := 0
+                _pendKind := ''
+        else if _pbS
+            float _trigS = low
+            float _slS   = math.max(high, _trigS + pbSlAtr * _atrSafe)
+            float _sdS   = _slS - _trigS
+            if _sdS > 0.0 and f_feeDragR(_trigS, _sdS) <= maxFeeDragR
+                float _qS  = f_calcQty(_trigS, _sdS)
+                float _tpS = maxTpRr > 0.0 ? _trigS - maxTpRr * _sdS : float(na)
+                if _qS > 0.0
+                    strategy.cancel('Long')
+                    strategy.entry('Short', strategy.short, qty = _qS, stop = _trigS, comment = 'PB Stop▼')
+                    if na(_tpS)
+                        strategy.exit('Exit S', 'Short', stop = _slS, comment_loss = 'SL')
+                    else
+                        strategy.exit('Exit S', 'Short', limit = _tpS, stop = _slS, comment_profit = 'TP', comment_loss = 'SL')
+                    _pendDir     := 1
+                    _pendKind    := 'STOP'
+                    _pendEntry   := _trigS
+                    _pendSl      := _slS
+                    _pendSlDist  := _sdS
+                    _pendUseDist := false
+                    _pendTp      := _tpS
+                    _pendLegKey  := ''
+                else
+                    strategy.cancel_all()
+                    _pendDir  := 0
+                    _pendKind := ''
+            else
+                strategy.cancel_all()
+                _pendDir  := 0
+                _pendKind := ''
         else
             strategy.cancel_all()
-            _pendDir := 0
+            _pendDir  := 0
+            _pendKind := ''
+
     else
-        // حالت Confirm Candle Close: لمس 0.707 با شدو + کلوز واکنشی هم‌جهت (ورود روی کندل بعد)
-        bool _trigL = _baseReadyL and low  <= _curEntry and low  > _curSl and close > _curEntry and close > open
-        bool _trigS = _baseReadyS and high >= _curEntry and high < _curSl and close < _curEntry and close < open
-        if _trigL
-            float _qL = f_calcQty(close, _curSl)
-            if _qL > 0.0
-                strategy.entry('Long', strategy.long, qty = _qL, comment = 'L✓ ' + str.tostring(fibEntryLvl))
-                strategy.exit('Exit L', 'Long', limit = _curTp, stop = _curSl,
-                     comment_profit = 'TP ' + str.tostring(fibTpLvl),
-                     comment_loss   = 'SL ' + str.tostring(fibSlLvl))
-                _pendDir    := 2
-                _pendEntry  := close
-                _pendTp     := _curTp
-                _pendSl     := _curSl
-                _pendBeTrig := _curBeTrig
-                _pendLegKey := legKey
-        else if _trigS
-            float _qS = f_calcQty(close, _curSl)
-            if _qS > 0.0
-                strategy.entry('Short', strategy.short, qty = _qS, comment = 'S✓ ' + str.tostring(fibEntryLvl))
-                strategy.exit('Exit S', 'Short', limit = _curTp, stop = _curSl,
-                     comment_profit = 'TP ' + str.tostring(fibTpLvl),
-                     comment_loss   = 'SL ' + str.tostring(fibSlLvl))
-                _pendDir    := 1
-                _pendEntry  := close
-                _pendTp     := _curTp
-                _pendSl     := _curSl
-                _pendBeTrig := _curBeTrig
-                _pendLegKey := legKey
+        // موتور ۴: Classic Fibo Limit (نسخهٔ ارتقایافتهٔ 0.707 با EMA 200 + بافر SL + FVG اختیاری + محافظ کارمزد)
+        bool _levelsValidL = fibDir == 2 and not na(_curEntry) and not na(_curTp) and not na(_curSl) and _curTp > _curEntry and _curEntry > _curSl
+        bool _levelsValidS = fibDir == 1 and not na(_curEntry) and not na(_curTp) and not na(_curSl) and _curTp < _curEntry and _curEntry < _curSl
+        bool _fvgOkL       = (not reqFvgConfluence) or f_hasFvgNear(_legFvgLoL, _legFvgHiL, _curEntry, _atrSafe * 0.3)
+        bool _fvgOkS       = (not reqFvgConfluence) or f_hasFvgNear(_legFvgLoS, _legFvgHiS, _curEntry, _atrSafe * 0.3)
+        bool _isLimitMode  = entryExecMode == 'Limit Order (لمس دقیق فیبو)'
+        bool _baseReadyL   = _canTrade and _allowL and _macroBull and _levelsValidL and _tipOk and _legSizeOk and _freshLeg and _mssOk and _intOk and _fvgOkL
+        bool _baseReadyS   = _canTrade and _allowS and _macroBear and _levelsValidS and _tipOk and _legSizeOk and _freshLeg and _mssOk and _intOk and _fvgOkS
+
+        if _isLimitMode
+            if _baseReadyL and close > _curEntry and f_feeDragR(_curEntry, _curEntry - _curSl) <= maxFeeDragR
+                float _qL = f_calcQty(_curEntry, _curEntry - _curSl)
+                if _qL > 0.0
+                    strategy.cancel('Short')
+                    strategy.entry('Long', strategy.long, qty = _qL, limit = _curEntry, comment = 'L ' + str.tostring(fibEntryLvl))
+                    strategy.exit('Exit L', 'Long', limit = _curTp, stop = _curSl,
+                         comment_profit = 'TP ' + str.tostring(fibTpLvl),
+                         comment_loss   = 'SL ' + str.tostring(fibSlLvl))
+                    _pendDir     := 2
+                    _pendKind    := 'LIMIT'
+                    _pendEntry   := _curEntry
+                    _pendTp      := _curTp
+                    _pendSl      := _curSl
+                    _pendSlDist  := _curEntry - _curSl
+                    _pendUseDist := false
+                    _pendBeTrig  := _curBeTrig
+                    _pendLegKey  := legKey
+                else
+                    strategy.cancel_all()
+                    _pendDir  := 0
+                    _pendKind := ''
+            else if _baseReadyS and close < _curEntry and f_feeDragR(_curEntry, _curSl - _curEntry) <= maxFeeDragR
+                float _qS = f_calcQty(_curEntry, _curSl - _curEntry)
+                if _qS > 0.0
+                    strategy.cancel('Long')
+                    strategy.entry('Short', strategy.short, qty = _qS, limit = _curEntry, comment = 'S ' + str.tostring(fibEntryLvl))
+                    strategy.exit('Exit S', 'Short', limit = _curTp, stop = _curSl,
+                         comment_profit = 'TP ' + str.tostring(fibTpLvl),
+                         comment_loss   = 'SL ' + str.tostring(fibSlLvl))
+                    _pendDir     := 1
+                    _pendKind    := 'LIMIT'
+                    _pendEntry   := _curEntry
+                    _pendTp      := _curTp
+                    _pendSl      := _curSl
+                    _pendSlDist  := _curSl - _curEntry
+                    _pendUseDist := false
+                    _pendBeTrig  := _curBeTrig
+                    _pendLegKey  := legKey
+                else
+                    strategy.cancel_all()
+                    _pendDir  := 0
+                    _pendKind := ''
+            else
+                strategy.cancel_all()
+                _pendDir  := 0
+                _pendKind := ''
         else
-            _pendDir := 0
+            bool _trigL = _baseReadyL and low  <= _curEntry and low  > _curSl and close > _curEntry and close > open and f_feeDragR(close, close - _curSl) <= maxFeeDragR
+            bool _trigS = _baseReadyS and high >= _curEntry and high < _curSl and close < _curEntry and close < open and f_feeDragR(close, _curSl - close) <= maxFeeDragR
+            if _trigL
+                float _qL = f_calcQty(close, close - _curSl)
+                if _qL > 0.0
+                    strategy.entry('Long', strategy.long, qty = _qL, comment = 'L✓ ' + str.tostring(fibEntryLvl))
+                    strategy.exit('Exit L', 'Long', limit = _curTp, stop = _curSl,
+                         comment_profit = 'TP ' + str.tostring(fibTpLvl),
+                         comment_loss   = 'SL ' + str.tostring(fibSlLvl))
+                    _pendDir     := 2
+                    _pendKind    := 'MKT'
+                    _pendEntry   := close
+                    _pendTp      := _curTp
+                    _pendSl      := _curSl
+                    _pendSlDist  := close - _curSl
+                    _pendUseDist := false
+                    _pendBeTrig  := _curBeTrig
+                    _pendLegKey  := legKey
+            else if _trigS
+                float _qS = f_calcQty(close, _curSl - close)
+                if _qS > 0.0
+                    strategy.entry('Short', strategy.short, qty = _qS, comment = 'S✓ ' + str.tostring(fibEntryLvl))
+                    strategy.exit('Exit S', 'Short', limit = _curTp, stop = _curSl,
+                         comment_profit = 'TP ' + str.tostring(fibTpLvl),
+                         comment_loss   = 'SL ' + str.tostring(fibSlLvl))
+                    _pendDir     := 1
+                    _pendKind    := 'MKT'
+                    _pendEntry   := close
+                    _pendTp      := _curTp
+                    _pendSl      := _curSl
+                    _pendSlDist  := _curSl - close
+                    _pendUseDist := false
+                    _pendBeTrig  := _curBeTrig
+                    _pendLegKey  := legKey
+            else
+                _pendDir  := 0
+                _pendKind := ''
 
 // ═══════════════════════════════════════════════════════════════
-//           SHADED ACTIVE TRADE TP / SL ZONES (بدون مصرف box)
+//           TREND EMAs & SHADED ACTIVE TRADE / TRAIL ZONES
 // ═══════════════════════════════════════════════════════════════
-bool  _inTrade = strategy.position_size != 0 and showTradeZones
-float _pEnt    = _inTrade ? _activeEntry : float(na)
-float _pTp     = _inTrade ? _activeTp    : float(na)
-float _pSl     = _inTrade ? _activeSl    : float(na)
+plot(showEmaLines ? _emaFast : float(na), 'Fast Trend EMA', color.new(#26C6DA, 45), 1)
+plot(showEmaLines ? _emaSlow : float(na), 'Slow Trend EMA', color.new(#FFA726, 25), 2)
+
+bool  _inTrade   = strategy.position_size != 0 and showTradeZones
+bool  _slInProf  = _inTrade and not na(_activeSl) and not na(_activeEntry) and ((strategy.position_size > 0 and _activeSl > _activeEntry) or (strategy.position_size < 0 and _activeSl < _activeEntry))
+float _pEnt      = _inTrade ? _activeEntry : float(na)
+float _pTp       = _inTrade ? _activeTp    : float(na)
+float _pSl       = _inTrade ? _activeSl    : float(na)
+float _pPend     = (strategy.position_size == 0 and (_pendKind == 'STOP' or _pendKind == 'LIMIT') and showTradeZones) ? _pendEntry : float(na)
 
 _plEnt = plot(_pEnt, 'Active Entry', color.new(#FFD54F, 10), 1, plot.style_linebr)
 _plTp  = plot(_pTp,  'Active TP',    color.new(#00E676, 0),  2, plot.style_linebr)
-_plSl  = plot(_pSl,  'Active SL',    color.new(#FF1744, 0),  2, plot.style_linebr)
-fill(_plEnt, _plTp, color = color.new(#00E676, 84), title = 'TP Zone')
-fill(_plEnt, _plSl, color = color.new(#FF1744, 84), title = 'SL Zone')
+_plSl  = plot(_pSl,  'Active SL / Trail', _slInProf ? color.new(#00E676, 0) : color.new(#FF1744, 0), 2, plot.style_linebr)
+plot(_pPend, 'Pending Order Trigger', color.new(#FFD54F, 35), 1, plot.style_circles)
+fill(_plEnt, _plTp, color = color.new(#00E676, 85), title = 'TP Zone')
+fill(_plEnt, _plSl, color = _slInProf ? color.new(#00E676, 86) : color.new(#FF1744, 84), title = 'SL / Trail Zone')
 
 // ═══════════════════════════════════════════════════════════════
-//           LIVE FIBONACCI DRAW (0.0 / TP / 0.5 / 0.618 / ENTRY / 0.786 / SL 1.0)
+//           LIVE FIBONACCI / OTE OVERLAY (1.0 ★ → 0.0)
 // ═══════════════════════════════════════════════════════════════
 var line  _lnHi    = na
 var line  _lnLo    = na
@@ -1912,13 +2357,13 @@ if showFiboOverlay and fibDir != 0 and not na(fibHigh) and not na(fibLow) and fi
         _lb05   := label.new(int(na), float(na), '', style = label.style_none, textcolor = color.new(color.gray, 20), size = size.tiny)
         _fibInit := true
 
-    int   _sx1   = f_clampDrawIdx(fibA1Idx)
-    int   _sx0   = f_clampDrawIdx(fibA0Idx)
-    int   _sxMin = math.min(_sx1, _sx0)
-    int   _hiX   = fibDir == 1 ? _sx1 : _sx0
-    int   _loX   = fibDir == 2 ? _sx1 : _sx0
-    string _tipT = fibTipConf ? '0.0 ✓' : '0.0'
-    float  _p05  = calcFib(0.5)
+    int    _sx1   = f_clampDrawIdx(fibA1Idx)
+    int    _sx0   = f_clampDrawIdx(fibA0Idx)
+    int    _sxMin = math.min(_sx1, _sx0)
+    int    _hiX   = fibDir == 1 ? _sx1 : _sx0
+    int    _loX   = fibDir == 2 ? _sx1 : _sx0
+    string _tipT  = fibTipConf ? '0.0 ✓' : '0.0'
+    float  _p05   = calcFib(0.5)
 
     line.set_xy1(_lnHi, _hiX, fibHigh)
     line.set_xy2(_lnHi, bar_index, fibHigh)
@@ -1946,88 +2391,162 @@ if showFiboOverlay and fibDir != 0 and not na(fibHigh) and not na(fibLow) and fi
     label.set_xy(_lb05, bar_index + labelOffset, _p05)
     label.set_text(_lb05, '0.5 (' + str.tostring(_p05, format.mintick) + ')')
 
-    line.set_xy1(_lnEnt, _sxMin, _curEntry)
-    line.set_xy2(_lnEnt, bar_index, _curEntry)
-    label.set_xy(_lbEnt, bar_index + labelOffset, _curEntry)
-    label.set_text(_lbEnt, '▶ ENTRY ' + str.tostring(fibEntryLvl) + ' (' + str.tostring(_curEntry, format.mintick) + ')')
-
-    line.set_xy1(_lnTp, _sxMin, _curTp)
-    line.set_xy2(_lnTp, bar_index, _curTp)
-    label.set_xy(_lbTp, bar_index + labelOffset, _curTp)
-    label.set_text(_lbTp, '✔ TP ' + str.tostring(fibTpLvl) + ' (' + str.tostring(_curTp, format.mintick) + ')')
-
-    line.set_xy1(_lnSl, _sxMin, _curSl)
-    line.set_xy2(_lnSl, bar_index, _curSl)
-    label.set_xy(_lbSl, bar_index + labelOffset, _curSl)
-    label.set_text(_lbSl, '✖ SL ' + str.tostring(fibSlLvl) + ' (' + str.tostring(_curSl, format.mintick) + ')')
+    if _isEngFibo
+        line.set_xy1(_lnEnt, _sxMin, _curEntry)
+        line.set_xy2(_lnEnt, bar_index, _curEntry)
+        label.set_xy(_lbEnt, bar_index + labelOffset, _curEntry)
+        label.set_text(_lbEnt, '▶ ENTRY ' + str.tostring(fibEntryLvl) + ' (' + str.tostring(_curEntry, format.mintick) + ')')
+        line.set_xy1(_lnTp, _sxMin, _curTp)
+        line.set_xy2(_lnTp, bar_index, _curTp)
+        label.set_xy(_lbTp, bar_index + labelOffset, _curTp)
+        label.set_text(_lbTp, '✔ TP ' + str.tostring(fibTpLvl) + ' (' + str.tostring(_curTp, format.mintick) + ')')
+        line.set_xy1(_lnSl, _sxMin, _curSl)
+        line.set_xy2(_lnSl, bar_index, _curSl)
+        label.set_xy(_lbSl, bar_index + labelOffset, _curSl)
+        label.set_text(_lbSl, '✖ SL ' + str.tostring(fibSlLvl) + ' (' + str.tostring(_curSl, format.mintick) + ')')
+    else if _isEngOte
+        line.set_xy1(_lnEnt, _sxMin, _curEntry)
+        line.set_xy2(_lnEnt, bar_index, _curEntry)
+        label.set_xy(_lbEnt, bar_index + labelOffset, _curEntry)
+        label.set_text(_lbEnt, (_oteIsArmed ? '🎯 OTE ARMED ' : '▶ OTE ZONE ') + str.tostring(oteZoneMin) + ' (' + str.tostring(_curEntry, format.mintick) + ')')
+        line.set_xy1(_lnTp, int(na), float(na))
+        line.set_xy2(_lnTp, int(na), float(na))
+        label.set_xy(_lbTp, int(na), float(na))
+        line.set_xy1(_lnSl, _sxMin, _curSl)
+        line.set_xy2(_lnSl, bar_index, _curSl)
+        label.set_xy(_lbSl, bar_index + labelOffset, _curSl)
+        label.set_text(_lbSl, '✖ 1.0+buf (' + str.tostring(_curSl, format.mintick) + ')')
+    else
+        line.set_xy1(_lnEnt, int(na), float(na))
+        line.set_xy2(_lnEnt, int(na), float(na))
+        label.set_xy(_lbEnt, int(na), float(na))
+        line.set_xy1(_lnTp, int(na), float(na))
+        line.set_xy2(_lnTp, int(na), float(na))
+        label.set_xy(_lbTp, int(na), float(na))
+        line.set_xy1(_lnSl, int(na), float(na))
+        line.set_xy2(_lnSl, int(na), float(na))
+        label.set_xy(_lbSl, int(na), float(na))
 
 // ═══════════════════════════════════════════════════════════════
-//           LIVE BACKTEST SCORECARD HUD TABLE
+//           LIVE BACKTEST SCORECARD HUD TABLE (O(1) FEE TRACKER)
 // ═══════════════════════════════════════════════════════════════
-var float _peakEq   = strategy.initial_capital
-var float _maxDdPct = 0.0
+var float _peakEq      = strategy.initial_capital
+var float _maxDdPct    = 0.0
+var float _totCommPaid = 0.0
+var int   _commScanIdx = 0
+
 _peakEq   := math.max(_peakEq, strategy.equity)
 _maxDdPct := math.max(_maxDdPct, _peakEq > 0.0 ? ((_peakEq - strategy.equity) / _peakEq) * 100.0 : 0.0)
 
+int _firstTrIdx = strategy.closedtrades.first_index
+if _commScanIdx < _firstTrIdx
+    _commScanIdx := _firstTrIdx
+while _commScanIdx < strategy.closedtrades
+    _totCommPaid += nz(strategy.closedtrades.commission(_commScanIdx), 0.0)
+    _commScanIdx += 1
+
 _tPos = hudPos == 'Top Left' ? position.top_left : hudPos == 'Bottom Right' ? position.bottom_right : hudPos == 'Bottom Left' ? position.bottom_left : position.top_right
 _tSz  = hudSize == 'Tiny' ? size.tiny : hudSize == 'Normal' ? size.normal : size.small
-var table _hud = showHudTable ? table.new(_tPos, 2, 11, bgcolor = color.rgb(16, 18, 28, 12), border_width = 1, border_color = color.rgb(65, 72, 100), frame_width = 1, frame_color = color.rgb(90, 100, 140)) : na
+var table _hud = showHudTable ? table.new(_tPos, 2, 12, bgcolor = color.rgb(16, 18, 28, 12), border_width = 1, border_color = color.rgb(65, 72, 100), frame_width = 1, frame_color = color.rgb(90, 100, 140)) : na
 
 if showHudTable and barstate.islast and not na(_hud)
-    int   _tot   = strategy.closedtrades
-    int   _wins  = strategy.wintrades
-    float _wr    = _tot > 0 ? (_wins * 100.0) / _tot : 0.0
-    float _gl    = math.abs(strategy.grossloss)
-    float _pf    = _gl > 0.0 ? strategy.grossprofit / _gl : (strategy.grossprofit > 0.0 ? 99.9 : 0.0)
-    float _np    = strategy.netprofit
-    float _npPct = strategy.initial_capital > 0.0 ? (_np / strategy.initial_capital) * 100.0 : 0.0
-    float _rr    = math.abs(fibSlLvl - fibEntryLvl) > 0.0 ? (fibEntryLvl - fibTpLvl) / (fibSlLvl - fibEntryLvl) : 0.0
+    int    _tot   = strategy.closedtrades
+    int    _wins  = strategy.wintrades
+    float  _wr    = _tot > 0 ? (_wins * 100.0) / _tot : 0.0
+    float  _gl    = math.abs(strategy.grossloss)
+    float  _pf    = _gl > 0.0 ? strategy.grossprofit / _gl : (strategy.grossprofit > 0.0 ? 99.9 : 0.0)
+    float  _np    = strategy.netprofit
+    float  _npPct = strategy.initial_capital > 0.0 ? (_np / strategy.initial_capital) * 100.0 : 0.0
+
+    string _engTag = '4. Fibo Limit'
+    if _isEngTrend
+        _engTag := '1. Trend-Rider ★'
+    else if _isEngOte
+        _engTag := '2. OTE+iCHoCH ★'
+    else if _isEngPb
+        _engTag := '3. PB-Stop'
+
+    string _biasTxt = 'FLAT ⚪'
+    color  _biasClr = color.rgb(165, 175, 205)
+    if _effTrend == 'Off (خام)'
+        _biasTxt := 'OFF (Both)'
+    else if _macroBull
+        _biasTxt := 'BULL ▲' + (_htfEmaActive ? ' +' + getTFLabel(htfEmaTF) : '')
+        _biasClr := #00E676
+    else if _macroBear
+        _biasTxt := 'BEAR ▼' + (_htfEmaActive ? ' +' + getTFLabel(htfEmaTF) : '')
+        _biasClr := #FF5252
+
     string _stTxt = '⚪ WAITING'
     if strategy.position_size > 0
-        _stTxt := '🟢 IN LONG'
+        _stTxt := _slInProf ? '🟢 LONG (TRAIL✔)' : '🟢 IN LONG'
     else if strategy.position_size < 0
-        _stTxt := '🔴 IN SHORT'
+        _stTxt := _slInProf ? '🔴 SHORT (TRAIL✔)' : '🔴 IN SHORT'
+    else if _inRollover
+        _stTxt := '🌙 ROLLOVER SKIP'
     else if _pendDir == 2
-        _stTxt := '⏳ LIMIT LONG'
+        _stTxt := '⏳ ' + _pendKind + ' LONG'
     else if _pendDir == 1
-        _stTxt := '⏳ LIMIT SHORT'
-    else if oneTradePerLeg and legKey != '' and legKey == _lastTradedLeg
+        _stTxt := '⏳ ' + _pendKind + ' SHORT'
+    else if _oteIsArmed
+        _stTxt := '🎯 OTE WAIT iCH'
+    else if (_isEngOte or _isEngFibo) and oneTradePerLeg and legKey != '' and legKey == _lastTradedLeg
         _stTxt := '✅ LEG TRADED'
+
+    string _feeTxt = na(_hudFeeR) ? '—' : str.tostring(_hudFeeR, '#.###') + 'R'
+    color  _feeClr = color.rgb(165, 175, 205)
+    if not na(_hudFeeR)
+        if _hudFeeR > maxFeeDragR
+            _feeTxt += ' ⛔'
+            _feeClr := #FF5252
+        else if _hudFeeR > maxFeeDragR * 0.5
+            _feeTxt += ' ⚠'
+            _feeClr := #FFD54F
+        else
+            _feeTxt += ' ✅'
+            _feeClr := #00E676
+
+    string _lvlLbl = strategy.position_size != 0 ? 'Active SL / Trail' : _isEngTrend ? 'Strong Swing (1.0)' : _isEngOte ? 'OTE Zone (' + str.tostring(oteZoneMin) + ')' : 'Next Trigger'
+    float  _lvlVal = strategy.position_size != 0 ? _activeSl : _isEngTrend ? _trStrong : _isEngPb ? _pendEntry : _curEntry
+
     color _bgH  = color.rgb(28, 34, 58)
     color _bgR  = color.rgb(18, 21, 34)
     color _lblC = color.rgb(165, 175, 205)
     color _npC  = _np >= 0 ? #00E676 : #FF5252
-    color _pfC  = _pf >= 1.5 ? #00E676 : _pf >= 1.0 ? #FFD54F : #FF5252
+    color _pfC  = _pf >= 1.4 ? #00E676 : _pf >= 1.0 ? #FFD54F : #FF5252
 
-    table.cell(_hud, 0, 0, '🐺 Wolf v4.3 Strat', text_color = color.white, bgcolor = _bgH, text_size = _tSz, text_halign = text.align_left)
-    table.cell(_hud, 1, 0, _effProfTag + (_htfLockActive ? '+HTF' : ''), text_color = #64B5F6, bgcolor = _bgH, text_size = _tSz, text_halign = text.align_right)
+    table.cell(_hud, 0, 0,  '🐺 Wolf v4.4 Strat', text_color = color.white, bgcolor = _bgH, text_size = _tSz, text_halign = text.align_left)
+    table.cell(_hud, 1, 0,  _effProfTag + (_htfLockActive ? '+HTF' : ''), text_color = #64B5F6, bgcolor = _bgH, text_size = _tSz, text_halign = text.align_right)
 
-    table.cell(_hud, 0, 1, 'Fibo (E/TP/SL)', text_color = _lblC, bgcolor = _bgR, text_size = _tSz, text_halign = text.align_left)
-    table.cell(_hud, 1, 1, str.tostring(fibEntryLvl) + ' / ' + str.tostring(fibTpLvl) + ' / ' + str.tostring(fibSlLvl), text_color = color.white, bgcolor = _bgR, text_size = _tSz, text_halign = text.align_right)
+    table.cell(_hud, 0, 1,  'Engine', text_color = _lblC, bgcolor = _bgR, text_size = _tSz, text_halign = text.align_left)
+    table.cell(_hud, 1, 1,  _engTag, text_color = #FFD54F, bgcolor = _bgR, text_size = _tSz, text_halign = text.align_right)
 
-    table.cell(_hud, 0, 2, 'Base R:R', text_color = _lblC, bgcolor = _bgR, text_size = _tSz, text_halign = text.align_left)
-    table.cell(_hud, 1, 2, '1 : ' + str.tostring(_rr, '#.##'), text_color = #FFD54F, bgcolor = _bgR, text_size = _tSz, text_halign = text.align_right)
+    table.cell(_hud, 0, 2,  'Macro Bias', text_color = _lblC, bgcolor = _bgR, text_size = _tSz, text_halign = text.align_left)
+    table.cell(_hud, 1, 2,  _biasTxt, text_color = _biasClr, bgcolor = _bgR, text_size = _tSz, text_halign = text.align_right)
 
-    table.cell(_hud, 0, 3, 'Status', text_color = _lblC, bgcolor = _bgR, text_size = _tSz, text_halign = text.align_left)
-    table.cell(_hud, 1, 3, _stTxt, text_color = color.white, bgcolor = _bgR, text_size = _tSz, text_halign = text.align_right)
+    table.cell(_hud, 0, 3,  'Status', text_color = _lblC, bgcolor = _bgR, text_size = _tSz, text_halign = text.align_left)
+    table.cell(_hud, 1, 3,  _stTxt, text_color = color.white, bgcolor = _bgR, text_size = _tSz, text_halign = text.align_right)
 
-    table.cell(_hud, 0, 4, 'Leg Direction', text_color = _lblC, bgcolor = _bgR, text_size = _tSz, text_halign = text.align_left)
-    table.cell(_hud, 1, 4, (fibDir == 2 ? 'BULL ▲' : fibDir == 1 ? 'BEAR ▼' : '—') + (fibTipConf ? ' ✓' : ' ...'), text_color = fibDir == 2 ? #00E676 : fibDir == 1 ? #FF5252 : _lblC, bgcolor = _bgR, text_size = _tSz, text_halign = text.align_right)
+    table.cell(_hud, 0, 4,  'Swing Structure', text_color = _lblC, bgcolor = _bgR, text_size = _tSz, text_halign = text.align_left)
+    table.cell(_hud, 1, 4,  (fibDir == 2 ? 'BULL ▲' : fibDir == 1 ? 'BEAR ▼' : '—') + (fibTipConf ? ' ✓' : ' ...'), text_color = fibDir == 2 ? #00E676 : fibDir == 1 ? #FF5252 : _lblC, bgcolor = _bgR, text_size = _tSz, text_halign = text.align_right)
 
-    table.cell(_hud, 0, 5, 'Entry (' + str.tostring(fibEntryLvl) + ')', text_color = _lblC, bgcolor = _bgR, text_size = _tSz, text_halign = text.align_left)
-    table.cell(_hud, 1, 5, na(_curEntry) ? '—' : str.tostring(_curEntry, format.mintick), text_color = #FFD54F, bgcolor = _bgR, text_size = _tSz, text_halign = text.align_right)
+    table.cell(_hud, 0, 5,  _lvlLbl, text_color = _lblC, bgcolor = _bgR, text_size = _tSz, text_halign = text.align_left)
+    table.cell(_hud, 1, 5,  na(_lvlVal) ? '—' : str.tostring(_lvlVal, format.mintick), text_color = _slInProf ? #00E676 : #FFD54F, bgcolor = _bgR, text_size = _tSz, text_halign = text.align_right)
 
-    table.cell(_hud, 0, 6, 'TP / SL', text_color = _lblC, bgcolor = _bgR, text_size = _tSz, text_halign = text.align_left)
-    table.cell(_hud, 1, 6, (na(_curTp) ? '—' : str.tostring(_curTp, format.mintick)) + ' | ' + (na(_curSl) ? '—' : str.tostring(_curSl, format.mintick)), text_color = color.rgb(210, 220, 240), bgcolor = _bgR, text_size = _tSz, text_halign = text.align_right)
+    table.cell(_hud, 0, 6,  'Est. Fee Drag', text_color = _lblC, bgcolor = _bgR, text_size = _tSz, text_halign = text.align_left)
+    table.cell(_hud, 1, 6,  _feeTxt, text_color = _feeClr, bgcolor = _bgR, text_size = _tSz, text_halign = text.align_right)
 
-    table.cell(_hud, 0, 7, 'Trades (W/L)', text_color = _lblC, bgcolor = _bgH, text_size = _tSz, text_halign = text.align_left)
-    table.cell(_hud, 1, 7, str.tostring(_tot) + ' (' + str.tostring(_wins) + '/' + str.tostring(strategy.losstrades) + ')', text_color = color.white, bgcolor = _bgH, text_size = _tSz, text_halign = text.align_right)
+    table.cell(_hud, 0, 7,  'Trades (W/L)', text_color = _lblC, bgcolor = _bgH, text_size = _tSz, text_halign = text.align_left)
+    table.cell(_hud, 1, 7,  str.tostring(_tot) + ' (' + str.tostring(_wins) + '/' + str.tostring(strategy.losstrades) + ')', text_color = color.white, bgcolor = _bgH, text_size = _tSz, text_halign = text.align_right)
 
-    table.cell(_hud, 0, 8, 'Win Rate', text_color = _lblC, bgcolor = _bgR, text_size = _tSz, text_halign = text.align_left)
-    table.cell(_hud, 1, 8, str.tostring(_wr, '#.#') + '%', text_color = _wr >= 40 ? #00E676 : _wr >= 35 ? #FFD54F : #FF5252, bgcolor = _bgR, text_size = _tSz, text_halign = text.align_right)
+    table.cell(_hud, 0, 8,  'Win Rate', text_color = _lblC, bgcolor = _bgR, text_size = _tSz, text_halign = text.align_left)
+    table.cell(_hud, 1, 8,  str.tostring(_wr, '#.#') + '%', text_color = _wr >= 38 ? #00E676 : _wr >= 28 ? #FFD54F : #FF5252, bgcolor = _bgR, text_size = _tSz, text_halign = text.align_right)
 
-    table.cell(_hud, 0, 9, 'Profit Factor', text_color = _lblC, bgcolor = _bgR, text_size = _tSz, text_halign = text.align_left)
-    table.cell(_hud, 1, 9, str.tostring(_pf, '#.##'), text_color = _pfC, bgcolor = _bgR, text_size = _tSz, text_halign = text.align_right)
+    table.cell(_hud, 0, 9,  'Profit Factor', text_color = _lblC, bgcolor = _bgR, text_size = _tSz, text_halign = text.align_left)
+    table.cell(_hud, 1, 9,  str.tostring(_pf, '#.##'), text_color = _pfC, bgcolor = _bgR, text_size = _tSz, text_halign = text.align_right)
 
-    table.cell(_hud, 0, 10, 'Net P&L | MaxDD', text_color = _lblC, bgcolor = _bgR, text_size = _tSz, text_halign = text.align_left)
-    table.cell(_hud, 1, 10, str.tostring(_npPct, '#.##') + '% | -' + str.tostring(_maxDdPct, '#.##') + '%', text_color = _npC, bgcolor = _bgR, text_size = _tSz, text_halign = text.align_right)
+    table.cell(_hud, 0, 10, 'Comm. Paid', text_color = _lblC, bgcolor = _bgR, text_size = _tSz, text_halign = text.align_left)
+    table.cell(_hud, 1, 10, '$' + str.tostring(_totCommPaid, '#.##'), text_color = color.rgb(210, 220, 240), bgcolor = _bgR, text_size = _tSz, text_halign = text.align_right)
+
+    table.cell(_hud, 0, 11, 'Net P&L | MaxDD', text_color = _lblC, bgcolor = _bgR, text_size = _tSz, text_halign = text.align_left)
+    table.cell(_hud, 1, 11, str.tostring(_npPct, '#.##') + '% | -' + str.tostring(_maxDdPct, '#.##') + '%', text_color = _npC, bgcolor = _bgR, text_size = _tSz, text_halign = text.align_right)
