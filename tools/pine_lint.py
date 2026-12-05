@@ -34,6 +34,14 @@ compiling or that silently ruin its results:
                    "'name' is already defined" (hard compile error)
   PINE-RETTYPE     'float f(...) =>' — a user function may not declare a return
                    type → "'float' is not a valid method keyword"
+  PINE-LOOKAHEAD   request.security(..., lookahead=barmerge.lookahead_on):
+                   - WARN when offset by [1]  (the documented non-repainting
+                     form, but TradingView still shows the look-ahead caution
+                     banner on the chart)
+                   - ERROR when NOT offset, i.e. a genuine future leak
+                   - WARN when the call is unconditional even though the filter
+                     that consumes it is switched off, because the banner then
+                     shows on a strategy that never reads a future bar
   PINE-LAZYOR      'array.size(a) == 0 or array.get(a, array.size(a)-1)' →
                    RUNTIME crash "Index -1 is out of bounds, array size is 0".
                    Pine evaluates BOTH sides of or/and, so the guard never runs.
@@ -434,8 +442,25 @@ def analyze(path: str, src: str) -> Report:
     # 4. series functions reachable only through a ternary / conditional
     for i, c in enumerate(code, start=1):
         if "?" in c and not c.lstrip().startswith("=>"):
+            # A ta.* call INSIDE request.security() is evaluated in the other
+            # timeframe's context and runs on every bar anyway, so the ternary
+            # around the request does not starve its history. Not a finding.
+            probe = c
+            if "request.security" in c:
+                m = probe.find("request.security")
+                # drop the request(...) argument list before scanning
+                depth, j = 0, probe.find("(", m)
+                while j < len(probe):
+                    if probe[j] == "(":
+                        depth += 1
+                    elif probe[j] == ")":
+                        depth -= 1
+                        if depth == 0:
+                            break
+                    j += 1
+                probe = probe[:m] + probe[j + 1:]
             for fn in SERIES_FUNCS:
-                if re.search(rf"(?<![\w.]){re.escape(fn)}\s*\(", c):
+                if re.search(rf"(?<![\w.]){re.escape(fn)}\s*\(", probe):
                     rep.add(i, "PINE-SERIES-TERN", "WARN",
                             f"{fn}() inside a ternary",
                             "TV warns 'The function ... should be called on each "
@@ -683,6 +708,40 @@ def analyze(path: str, src: str) -> Report:
                         f"{fn}({par}=...) receives '{val}' declared as {decl.group(1)}",
                         "style arguments are strings in Pine v5 "
                         "(line.style_solid / label.style_label_up / hline.style_dashed).")
+
+    # 8b. request.security look-ahead
+    # TradingView's caution banner reacts to the PRESENCE of a lookahead
+    # request. The classic mistake is to keep the call alive for a feature the
+    # user has switched off, which shows a warning on a strategy that never
+    # reads a future bar. The dangerous form is lookahead WITHOUT a [1] offset.
+    for i, r in enumerate(raw, start=1):
+        if r.lstrip().startswith("//"):
+            continue
+        if "request.security" not in r or "lookahead_on" not in r:
+            continue
+        # the requested expression: everything after the timeframe argument
+        inner = r[r.find("request.security"):]
+        parts = inner.split(",")
+        expr = ",".join(parts[2:]) if len(parts) >= 3 else ""
+        offset = bool(re.search(r"\[\s*\d+\s*\]", expr))
+        gated = ("?" in r and (": na" in r or ":na" in r)) or r.lstrip().startswith(
+            ("if ", "float ")) and "? " in r
+        if not offset:
+            rep.add(i, "PINE-LOOKAHEAD", "ERROR",
+                    "request.security(lookahead_on) WITHOUT a [1] offset",
+                    "This is a genuine future leak: historical bars see the "
+                    "future price. Offset the expression by [1].")
+        elif "?" not in r:
+            rep.add(i, "PINE-LOOKAHEAD", "WARN",
+                    "unconditional lookahead request",
+                    "lookahead_on + [1] is the documented non-repainting form, "
+                    "but TradingView raises the look-ahead caution banner "
+                    "whenever the request exists. Gate it behind the switch "
+                    "that consumes it:  x ? request.security(...) : na")
+        else:
+            rep.add(i, "PINE-LOOKAHEAD", "INFO",
+                    "lookahead request, gated by a switch",
+                    "offset by [1] and skipped when the feature is off.")
 
     # 9. duplicate input titles
     titles = defaultdict(list)

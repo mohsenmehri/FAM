@@ -1,5 +1,5 @@
 //@version=5
-strategy("MT5 + VA-RSI v3.9l",
+strategy("MT5 + VA-RSI v3.9m",
      overlay = true, max_labels_count = 500, max_lines_count = 500,
      max_boxes_count = 500, pyramiding = 5,
      // FIX v3.6: commission_value alone meant "0.0008 cash per order" (≈ 0 cost).
@@ -157,7 +157,8 @@ atr_regime_mid     = input.float(0.9, "Mid ratio",       step=0.1,  minval=0.3, 
 
 grpHTF = "HTF Filter"
 htf_filter_mode = input.string("Off", "HTF Filter Mode",
-     options=["Off","Trend Following","Reversal","Hard Veto"], group=grpHTF)
+     options=["Off","Trend Following","Reversal","Hard Veto"], group=grpHTF,
+     tooltip="Off (default) = no look-ahead request at all, and TradingView shows no caution banner. Every other mode requests the HIGHER timeframe with barmerge.lookahead_on + a [1] offset, which is the documented non-repainting form, but the banner will reappear because the request exists.")
 htf_tf      = input.timeframe("60","HTF TF",  group=grpHTF)
 htf_ema_len = input.int(200,        "HTF EMA", minval=1, group=grpHTF)
 htf_bonus   = input.int(5,  "HTF Bonus",   minval=0, maxval=15, group=grpHTF)
@@ -337,13 +338,34 @@ round_tick(x) =>
 //                       HTF
 //══════════════════════════════════════════════════════════════════
 
-// FIX v3.7 (anti-repaint): the requests run on a CONFIRMED HTF bar
-// (`lookahead_on` + `close[1]` == the last closed HTF bar). Without this the
-// filter reads the still-forming HTF candle, so a signal can appear and then
-// vanish as the HTF bar closes.
-htf_c  = request.security(syminfo.tickerid, htf_tf, close[1], lookahead=barmerge.lookahead_on)
-htf_e  = request.security(syminfo.tickerid, htf_tf, ta.ema(close, htf_ema_len)[1], lookahead=barmerge.lookahead_on)
-htf_up = htf_c > htf_e
+// FIX v4.1 (look-ahead warning): `lookahead_on` IS STILL USED, but only in the
+// one form TradingView documents as non-repainting, and only when the user asks
+// for it.
+//
+// Why the old lines were flagged: v3.9 always requested `close[1]` with
+// `lookahead_on`, even when "HTF Filter Mode" was "Off" and the values were
+// thrown away. TradingView raises the look-ahead caution on the presence of the
+// call, not on how it is used, so every user saw the warning on a strategy whose
+// backtest never read a future bar.
+//
+// Two facts behind the warning:
+//   1. `lookahead_on` + a `[1]` offset == the last CLOSED HTF bar; on historical
+//      bars that value is delivered at the START of the HTF bar that follows.
+//      It is not smuggled information, but a bar-by-bar backtest sees it earlier
+//      than a live trader could in the first few chart bars of an HTF period.
+//   2. A lookahead request inside a script that is displayed on the chart is
+//      what the caution banner reacts to.
+//
+// So the call is now behind the switch. Default "Off" means the strategy has no
+// lookahead call at all and the banner disappears. Choosing a filter turns it
+// back on, deliberately, with the cost stated in the tooltip.
+bool htf_use = htf_filter_mode != "Off"
+// NOTE: ta.ema() must stay INSIDE the request: it is evaluated in the higher
+// timeframe's context, so it is an EMA of HTF bars. Computing it on the chart
+// timeframe and requesting the result would be a different indicator.
+float htf_c  = htf_use ? request.security(syminfo.tickerid, htf_tf, close[1], lookahead=barmerge.lookahead_on) : na
+float htf_e  = htf_use ? request.security(syminfo.tickerid, htf_tf, ta.ema(close, htf_ema_len)[1], lookahead=barmerge.lookahead_on) : na
+bool  htf_up = not na(htf_c) and not na(htf_e) and htf_c > htf_e
 
 f_htf_aligned(isBull) =>
     switch htf_filter_mode
