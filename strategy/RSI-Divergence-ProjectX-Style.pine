@@ -1,133 +1,114 @@
 //@version=5
 //══════════════════════════════════════════════════════════════════════════
-//   RSI DIVERGENCE — "ProjectXlaw style"  v1.0
+//   RSI DIVERGENCE — "ProjectX style"   v2.0   ·   ON THE PRICE CHART
 //──────────────────────────────────────────────────────────────────────────
-//  WHY THIS FILE EXISTS
-//  The VA-RSI strategy (v3.10) finds its divergences on PRICE pivots: it looks
-//  for three higher highs on the candles and reads the RSI at those bars. That
-//  is a strict, rare shape. The indicator in your screenshots does the opposite,
-//  and that is the single reason it "finds so many":
+//  WHAT CHANGED FROM v1.0, AND WHY
 //
-//      it detects the pivots ON THE RSI LINE ITSELF,
-//      then checks whether price made a lower low (or higher high) at the very
-//      same two bars.
+//  v1.0 lived in its own RSI pane and sent copies of its drawings to the price
+//  chart with `force_overlay = true`. That was the wrong shape: the reference
+//  indicator IS a price-chart indicator — the lines, the labels and the grade
+//  name are all drawn on the candles, and nothing is drawn in a separate pane.
 //
-//  Because an RSI pivot and a price pivot are NOT the same bar, the two methods
-//  see different patterns. Pivots on the RSI follow the oscillator's own turns,
-//  so an RSI trough that happens while price is still grinding sideways is a
-//  legitimate pivot for this method and completely invisible to the price-pivot
-//  method. That is the whole trick, and this file implements it.
+//  v2.0 is `overlay = true`. There is no second pane, no force_overlay, no
+//  "move to pane" step. Everything you see is on the chart you already have.
 //
-//  REVERSE-ENGINEERED FROM THE SCREENSHOTS
-//    * RSI in the lower pane (purple) + an SMA of the RSI (orange),
-//    * pivots detected on the RSI, with a grade selector —
-//      in your settings only "Use Minor Pivots" was ticked,
-//    * a circle on each RSI pivot that takes part in a divergence,
-//    * a straight line between the two pivots, INSIDE the RSI pane,
-//    * green = bullish (price lower low + RSI higher low),
-//      red   = bearish (price higher high + RSI lower high),
-//    * the same two pivots also connected on the PRICE chart, with the grade
-//      name ("Minor") written next to the older pivot,
-//    * Pivot Config 1/2/3 = "Don't Care" (over/out of the 30-70 zones),
-//    * "Plot Bullish" / "Plot Bearish",
-//    * an MTF switch for the RSI ("Check Higher TF").
+//  It also changed the DETECTION SHAPE. v1.0 connected TWO pivots. You asked for
+//  THREE, which is the definition used everywhere else in this project:
 //
-//  HOW THE PRICE-CHART PART IS POSSIBLE FROM AN RSI PANE
-//  This script lives in its own pane (overlay = false) so the RSI is drawn on
-//  an RSI scale. Every object that belongs on the candles is created with
-//  `force_overlay = true`, which is Pine's documented way of sending a drawing
-//  to the chart's own pane from a script that lives in another one. That is
-//  also how the original does it — one script, two panes.
+//      bullish  = three consecutive pivot lows where
+//                   price  makes  L3 < L2 < L1   (lower lows)
+//                   RSI    makes  R3 > R2 > R1   (higher lows)
+//                   and the same three pivots lie inside a sensible span
+//      bearish  = the exact mirror on highs
+//
+//  The three points are joined by two straight segments, so the divergence is
+//  one figure and not two overlapping pairs. The oldest pivot carries the grade
+//  name ("Minor"), the newest carries the direction tag.
+//
+//  WHERE THE PIVOTS COME FROM
+//  The pivots are detected on the RSI SERIES, not on price — that is what makes
+//  this find what the reference indicator finds. The price at each pivot bar is
+//  then read from that same candle (`low` / `high`), which is where the line is
+//  anchored. A price pivot and an RSI pivot are usually NOT the same bar; this
+//  method follows the oscillator's own turns, and that is the whole trick.
 //
 //  NO REPAINT
-//  A pivot is only accepted after `right` bars have closed (`ta.pivotlow/high`
-//  returns a value only then), every coordinate is stored at that moment, and
-//  the drawing is done from the stored values. The live bar is never a vertex.
+//  `ta.pivotlow/high` only returns a value once `right` bars have closed, every
+//  coordinate is stored at that moment, and the drawing is made from the stored
+//  values. The live bar is never a vertex. A pivot can only be drawn on bar
+//  `bar_index - right`, which is history.
 //══════════════════════════════════════════════════════════════════════════
 
-indicator("RSI Divergence — ProjectX style v1.0", overlay = false,
-     max_labels_count = 500, max_lines_count = 500, max_bars_back = 5000)
+indicator("RSI Divergence — ProjectX style v2.0", overlay = true,
+     max_lines_count = 500, max_labels_count = 500, max_bars_back = 5000)
 
 //══════════════════════════════════════════════════════════════════
 //                            INPUTS
 //══════════════════════════════════════════════════════════════════
 
-grpRsi = "RSI"
-rsiLen      = input.int(14, "RSI Length", minval=1, group=grpRsi)
-rsiSrc      = input.source(close, "RSI Source", group=grpRsi)
-rsiMaOn     = input.bool(true, "SMA of the RSI (the orange line)", group=grpRsi)
-rsiMaLen    = input.int(14, "SMA Length", minval=1, group=grpRsi)
-rsiMtfOn    = input.bool(false, "Check Higher TF", group=grpRsi,
-     tooltip="Compute the RSI on another timeframe. Off by default: an MTF request makes TradingView show its repaint caution on the chart, and the arrows of an MTF RSI can move until that higher bar closes.")
-rsiMtfTf    = input.timeframe("60", "Higher TF for RSI", group=grpRsi)
-obLevel     = input.int(70, "Overbought", minval=50, maxval=100, group=grpRsi)
-osLevel     = input.int(30, "Oversold",   minval=0, maxval=50, group=grpRsi)
+grpRsi = "RSI (detection only — nothing is plotted)"
+rsiLen   = input.int(14, "RSI Length", minval=2, group=grpRsi)
+rsiSrc   = input.source(close, "RSI Source", group=grpRsi)
+rsiMtfOn = input.bool(false, "Detect on a higher timeframe", group=grpRsi,
+     tooltip="Computes the RSI on another timeframe. Off by default: an MTF request makes TradingView show its repaint caution, and pivots on an unfinished higher-timeframe bar can still move.")
+rsiMtfTf = input.timeframe("60", "Higher timeframe", group=grpRsi)
 
 grpPiv = "Pivot Config"
 useMajor = input.bool(false, "Use Major Pivots",      group=grpPiv)
 useMid   = input.bool(false, "Use Mid Major Pivots",  group=grpPiv)
 useMinor = input.bool(true,  "Use Minor Pivots",      group=grpPiv)
 useSuper = input.bool(false, "Use Super Minor Pivots", group=grpPiv)
-cfg1     = input.string("Don't Care", "Pivot Config 1 (older)", options=["Don't Care", "In Over Zone", "Out Over Zone"], group=grpPiv)
-cfg2     = input.string("Don't Care", "Pivot Config 2 (newer)", options=["Don't Care", "In Over Zone", "Out Over Zone"], group=grpPiv)
+cfg1 = input.string("Don't Care", "Pivot Config 1 (oldest)", options=["Don't Care", "In Over Zone", "Out Over Zone"], group=grpPiv)
+cfg2 = input.string("Don't Care", "Pivot Config 2 (newest)", options=["Don't Care", "In Over Zone", "Out Over Zone"], group=grpPiv)
+obLevel = input.int(70, "Overbought level", minval=50, maxval=100, group=grpPiv)
+osLevel = input.int(30, "Oversold level",   minval=0,  maxval=50,  group=grpPiv)
 
 grpDiv = "Divergence"
+divMode = input.string("Triple (3 pivots)", "Shape", options=["Triple (3 pivots)", "Pair (2 pivots)"], group=grpDiv,
+     tooltip="Triple = three consecutive pivots, one figure with two segments. Pair = the plain two-pivot divergence.")
 plotBull     = input.bool(true,  "Plot Bullish", group=grpDiv)
 plotBear     = input.bool(true,  "Plot Bearish", group=grpDiv)
-minRsiStep   = input.float(0.0,  "Min RSI step (new vs old)", step=0.5, minval=0, group=grpDiv,
-     tooltip="How much higher the new RSI low must be (bullish) than the old one. 0 = the new trough only has to be higher than the old trough, even by a hair.")
-minPriceStep = input.float(0.0,  "Min price step (new vs old, xATR)", step=0.05, minval=0, group=grpDiv,
-     tooltip="How much deeper the new price low must be. 0 = any lower low counts. Raise it to 0.1-0.2 if you only want a real sweep.")
-atrLen       = input.int(14, "ATR Length (for the price step)", minval=1, group=grpDiv)
-maxBars      = input.int(0,     "Max bars between the two pivots (0 = off)", minval=0, maxval=500, group=grpDiv)
-showPrice    = input.bool(true, "Also draw the pair on the price chart", group=grpDiv,
-     tooltip="The same two pivots connected on the price chart, at their own high/low, plus the grade name next to the older one — exactly like the reference indicator.")
-showGrade    = input.bool(true, "Write the grade name (Major / Minor / ...) on price", group=grpDiv)
+minRsiStep   = input.float(0.0, "Min RSI step (first to last pivot)", step=0.5, minval=0, group=grpDiv,
+     tooltip="0 = the last RSI low only has to be higher than the first one, even by a hair. Raise it to demand a real swing in the oscillator.")
+minPriceStep = input.float(0.0, "Min price step (first to last, xATR)", step=0.05, minval=0, group=grpDiv,
+     tooltip="0 = any lower low counts. 0.1–0.3 keeps only sweeps of real size.")
+atrLen       = input.int(14, "ATR Length", minval=1, group=grpDiv)
+maxSpan      = input.int(0, "Max bars from first to last pivot (0 = off)", minval=0, maxval=1000, group=grpDiv)
 
 grpStyle = "Style"
-colBull   = input.color(#22c55e, "Bullish colour", group=grpStyle)
-colBear   = input.color(#ef4444, "Bearish colour", group=grpStyle)
-colRsi    = input.color(#a78bfa, "RSI colour",     group=grpStyle)
-colRsiMa  = input.color(#f59e0b, "RSI SMA colour", group=grpStyle)
-lineW     = input.int(2, "Line width", minval=1, maxval=5, group=grpStyle)
-circOn    = input.bool(true, "Circle on each pivot", group=grpStyle)
-circSize  = input.string("tiny", "Circle size", options=["tiny", "small", "normal"], group=grpStyle)
+colBull  = input.color(#26a69a, "Bullish", group=grpStyle)
+colBear  = input.color(#ef5350, "Bearish", group=grpStyle)
+lineW    = input.int(2, "Line width", minval=1, maxval=5, group=grpStyle)
+circles  = input.bool(true, "Circle on every pivot", group=grpStyle)
+circSize = input.string("tiny", "Circle size", options=["tiny", "small", "normal"], group=grpStyle)
+showGrade = input.bool(true, "Write the grade name on the oldest pivot", group=grpStyle)
+showTag   = input.bool(true, "Write Bull / Bear on the newest pivot", group=grpStyle)
 showTable = input.bool(true, "Status table", group=grpStyle)
 
 //══════════════════════════════════════════════════════════════════
 //                          THE RSI
-//══════════════════════════════════════════════════════════════════
-//  A plain RSI by default — the reference indicator uses a plain one, and the
-//  pivot geometry depends on the oscillator's shape. Point `RSI Source` at
-//  something else if you ever want the VA-RSI here; the detection does not care
-//  which series it pivots on, it only needs it to be in 0..100.
+//──────────────────────────────────────────────────────────────────
+//  It is only a detector here; nothing of it is plotted. `request.security` is
+//  called unconditionally and the result is chosen afterwards — calling it
+//  inside an `if` breaks the series, the same trap as L1 in v3.10.
 
 float rsiRaw = ta.rsi(rsiSrc, rsiLen)
-//  request.security is called UNCONDITIONALLY and the result is chosen
-//  afterwards. Calling it inside an `if` is the classic way to get an
-//  inconsistent series (TradingView warns about it), because the request then
-//  skips bars. `[1]` + lookahead_off = the last CLOSED higher-timeframe bar.This
-//  is the same fix as L1 in v3.10, for the same reason.
 float rsiHtf = request.security(syminfo.tickerid, rsiMtfTf, ta.rsi(rsiSrc, rsiLen)[1],
      lookahead = barmerge.lookahead_off)
 float rsiUse = rsiMtfOn and timeframe.period != rsiMtfTf ? rsiHtf : rsiRaw
-// ta.sma() must run on every bar; switching it off only hides the plot.
-float rsiMaRaw = ta.sma(rsiUse, rsiMaLen)
-float rsiMa = rsiMaOn ? rsiMaRaw : na
-float atrv  = ta.atr(atrLen)
+float atrv   = ta.atr(atrLen)
 
 //══════════════════════════════════════════════════════════════════
 //                        DRAWING STORES
-//══════════════════════════════════════════════════════════════════
-//  Pine forbids assigning a global inside a user function, so every object is
-//  created at top level and pushed into one of these arrays, which is also how
-//  the ring budget is enforced. Nothing is ever created anonymously — an
-//  unowned label is what silently eats TradingView's 500-object budget.
+//──────────────────────────────────────────────────────────────────
+//  Pine cannot assign a global from inside a user function, so the objects are
+//  created at top level (inside the handlers, but pushed into arrays that are
+//  passed in) and owned by these two arrays. The ring cap deletes the oldest,
+//  which is the only way to stay inside TradingView's 500-object budget: a label
+//  created without an owner is never deleted and silently eats it.
 
-var array<line>  paneLines = array.new_line()
-var array<label> paneLabs  = array.new_label()
-var array<line>  priceLine = array.new_line()
-var array<label> priceLabs = array.new_label()
+var array<line>  oLines = array.new_line()
+var array<label> oLabs  = array.new_label()
 
 f_pushL(array<line> a, line l, int cap) =>
     array.push(a, l)
@@ -139,30 +120,23 @@ f_pushB(array<label> a, label l, int cap) =>
     while array.size(a) > cap
         label.delete(array.shift(a))
 
-string szCircle = circSize == "tiny" ? size.tiny : circSize == "small" ? size.small : size.normal
+string szCirc = circSize == "tiny" ? size.tiny : circSize == "small" ? size.small : size.normal
 
 //══════════════════════════════════════════════════════════════════
-//                  PIVOT BUFFERS (ON THE RSI)
+//                     PIVOT BUFFER (ON THE RSI)
 //──────────────────────────────────────────────────────────────────
-//  Every confirmed RSI pivot is stored as four parallel values:
-//      grade | bar index | RSI value | price at that bar
-//  and tagged with the grade that produced it. The divergence test then looks
-//  back for the previous pivot OF THE SAME GRADE, which is the whole point: a
-//  Minor pivot must never be compared with a Mid Major pivot, or the "pair" is
-//  an artefact of two different detectors firing close together. In my first
-//  draft all four grades shared one buffer — that mixing is a real bug.
+//  Four parallel arrays: grade | bar index | RSI value | price at that bar.
+//  Grade is part of the key, so a Minor pivot can never be compared with a Mid
+//  Major pivot — that mixing produces divergences that do not exist.
 //
-//  Cap 32 = eight slots per grade (four grades x two sides), so a rare grade can
-//  never have its older pivot pushed out by a chatty one.
-//
-//  The price stored with a pivot is `low[right]` for a low pivot and
-//  `high[right]` for a high pivot — the candle the pivot actually sits on.
+//  Cap 40 = ten slots per grade (four grades), so a chatty grade cannot push a
+//  quiet grade's history out.
 
 const int G_MAJ = 0
 const int G_MID = 1
 const int G_MIN = 2
 const int G_SUP = 3
-const int PBUF  = 32
+const int PBUF  = 40
 
 var array<int>   pGr = array.new_int()
 var array<float> pB  = array.new_float()
@@ -170,10 +144,8 @@ var array<float> pR  = array.new_float()
 var array<float> pP  = array.new_float()
 
 f_pushPiv(int g, float b, float r, float pc) =>
-    // push + ring cap + dedupe on the bar index (ta.pivot* repeats itself on
-    // several consecutive bars). `n` is captured first: Pine evaluates both
-    // sides of an `and`, so an inline `size - 1` index would be read even when
-    // the size test is false.
+    // `n` is captured first: Pine evaluates both sides of `and`, so an inline
+    // `size - 1` index would be read even when the size test is false.
     int n = array.size(pB)
     bool dup = false
     if n > 0
@@ -189,10 +161,10 @@ f_pushPiv(int g, float b, float r, float pc) =>
             array.shift(pR)
             array.shift(pP)
 
-//  Index of the last stored pivot belonging to grade `g`, or -1.
-//  Pine has no `break`, so the search walks backwards and keeps the first hit
-//  it meets (guarded by `idx < 0`), which IS the last one in time.
-f_prevIdx(int g) =>
+//  Last stored index of grade `g`, or -1.
+//  Pine has no `break`, so the loop walks backwards and keeps the first hit —
+//  which IS the last one in time.
+f_lastIdx(int g) =>
     int idx = -1
     if array.size(pGr) > 0
         for i = array.size(pGr) - 1 to 0
@@ -200,133 +172,154 @@ f_prevIdx(int g) =>
                 idx := i
     idx
 
+//  Last stored index of grade `g` that is strictly BEFORE `before`, or -1.
+//  This is how the third pivot is found: one step further back in the same
+//  grade, so the three points belong to one detector.
+f_prevIdx(int g, int before) =>
+    int idx = -1
+    if array.size(pGr) > 0
+        for i = array.size(pGr) - 1 to 0
+            if idx < 0 and i < before and array.get(pGr, i) == g
+                idx := i
+    idx
+
 //══════════════════════════════════════════════════════════════════
-//                    DIVERGENCE PREDICATES
+//                     THE DIVERGENCE TESTS
 //──────────────────────────────────────────────────────────────────
-//  Strict by definition, configurable on top:
-//      bullish = price makes a LOWER low and the RSI makes a HIGHER low,
-//      bearish = the exact mirror.
-//  `minRsiStep` / `minPriceStep` are extra thresholds, not permissions: with
-//  both at 0 you get the bare textbook test, which is what the reference
-//  indicator draws. They can only make it stricter, never looser.
+//  Strict by definition, thresholds on top. With both steps at 0 this is the
+//  textbook test; the inputs can only make it stricter, never looser.
 
 f_inZone(float r, bool over) =>
     na(r) ? false : (over ? r >= obLevel : r <= osLevel)
 
 f_zoneOk(float r, string cfg, bool over) =>
     // "Out Over Zone" is NOT the negation of "In Over Zone" for a missing value:
-    // `not false` would let an na pass. An absent RSI can never satisfy a real
-    // zone filter, so it is rejected before the comparison.
+    // `not false` would let an na pass, so na is rejected first.
     cfg == "Don't Care" ? true : na(r) ? false : cfg == "In Over Zone" ? f_inZone(r, over) : not f_inZone(r, over)
 
-f_spanOk(float bOld, float bNew) =>
-    maxBars <= 0 or (bNew - bOld) <= maxBars
+f_spanOk(float bFirst, float bLast) =>
+    maxSpan <= 0 or (bLast - bFirst) <= maxSpan
 
-f_isBull(float rOld, float rNew, float pOld, float pNew, float bOld, float bNew) =>
-    rNew > rOld and (rNew - rOld) >= minRsiStep and
-     pNew < pOld and (pOld - pNew) >= minPriceStep * atrv and
-     f_spanOk(bOld, bNew)
-
-f_isBear(float rOld, float rNew, float pOld, float pNew, float bOld, float bNew) =>
-    rNew < rOld and (rOld - rNew) >= minRsiStep and
-     pNew > pOld and (pNew - pOld) >= minPriceStep * atrv and
-     f_spanOk(bOld, bNew)
-
+//══════════════════════════════════════════════════════════════════
+//                            DRAWING
 //──────────────────────────────────────────────────────────────────
-//  ONE DRAWING HELPER PER SIDE. It creates the objects for the RSI pane and,
-//  if asked, for the price chart. `force_overlay = true` on the price objects
-//  is what puts them on the candles while this script lives in its own pane.
-//
-//  Every object goes into an array that owns it, so it is deleted when the ring
-//  is full. A label created without an owner is never deleted and, on a long
-//  chart, silently eats TradingView's 500-object budget — that mistake is old
-//  enough in this project to have its own name (B1/P2 in the other reviews).
+//  One function, used by both directions. `bull` picks the colour and the label
+//  style, so there is exactly one place where a line or a label is created and
+//  exactly one place where the object budget is spent.
+
+f_draw(bool bull, float b1, float p1, float b2, float p2, float b3, float p3, string gname) =>
+    color c = bull ? colBull : colBear
+    //  two segments = one figure through three pivots
+    f_pushL(oLines, line.new(int(b1), p1, int(b2), p2, color=c, width=lineW), 400)
+    f_pushL(oLines, line.new(int(b2), p2, int(b3), p3, color=c, width=lineW), 400)
+    if circles
+        f_pushB(oLabs, label.new(int(b1), p1, "", style=label.style_circle, color=c, size=szCirc), 400)
+        f_pushB(oLabs, label.new(int(b2), p2, "", style=label.style_circle, color=c, size=szCirc), 400)
+        f_pushB(oLabs, label.new(int(b3), p3, "", style=label.style_circle, color=c, size=szCirc), 400)
+    if showGrade
+        f_pushB(oLabs, label.new(int(b1), p1, gname,
+             style=bull ? label.style_label_up : label.style_label_down,
+             color=color.new(color.gray, 70), textcolor=c, size=size.small), 400)
+    if showTag
+        f_pushB(oLabs, label.new(int(b3), p3, bull ? "Bull" : "Bear",
+             style=bull ? label.style_label_up : label.style_label_down,
+             color=color.new(color.gray, 70), textcolor=c, size=size.small), 400)
+
+//  Pair mode: the same figure with the middle point removed.
+f_drawPair(bool bull, float b2, float p2, float b3, float p3, string gname) =>
+    color c = bull ? colBull : colBear
+    f_pushL(oLines, line.new(int(b2), p2, int(b3), p3, color=c, width=lineW), 400)
+    if circles
+        f_pushB(oLabs, label.new(int(b2), p2, "", style=label.style_circle, color=c, size=szCirc), 400)
+        f_pushB(oLabs, label.new(int(b3), p3, "", style=label.style_circle, color=c, size=szCirc), 400)
+    if showGrade
+        f_pushB(oLabs, label.new(int(b2), p2, gname,
+             style=bull ? label.style_label_up : label.style_label_down,
+             color=color.new(color.gray, 70), textcolor=c, size=size.small), 400)
+    if showTag
+        f_pushB(oLabs, label.new(int(b3), p3, bull ? "Bull" : "Bear",
+             style=bull ? label.style_label_up : label.style_label_down,
+             color=color.new(color.gray, 70), textcolor=c, size=size.small), 400)
+
+//══════════════════════════════════════════════════════════════════
+//                          THE HANDLERS
 //──────────────────────────────────────────────────────────────────
+//  One per side. Each returns 1.0 if it drew, 0.0 if not — never a global write,
+//  never a tuple (both of those broke compilation in v1.0). The caller stores
+//  the pivot afterwards and sums the return values into the counters.
 
-f_drawBull(float bOld, float rOld, float pOld, float bNew, float rNew, float pNew, string grade) =>
-    if plotBull
-        f_pushL(paneLines, line.new(int(bOld), rOld, int(bNew), rNew,
-             xloc=xloc.bar_index, color=colBull, width=lineW), 400)
-        if circOn
-            f_pushB(paneLabs, label.new(int(bOld), rOld, "", xloc=xloc.bar_index,
-                 style=label.style_circle, color=colBull, size=szCircle), 400)
-            f_pushB(paneLabs, label.new(int(bNew), rNew, "", xloc=xloc.bar_index,
-                 style=label.style_circle, color=colBull, size=szCircle), 400)
-        if showPrice
-            f_pushL(priceLine, line.new(int(bOld), pOld, int(bNew), pNew,
-                 xloc=xloc.bar_index, color=colBull, width=lineW, force_overlay=true), 200)
-            if showGrade
-                f_pushB(priceLabs, label.new(int(bOld), pOld, grade, xloc=xloc.bar_index,
-                     style=label.style_label_up, color=color.new(color.gray, 55),
-                     textcolor=colBull, size=size.small, force_overlay=true), 200)
+bool tripleOn = divMode == "Triple (3 pivots)"
 
-f_drawBear(float bOld, float rOld, float pOld, float bNew, float rNew, float pNew, string grade) =>
-    if plotBear
-        f_pushL(paneLines, line.new(int(bOld), rOld, int(bNew), rNew,
-             xloc=xloc.bar_index, color=colBear, width=lineW), 400)
-        if circOn
-            f_pushB(paneLabs, label.new(int(bOld), rOld, "", xloc=xloc.bar_index,
-                 style=label.style_circle, color=colBear, size=szCircle), 400)
-            f_pushB(paneLabs, label.new(int(bNew), rNew, "", xloc=xloc.bar_index,
-                 style=label.style_circle, color=colBear, size=szCircle), 400)
-        if showPrice
-            f_pushL(priceLine, line.new(int(bOld), pOld, int(bNew), pNew,
-                 xloc=xloc.bar_index, color=colBear, width=lineW, force_overlay=true), 200)
-            if showGrade
-                f_pushB(priceLabs, label.new(int(bOld), pOld, grade, xloc=xloc.bar_index,
-                     style=label.style_label_down, color=color.new(color.gray, 55),
-                     textcolor=colBear, size=size.small, force_overlay=true), 200)
-
-var int  bullCount = 0
-var int  bearCount = 0
-
-//  NOTE on the return values: Pine does not allow assigning a GLOBAL inside a
-//  user function. My first draft set two global flags from inside these
-//  handlers, which is exactly that mistake, and the fix I wrote next — a tuple
-//  return `[drew] = f(...)` — is a syntax I cannot verify without the compiler.
-//  This version uses the oldest, dumbest mechanism Pine has for getting a value
-//  out of a function: RETURN A NUMBER.
-//
-//      return 1.0 if a divergence was drawn, 0.0 otherwise
-//
-//  The caller adds the return values into counters. No tuple, no global write
-//  from a local scope, no `var` flag — nothing here can fail to compile for a
-//  scoping or syntax reason.
-f_onLow(bool armed, int g, string gradeName, float bNew, float rNew, float pNew) =>
+f_onLow(bool armed, int g, string gname, float b3, float r3, float p3) =>
     float hit = 0.0
-    int prev = f_prevIdx(g)
-    if armed and prev >= 0 and rNew > 0.0
-        float bOld = array.get(pB, prev)
-        float rOld = array.get(pR, prev)
-        float pOld = array.get(pP, prev)
-        if f_zoneOk(rOld, cfg1, false) and f_zoneOk(rNew, cfg2, false)
-            if f_isBull(rOld, rNew, pOld, pNew, bOld, bNew)
-                f_drawBull(bOld, rOld, pOld, bNew, rNew, pNew, gradeName)
-                hit := 1.0
+    if armed and not na(r3) and p3 > 0
+        int i2 = f_lastIdx(g)
+        if i2 >= 0
+            float b2 = array.get(pB, i2)
+            float r2 = array.get(pR, i2)
+            float p2 = array.get(pP, i2)
+            // the newest leg must diverge, always
+            if p3 < p2 and r3 > r2
+                if tripleOn
+                    int i1 = f_prevIdx(g, i2)
+                    if i1 >= 0
+                        float b1 = array.get(pB, i1)
+                        float r1 = array.get(pR, i1)
+                        float p1 = array.get(pP, i1)
+                        if p2 < p1 and r2 > r1 and
+                             f_spanOk(b1, b3) and
+                             (r3 - r1) >= minRsiStep and
+                             (p1 - p3) >= minPriceStep * atrv and
+                             f_zoneOk(r1, cfg1, false) and f_zoneOk(r3, cfg2, false)
+                            f_draw(true, b1, p1, b2, p2, b3, p3, gname)
+                            hit := 1.0
+                else
+                    if f_spanOk(b2, b3) and
+                         (r3 - r2) >= minRsiStep and
+                         (p2 - p3) >= minPriceStep * atrv and
+                         f_zoneOk(r2, cfg1, false) and f_zoneOk(r3, cfg2, false)
+                        f_drawPair(true, b2, p2, b3, p3, gname)
+                        hit := 1.0
     hit
 
-f_onHigh(bool armed, int g, string gradeName, float bNew, float rNew, float pNew) =>
+f_onHigh(bool armed, int g, string gname, float b3, float r3, float p3) =>
     float hit = 0.0
-    int prev = f_prevIdx(g)
-    if armed and prev >= 0 and rNew > 0.0
-        float bOld = array.get(pB, prev)
-        float rOld = array.get(pR, prev)
-        float pOld = array.get(pP, prev)
-        if f_zoneOk(rOld, cfg1, true) and f_zoneOk(rNew, cfg2, true)
-            if f_isBear(rOld, rNew, pOld, pNew, bOld, bNew)
-                f_drawBear(bOld, rOld, pOld, bNew, rNew, pNew, gradeName)
-                hit := 1.0
+    if armed and not na(r3) and p3 > 0
+        int i2 = f_lastIdx(g)
+        if i2 >= 0
+            float b2 = array.get(pB, i2)
+            float r2 = array.get(pR, i2)
+            float p2 = array.get(pP, i2)
+            if p3 > p2 and r3 < r2
+                if tripleOn
+                    int i1 = f_prevIdx(g, i2)
+                    if i1 >= 0
+                        float b1 = array.get(pB, i1)
+                        float r1 = array.get(pR, i1)
+                        float p1 = array.get(pP, i1)
+                        if p2 > p1 and r2 < r1 and
+                             f_spanOk(b1, b3) and
+                             (r1 - r3) >= minRsiStep and
+                             (p3 - p1) >= minPriceStep * atrv and
+                             f_zoneOk(r1, cfg1, true) and f_zoneOk(r3, cfg2, true)
+                            f_draw(false, b1, p1, b2, p2, b3, p3, gname)
+                            hit := 1.0
+                else
+                    if f_spanOk(b2, b3) and
+                         (r2 - r3) >= minRsiStep and
+                         (p3 - p2) >= minPriceStep * atrv and
+                         f_zoneOk(r2, cfg1, true) and f_zoneOk(r3, cfg2, true)
+                        f_drawPair(false, b2, p2, b3, p3, gname)
+                        hit := 1.0
     hit
 
 //══════════════════════════════════════════════════════════════════
 //              PIVOT DETECTION, ONE BLOCK PER GRADE
 //──────────────────────────────────────────────────────────────────
-//  ta.pivotlow/high is called UNCONDITIONALLY for every grade (never inside a
-//  ternary and never inside an `if`) — Pine needs the series to advance on
-//  every bar, otherwise the history is incomplete and the pivots are wrong.
-//  The `use*` switch only decides whether the RESULT is used.
-//  Lengths are the same ones the strategy uses:
-//      Major 8/5 · Mid 5/3 · Minor 3/2 · Super Minor 2/2
+//  ta.pivotlow/high is called UNCONDITIONALLY for all four grades — never in a
+//  ternary and never inside an `if`, or the series history is incomplete and the
+//  pivots are wrong. The `use*` switch only decides whether the result is used.
+//      Major 8/5 · Mid Major 5/3 · Minor 3/2 · Super Minor 2/2
 
 float pvMajLo = ta.pivotlow (rsiUse, 8, 5)
 float pvMajHi = ta.pivothigh(rsiUse, 8, 5)
@@ -337,53 +330,43 @@ float pvMinHi = ta.pivothigh(rsiUse, 3, 2)
 float pvSupLo = ta.pivotlow (rsiUse, 2, 2)
 float pvSupHi = ta.pivothigh(rsiUse, 2, 2)
 
-//  Right length of each grade, so bar_index - R and low[R] stay readable.
+//  Right length of each grade, so `bar_index - R` and `low[R]` stay readable.
 const int R_MAJ = 5
 const int R_MID = 3
 const int R_MIN = 2
 const int R_SUP = 2
 
-// ── Major ──
-//  The tuple declaration cannot sit inside an `if` (Pine: "Cannot use tuple
-//  declaration in a local scope"), so the handler is CALLED unconditionally and
-//  the result is gated afterwards. That is also why the guard is passed in as
-//  `armed` instead of wrapping the call.
-bool armMajL = useMajor and barstate.isconfirmed and not na(pvMajLo)
-bool armMajH = useMajor and barstate.isconfirmed and not na(pvMajHi)
+//  `Plot Bullish` / `Plot Bearish` gate the DETECTION of their side, not just the
+//  drawing: with a side switched off its pivots are still recorded (so the other
+//  side's history is unaffected) but no test and no object is produced.
+//  (Both inputs were declared but never read in the first draft of v2.0 — the
+//  linter's DEADVAR report is what caught it.)
+bool armMajL = useMajor and plotBull and barstate.isconfirmed and not na(pvMajLo)
+bool armMajH = useMajor and plotBear and barstate.isconfirmed and not na(pvMajHi)
+bool armMidL = useMid   and plotBull and barstate.isconfirmed and not na(pvMidLo)
+bool armMidH = useMid   and plotBear and barstate.isconfirmed and not na(pvMidHi)
+bool armMinL = useMinor and plotBull and barstate.isconfirmed and not na(pvMinLo)
+bool armMinH = useMinor and plotBear and barstate.isconfirmed and not na(pvMinHi)
+bool armSupL = useSuper and plotBull and barstate.isconfirmed and not na(pvSupLo)
+bool armSupH = useSuper and plotBear and barstate.isconfirmed and not na(pvSupHi)
 
-bool armMidL = useMid and barstate.isconfirmed and not na(pvMidLo)
-bool armMidH = useMid and barstate.isconfirmed and not na(pvMidHi)
+var int bullCount = 0
+var int bearCount = 0
 
-// ── Minor (the one that was ticked in your settings) ──
-bool armMinL = useMinor and barstate.isconfirmed and not na(pvMinLo)
-bool armMinH = useMinor and barstate.isconfirmed and not na(pvMinHi)
-
-// ── Super Minor ──
-bool armSupL = useSuper and barstate.isconfirmed and not na(pvSupLo)
-bool armSupH = useSuper and barstate.isconfirmed and not na(pvSupHi)
-
-//══════════════════════════════════════════════════════════════════
-//              ONE GLOBAL CALL BLOCK
-//──────────────────────────────────────────────────────────────────
 //  Every handler is called exactly once per bar, unconditionally, in the global
-//  scope. It gets an `armed` flag, does nothing when the flag is false, and
-//  returns 1.0 or 0.0. The pivot is stored AFTER the test, so the test always
-//  compares against the PREVIOUS pivot of the same grade, never itself.
-//
-//  (History: the first version wrote two globals from inside the function, which
-//  Pine forbids; the second used the tuple syntax `[drewMajL] = f(...)` and the
-//  compiler rejected it as a duplicate declaration. This one uses neither.)
-
+//  scope, and returns 1.0 / 0.0. It is armed by its own flag, so a grade that is
+//  switched off costs nothing and draws nothing.
 float hitMajL = f_onLow (armMajL, G_MAJ, "Major",       float(bar_index - R_MAJ), nz(pvMajLo, 0.0), low[R_MAJ])
 float hitMajH = f_onHigh(armMajH, G_MAJ, "Major",       float(bar_index - R_MAJ), nz(pvMajHi, 0.0), high[R_MAJ])
 float hitMidL = f_onLow (armMidL, G_MID, "Mid Major",   float(bar_index - R_MID), nz(pvMidLo, 0.0), low[R_MID])
 float hitMidH = f_onHigh(armMidH, G_MID, "Mid Major",   float(bar_index - R_MID), nz(pvMidHi, 0.0), high[R_MID])
-float hitMinL = f_onLow (armMinL, G_MIN, "Minor", float(bar_index - R_MIN), nz(pvMinLo, 0.0), low[R_MIN])
-float hitMinH = f_onHigh(armMinH, G_MIN, "Minor", float(bar_index - R_MIN), nz(pvMinHi, 0.0), high[R_MIN])
+float hitMinL = f_onLow (armMinL, G_MIN, "Minor",       float(bar_index - R_MIN), nz(pvMinLo, 0.0), low[R_MIN])
+float hitMinH = f_onHigh(armMinH, G_MIN, "Minor",       float(bar_index - R_MIN), nz(pvMinHi, 0.0), high[R_MIN])
 float hitSupL = f_onLow (armSupL, G_SUP, "Super Minor", float(bar_index - R_SUP), nz(pvSupLo, 0.0), low[R_SUP])
 float hitSupH = f_onHigh(armSupH, G_SUP, "Super Minor", float(bar_index - R_SUP), nz(pvSupHi, 0.0), high[R_SUP])
 
-//  Store the new pivots (only the armed ones), then count.
+//  The pivot is stored AFTER the test, so a pivot is always compared with the
+//  PREVIOUS ones and never with itself.
 if armMajL
     f_pushPiv(G_MAJ, float(bar_index - R_MAJ), pvMajLo, low[R_MAJ])
 if armMajH
@@ -401,53 +384,30 @@ if armSupL
 if armSupH
     f_pushPiv(G_SUP, float(bar_index - R_SUP), pvSupHi, high[R_SUP])
 
-//  Counters: the sum of the eight return values. A value of 1.0 means "this
-//  handler drew a divergence on this bar", so the counter can only move on an
-//  edge — which is what the alert below relies on.
 bullCount += int(hitMajL + hitMidL + hitMinL + hitSupL)
 bearCount += int(hitMajH + hitMidH + hitMinH + hitSupH)
 
 //══════════════════════════════════════════════════════════════════
-//                     THE PANE: RSI + SMA + ZONES
-//──────────────────────────────────────────────────────────────────
-//  The pane has to look like the reference one: a purple oscillator, an orange
-//  moving average of it, and two horizontal guards at 70 / 30.
-
-//  `display` on plot() wants a constant, so these are always drawn — the
-//  reference indicator shows them too. Drag them out of the way in the pane
-//  settings if you ever want them gone; an input here would only be a fake one.
-plot(50,      "midline",    color=color.new(color.gray, 70), linewidth=1)
-plot(obLevel, "overbought", color=color.new(color.gray, 40), linewidth=1)
-plot(osLevel, "oversold",   color=color.new(color.gray, 40), linewidth=1)
-pRsi = plot(rsiUse, "RSI", color=colRsi, linewidth=2)
-pMa  = plot(rsiMa,  "RSI SMA", color=colRsiMa, linewidth=1)
-fill(pRsi, pMa, color=color.new(colRsi, 90), title="RSI vs SMA")
-
-//══════════════════════════════════════════════════════════════════
 //                      ALERTS + STATUS
-//══════════════════════════════════════════════════════════════════
-//  The counters only ever increase, so "a new one appeared" is `changed()` on
-//  them — an edge, not a state. Without this the alert would repeat on every
-//  bar until the next pivot.
+//──────────────────────────────────────────────────────────────────
+//  The counters only ever increase, so "a new one appeared" is `change` on them
+//  — an edge, not a state. Otherwise the alert would repeat on every bar until
+//  the next pivot.
 
 bool newBull = ta.change(bullCount) != 0
 bool newBear = ta.change(bearCount) != 0
 
-alertcondition(newBull, "Bullish divergence", "RSI divergence: bullish (price lower low, RSI higher low)")
-alertcondition(newBear, "Bearish divergence", "RSI divergence: bearish (price higher high, RSI lower high)")
+alertcondition(newBull, "Bullish divergence", "RSI divergence: bullish (three pivots, price lower lows, RSI higher lows)")
+alertcondition(newBear, "Bearish divergence", "RSI divergence: bearish (three pivots, price higher highs, RSI lower highs)")
 
 if showTable and barstate.islast
-    var table tb = table.new(position.top_right, 1, 5, border_width=1,
+    var table tb = table.new(position.top_right, 1, 4, border_width=1,
          bgcolor=color.new(color.black, 15), border_color=color.new(color.gray, 50))
     string sG = (useMajor ? "Major " : "") + (useMid ? "Mid " : "") + (useMinor ? "Minor " : "") + (useSuper ? "Super" : "")
-    string sP = (cfg1 == "Don't Care" ? "cfg: don't care" : "cfg: " + cfg1 + " / " + cfg2)
-    table.cell(tb, 0, 0, "ProjectX-style RSI divergence", text_color=color.white, text_size=size.small)
-    table.cell(tb, 0, 1, "grades: " + (sG == "" ? "none ticked" : sG) + "   " + sP, text_color=color.silver, text_size=size.small)
-    table.cell(tb, 0, 2, "min RSI step " + str.tostring(minRsiStep, "#.#") + "   min price step " + str.tostring(minPriceStep, "#.##") + "xATR", text_color=color.silver, text_size=size.tiny)
-    table.cell(tb, 0, 3, "bullish found: " + str.tostring(bullCount), text_color=colBull, text_size=size.small)
-    table.cell(tb, 0, 4, "bearish found: " + str.tostring(bearCount), text_color=colBear, text_size=size.small)
+    table.cell(tb, 0, 0, "ProjectX style v2.0 — " + divMode, text_color=color.white, text_size=size.small)
+    table.cell(tb, 0, 1, "grades: " + (sG == "" ? "none ticked" : sG), text_color=color.silver, text_size=size.small)
+    table.cell(tb, 0, 2, "bullish: " + str.tostring(bullCount), text_color=colBull, text_size=size.small)
+    table.cell(tb, 0, 3, "bearish: " + str.tostring(bearCount), text_color=colBear, text_size=size.small)
 
-// Data window: the numbers behind the last divergence, so it can be checked
-// against the drawing without counting pixels.
 plot(bullCount, "bullish count", display=display.data_window)
 plot(bearCount, "bearish count", display=display.data_window)

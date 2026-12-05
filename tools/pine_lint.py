@@ -664,6 +664,21 @@ def analyze(path: str, src: str) -> Report:
                     "to assign instead of re-declare.")
         seen.add(name)
 
+    # 9a3c. a BOX-DRAWING comment line whose leading `//` was left off.
+    #   `───...` or `═══...` alone on a line is not valid Pine, but it also looks
+    #   like a comment to a human skimming the file, so it survives review. This
+    #   rule exists because it happened: a divider lost its `//` and the whole
+    #   script failed to compile with a message that pointed at the next line.
+    for i, c in enumerate(code, start=1):
+        st = c.strip()
+        if st.startswith("//"):
+            continue
+        if re.match(r"^[\u2500-\u257F\u2550-\u256C\u2501\u2500]{2,}$", st):
+            rep.add(i, "PINE-BOXCHAR", "ERROR",
+                    "a box-drawing line without a leading '//'",
+                    "this is a comment divider that lost its slashes; Pine will "
+                    "reject the whole script.")
+
     # 9a3b. `or` / `and` do NOT short-circuit in Pine, so a "guarded" last-element
     #   read still calls array.get() with index -1 and crashes at runtime.
     for i, c in enumerate(code, start=1):
