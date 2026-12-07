@@ -41,6 +41,11 @@ class RecommendedDefaults(unittest.TestCase):
         self.assertEqual(first_arg('ticker3TFCustom'), "'60'")
         self.assertEqual(first_arg('ticker4TFCustom'), "'240'")
 
+    def test_paste_ready_header_documents_applied_settings(self):
+        self.assertIn('PASTE-READY', S)
+        self.assertIn('HOW TO PASTE', S)
+        self.assertIn('remove the old indicator instance', S)
+
     def test_desk_defaults_match_guide(self):
         self.assertEqual(first_arg('deskConfirmBars'), '2')
         self.assertEqual(first_arg('deskExitBars'), '2')
