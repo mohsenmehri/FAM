@@ -1,0 +1,71 @@
+"""Static regressions and Python specifications; not Pine or TradingView runtime tests."""
+import re
+import unittest
+from pathlib import Path
+
+SRC = Path('indicator/Wolf_MA_v43_Decision_Desk.pine').read_text()
+
+
+def find_anchor(times, highs, target, interval, depth=480):
+    """Simple intended newest-first search, None instead of fabricated anchor."""
+    limit = min(len(times) - 1, depth)
+    if target is None or interval <= 0 or target < times[limit]:
+        return None
+    hits = [(highs[i], i) for i in range(limit + 1) if target <= times[i] < target + interval]
+    return max(hits)[1] if hits else None
+
+
+def fresh(stamp, bar_close, wall_clock, realtime, enabled, seconds, age_hours):
+    ref = wall_clock if realtime and enabled else bar_close
+    return stamp is not None and ref is not None and seconds is not None and ref - stamp <= max(age_hours * 3600000, seconds * 3000)
+
+
+class ReviewFixes(unittest.TestCase):
+    def test_exact_anchor_or_missing_not_fake_current_or_oldest(self):
+        times = list(reversed([i * 60000 for i in range(500)]))
+        highs = list(range(500))
+        self.assertIsNone(find_anchor(times, highs, 0, 60000))
+        self.assertIsNone(find_anchor(times, highs, 60000 * 700, 60000))
+        self.assertEqual(find_anchor(times, highs, 60000 * 490, 60000), 9)
+        body = SRC[SRC.index('f_findHtfAnchorBar('):SRC.index('//   قواعد ماکرو')]
+        self.assertIn('int _res = na', body)
+        self.assertNotIn('_res := bar_index - _lim', body)
+        self.assertIn('not _htfAnchorMissing', SRC)
+        self.assertIn('HTF anchor unavailable', SRC)
+
+    def test_htf_unresolved_anchor_retried_and_missing_timestamp_clears_cache(self):
+        self.assertIn('or na(_htfA1ChartIdx))', SRC)
+        self.assertIn('or na(_htfA0ChartIdx))', SRC)
+        self.assertIn('if na(_htfStrongT)\n        _htfA1ChartIdx := na', SRC)
+        self.assertIn('if na(_htfLegT)\n        _htfA0ChartIdx := na', SRC)
+
+    def test_wall_clock_only_realtime_historical_bar_clock(self):
+        self.assertTrue(fresh(0, 1800000, 9000000, False, True, 60, 1))
+        self.assertFalse(fresh(0, 1800000, 9000000, True, True, 60, 1))
+        self.assertTrue(fresh(0, 1800000, 9000000, True, False, 60, 1))
+        self.assertIn('deskLiveClock and barstate.isrealtime ? timenow : time_close', SRC)
+        self.assertIn('request.security(_symSlot1, timeframe.period, [close, time_close]', SRC)
+
+    def test_paxg_and_xaut_recognition(self):
+        self.assertIn("str.pos(_autoTicker, 'PAXG') == 0", SRC)
+        self.assertIn("str.contains(_autoTicker, 'XAU')", SRC)
+        self.assertIn("marketMode != 'Auto' or _autoGold or _autoCrypto", SRC)
+
+    def test_table_lifecycle_and_collision_guard(self):
+        self.assertIn('table.delete(tableInfo1)', SRC)
+        self.assertIn('table.delete(violetMatrix)', SRC)
+        self.assertIn('deskPos == pos1 and Stable1', SRC)
+
+    def test_ema_unconditional_and_volume_fallback_opt_in(self):
+        self.assertIn('_curSlot4RawUp = f_upFlag(_rawSlot4)', SRC)
+        self.assertNotIn('isGoldMode ? false : f_upFlag(_rawSlot4)', SRC)
+        self.assertIn('allowObRangeFallback ? high - low : na', SRC)
+        self.assertIn("allowObRangeFallback = input.bool(false", SRC)
+
+    def test_original_alert_ids_preserved_and_warning_visible(self):
+        for name in ('AI Long Signal', 'AI Short Signal', 'Decision Desk LONG confirmed', 'Decision Desk SHORT confirmed'):
+            self.assertIn("'" + name + "'", SRC)
+        self.assertIn('legacy alerts raw', SRC)
+        self.assertEqual(len(re.findall(r'\brequest\.security\(', SRC)), 26)
+
+if __name__ == '__main__': unittest.main()
