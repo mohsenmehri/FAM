@@ -146,7 +146,8 @@ confirmOnClose = input.bool(true, '✅ تأیید روی بسته شدن کند�
 //                    CONSTANTS
 // ═══════════════════════════════════════════════════════════════
 MAX_HIST      = 500          // بیشینهٔ عمق تاریخ برای OB
-MAX_DRAW_HIST = 500          // بیشینهٔ فاصلهٔ رسم خط از کندل فعلی؛ بیشتر از این روی Replay با بافر محدود خطای runtime می‌دهد (historical buffer)
+MAX_DRAW_HIST = 500          // بیشینهٔ فاصلهٔ رسم خطوط افقی از کندل فعلی؛ بیشتر از این روی Replay با بافر محدود خطای runtime می‌دهد (historical buffer)
+ANCHOR_SEARCH_BARS = 3000    // عمق جستجوی کندل دقیق لنگر HTF در تاریخچهٔ چارت (روی 1m یعنی ۵۰ ساعت)
 MAX_FVG_CNT   = 20
 
 // ═══════════════════════════════════════════════════════════════
@@ -1556,7 +1557,7 @@ f_stepInternalStructure(float _atr, simple int _len, simple float _minAtr) =>
 f_findHtfAnchorBar(int _targetT, int _htfMs, bool _findHigh) =>
     int _res = na
     if not na(_targetT) and _htfMs > 0
-        int _lim = math.min(bar_index, 480)
+        int _lim = math.min(bar_index, ANCHOR_SEARCH_BARS)
         int _endT = _targetT + _htfMs
         bool _found = false
         float _best = na
@@ -1852,7 +1853,7 @@ f_htfSwingState() =>
     var int _hLegT    = na
     var int _hPrevSi  = -1
     var int _hPrevLi  = -1
-    int _maxBack = math.min(bar_index, 450)
+    int _maxBack = math.min(bar_index, ANCHOR_SEARCH_BARS)
     if _hDir != 0 and _hSi != _hPrevSi
         int _offS = bar_index - _hSi
         _hStrongT := _offS >= 0 and _offS <= _maxBack ? time[_offS] : na
@@ -2401,7 +2402,7 @@ else if not _htfLockActive and _cDir != 0 and not na(_cStrongP) and not na(_cLeg
 // HTF prices can be known when exact anchor x-coordinates are not: then only the diagonal
 // guide/dots are hidden (they would need invented coordinates); horizontal fibo levels are
 // still drawn from the clamped start because their prices come from HTF state.
-_htfAnchorMissing = _htfLockActive and (fibDir == 0 or na(fibA1Idx) or na(fibA0Idx) or fibA1Idx < bar_index - MAX_DRAW_HIST or fibA0Idx < bar_index - MAX_DRAW_HIST)
+_htfAnchorMissing = _htfLockActive and (fibDir == 0 or na(fibA1Idx) or na(fibA0Idx) or fibA1Idx < bar_index - ANCHOR_SEARCH_BARS or fibA0Idx < bar_index - ANCHOR_SEARCH_BARS)
 
 calcFib(level) =>
     if fibDir == 0 or na(fibHigh) or na(fibLow) or fibHigh <= fibLow
@@ -3092,12 +3093,12 @@ if isCurrentStructToShow and fibDir != 0 and not na(fibHigh) and not na(fibLow) 
 
         if showFiboAnchorGuide and not _htfAnchorMissing
             color _a1Col = fibDir == 2 ? color.lime : color.red
-            line.set_xy1(fiboAnchorLine, _safeA1X, fibA1Price)
-            line.set_xy2(fiboAnchorLine, _safeA0X, fibA0Price)
+            line.set_xy1(fiboAnchorLine, fibA1Idx, fibA1Price)
+            line.set_xy2(fiboAnchorLine, fibA0Idx, fibA0Price)
             line.set_color(fiboAnchorLine, color.new(currentStructColor, 35))
-            label.set_xy(fiboAnchor1Dot, _safeA1X, fibA1Price)
+            label.set_xy(fiboAnchor1Dot, fibA1Idx, fibA1Price)
             label.set_color(fiboAnchor1Dot, _a1Col)
-            label.set_xy(fiboAnchor0Dot, _safeA0X, fibA0Price)
+            label.set_xy(fiboAnchor0Dot, fibA0Idx, fibA0Price)
             label.set_color(fiboAnchor0Dot, currentStructColor)
         else
             line.set_xy1(fiboAnchorLine, int(na), float(na))
@@ -3793,6 +3794,16 @@ var string deskClosedHtf = "—"
 var string deskClosedMacro = "—"
 var string deskClosedTime = "—"
 var string deskClosedZone = "—"
+var int deskClosedDir1 = 0
+var int deskClosedDir2 = 0
+var int deskClosedDir3 = 0
+var int deskClosedDir4 = 0
+var int deskClosedDxyDir = 0
+var int deskClosedSlotTime1 = na
+var int deskClosedSlotTime2 = na
+var int deskClosedSlotTime3 = na
+var int deskClosedSlotTime4 = na
+var int deskClosedDxyTime = na
 var bool deskDataOkClosed = false
 // Trade plan captured on the confirmed bar that establishes the state (never trailed intrabar).
 var float deskEntry = na
@@ -3814,6 +3825,16 @@ if barstate.isconfirmed
     bool _deskAnyHigher = (_tfSec1 > _chartSec) or (_tfSec2 > _chartSec) or (_tfSec3 > _chartSec) or (_tfSec4 > _chartSec)
     deskClosedHtf := htfConflict_cur ? "CONFLICT" : htfAligned_cur ? "ALIGNED" : _deskAnyHigher ? "HTF RANGE/NEUTRAL" : "NO HTF SET (TF<=CHART)"
     deskClosedZone := na(midPoint) ? "—" : isPremium ? "PREMIUM" : "DISCOUNT"
+    deskClosedDir1 := _deskDir1
+    deskClosedDir2 := _deskDir2
+    deskClosedDir3 := _deskDir3
+    deskClosedDir4 := _deskDir4
+    deskClosedDxyDir := _deskDxyDir
+    deskClosedSlotTime1 := _deskTime1
+    deskClosedSlotTime2 := _deskTime2
+    deskClosedSlotTime3 := _deskTime3
+    deskClosedSlotTime4 := _deskTime4
+    deskClosedDxyTime := _deskDxyTime
     deskClosedMacro := _deskDataOk ? macro_cur : "UNAVAILABLE"
     deskRaw := _deskDataOk and sig_cur == "🟢 LONG" ? 1 : _deskDataOk and sig_cur == "🔴 SHORT" ? -1 : 0
     int _deskPrevState = deskState
@@ -4010,12 +4031,12 @@ if barstate.islast and deskShow and not na(desk)
     f_deskCell(1, 5, deskDataOkClosed ? deskClosedMacro : "UNAVAILABLE", color.rgb(211, 170, 99), background)
     f_deskCell(0, 6, "DATA • LIVE", labelColor, background)
     f_deskCell(1, 6, _deskDataOk ? "CURRENT MACRO READY" : "MIXED / STALE / MISSING", color.rgb(180, 190, 200), background)
-    f_deskCell(0, 7, isGoldMode ? "ZONE • CLOSE" : "DXY • LIVE", labelColor, background)
-    f_deskCell(1, 7, isGoldMode ? deskClosedZone : f_deskStatus(_deskDxyDir, _deskDxyTime) + "  •  context only", cyan, background)
+    f_deskCell(0, 7, isGoldMode ? "ZONE • CLOSE" : "DXY • CLOSE", labelColor, background)
+    f_deskCell(1, 7, isGoldMode ? deskClosedZone : f_deskStatus(deskClosedDxyDir, deskClosedDxyTime) + "  •  context only", cyan, background)
     f_deskCell(0, 8, isGoldMode ? "YIELD / VIX" : "BTC.D / USDT.D", labelColor, background)
-    f_deskCell(1, 8, f_deskStatus(_deskDir2, _deskTime2) + " / " + f_deskStatus(_deskDir3, _deskTime3), cyan, background)
+    f_deskCell(1, 8, f_deskStatus(deskClosedDir2, deskClosedSlotTime2) + " / " + f_deskStatus(deskClosedDir3, deskClosedSlotTime3), cyan, background)
     f_deskCell(0, 9, isGoldMode ? "DXY STATUS" : "TOTAL / TOTAL2", labelColor, background)
-    f_deskCell(1, 9, isGoldMode ? f_deskStatus(_deskDir1, _deskTime1) : f_deskStatus(_deskDir1, _deskTime1) + " / " + f_deskStatus(_deskDir4, _deskTime4), cyan, background)
+    f_deskCell(1, 9, isGoldMode ? f_deskStatus(deskClosedDir1, deskClosedSlotTime1) : f_deskStatus(deskClosedDir1, deskClosedSlotTime1) + " / " + f_deskStatus(deskClosedDir4, deskClosedSlotTime4), cyan, background)
     f_deskCell(0, 10, "PLAN @CONFIRM", labelColor, background)
     f_deskCell(1, 10, deskDataOkClosed and deskState != 0 and not na(deskSL) ? "Entry " + str.tostring(deskEntry, format.mintick) + "  SL " + str.tostring(deskSL, format.mintick) + "  TP1 " + str.tostring(deskTP1, format.mintick) + "  TP2 " + str.tostring(deskTP2, format.mintick) : "— no confirmed state", labelColor, background)
     f_deskCell(0, 11, "RISK • LIVE", labelColor, background)

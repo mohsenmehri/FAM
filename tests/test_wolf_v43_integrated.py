@@ -82,7 +82,7 @@ class IntegratedV43Checks(unittest.TestCase):
     def test_decision_and_alerts_are_gated(self):
         self.assertIn('not deskDataOkClosed or deskState == 0 ? "WAIT"', NEW)
         self.assertIn('and barstate.isconfirmed and _deskDataOk', NEW)
-        self.assertIn('f_deskStatus(_deskDxyDir, _deskDxyTime)', NEW)
+        self.assertIn('f_deskStatus(deskClosedDxyDir, deskClosedDxyTime)', NEW)
         self.assertEqual(len(re.findall(r'\brequest\.security\(', NEW)), 26)
 
 if __name__ == '__main__': unittest.main()

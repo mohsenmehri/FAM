@@ -63,7 +63,7 @@ class AccuracyPanelChecks(unittest.TestCase):
 
     def test_gold_zone_row_instead_of_duplicate_dxy(self):
         self.assertIn('deskClosedZone := na(midPoint)', S)
-        self.assertIn('isGoldMode ? "ZONE • CLOSE" : "DXY • LIVE"', S)
+        self.assertIn('isGoldMode ? "ZONE • CLOSE" : "DXY • CLOSE"', S)
         self.assertIn('" • premium zone"', S)
         self.assertIn('" • discount zone"', S)
 
@@ -94,6 +94,17 @@ class AccuracyPanelChecks(unittest.TestCase):
         self.assertIn('_offS >= 0 and _offS <= _maxBack ? time[_offS] : na', S)
         self.assertIn('_offL >= 0 and _offL <= _maxBack ? time[_offL] : na', S)
         self.assertIn('HTF anchor guide unavailable • levels shown', S)
+        # Anchor search depth must cover multi-day legs on a 1m chart (was 480 bars = 8h).
+        self.assertIn('ANCHOR_SEARCH_BARS = 3000', S)
+        self.assertIn('int _lim = math.min(bar_index, ANCHOR_SEARCH_BARS)', S)
+        self.assertIn('line.set_xy1(fiboAnchorLine, fibA1Idx, fibA1Price)', S)
+
+    def test_panel_macro_rows_use_closed_bar_snapshot(self):
+        self.assertIn('var int deskClosedDir1 = 0', S)
+        self.assertIn('deskClosedDir1 := _deskDir1', S)
+        self.assertIn('f_deskStatus(deskClosedDir2, deskClosedSlotTime2)', S)
+        self.assertIn('"DXY • CLOSE"', S)
+        self.assertNotIn('"DXY • LIVE"', S)
 
     def test_no_new_request_security_sites(self):
         self.assertEqual(len(re.findall(r'\brequest\.security\(', S)), 26)
