@@ -80,7 +80,7 @@ class IntegratedV43Checks(unittest.TestCase):
         self.assertNotRegex(NEW, r'\bstring\s+text\s*[,)]')
 
     def test_decision_and_alerts_are_gated(self):
-        self.assertIn('not _deskDataOk or deskState == 0 ? "WAIT"', NEW)
+        self.assertIn('not deskDataOkClosed or deskState == 0 ? "WAIT"', NEW)
         self.assertIn('and barstate.isconfirmed and _deskDataOk', NEW)
         self.assertIn('f_deskStatus(_deskDxyDir, _deskDxyTime)', NEW)
         self.assertEqual(len(re.findall(r'\brequest\.security\(', NEW)), 26)
