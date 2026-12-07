@@ -1,0 +1,81 @@
+"""Accuracy/usefulness regressions for the Decision Desk panel.
+
+Static source checks only: Pine is not compiled and TradingView runtime
+behavior (feeds, Replay, alerts) is not exercised here.
+"""
+import re
+import unittest
+from pathlib import Path
+
+S = Path('indicator/Wolf_MA_v43_Decision_Desk.pine').read_text()
+
+
+class AccuracyPanelChecks(unittest.TestCase):
+    def test_bias_is_rule_index_not_percent(self):
+        # f_biasText / f_shortBias must not append "%" (read as probability/win rate).
+        self.assertNotIn('"Long " + str.tostring(_lb, "#.#") + "%"', S)
+        self.assertNotIn('"Short " + str.tostring(_sb, "#.#") + "%"', S)
+        self.assertNotIn('"L" + str.tostring(_lb, "#.#") + "%"', S)
+        self.assertNotIn('"N50%"', S)
+        self.assertIn('"Neutral 50"', S)
+        self.assertIn('"LONG idx "', S)
+
+    def test_trend_confidence_not_hyped_as_score(self):
+        self.assertIn('"T-CONF"', S)
+        self.assertNotIn('str.tostring(_v) + "🔥"', S)
+        self.assertIn('idx≠win%', S)
+
+    def test_mixed_direction_never_rendered_as_bear_or_weak(self):
+        for helper in ('f_dirBullBear', 'f_dirInv', 'f_dirDxy', 'f_dirY10', 'f_dirVix'):
+            self.assertIn(helper, S)
+        self.assertIn('_d == -1 ? "Bear 🔴" : "— ?"', S)
+        self.assertIn('_d == -1 ? "Weak 🟢" : "— ?"', S)
+        # TF labels are built from the three-state direction, not the boolean up-flag.
+        self.assertIn('btcd_tf1 = f_dirBullBear(_md2_1)', S)
+        self.assertIn('usdtd_tf4 = f_dirInv(_md3_4)', S)
+        self.assertIn('dxy_cur = f_dirDxy(_deskDir1)', S)
+        self.assertNotIn('f_bullBear(slot', S)
+        self.assertNotIn('f_dxyLbl(slot', S)
+
+    def test_frozen_plan_captured_at_confirmation(self):
+        for var in ('deskEntry', 'deskSL', 'deskTP1', 'deskTP2', 'deskRiskAtr', 'deskStateAge'):
+            self.assertIn('var float ' + var if var != 'deskStateAge' else 'var int deskStateAge', S)
+        self.assertIn('int _deskPrevState = deskState', S)
+        self.assertIn('deskState == 1 and _deskPrevState != 1', S)
+        self.assertIn('deskSL := close - _deskRiskLong', S)
+        self.assertIn('deskSL := close + _deskRiskShort', S)
+        self.assertIn('deskStateAge += 1', S)
+        # Plan clears when no confirmed state remains.
+        self.assertIn('deskSL := na', S)
+
+    def test_live_r_multiple_and_breach_flag(self):
+        self.assertIn('float deskCurR', S)
+        self.assertIn('(close - deskEntry) / deskRisk', S)
+        self.assertIn('deskCurR <= -1', S)
+        self.assertIn('" • SL breached"', S)
+        self.assertIn('"PLAN @CONFIRM"', S)
+        self.assertIn('"RISK • LIVE"', S)
+
+    def test_htf_snapshot_distinguishes_range_from_unset(self):
+        self.assertIn('"HTF RANGE/NEUTRAL"', S)
+        self.assertIn('"NO HTF SET (TF<=CHART)"', S)
+        self.assertIn('" • vs HTF"', S)
+
+    def test_gold_zone_row_instead_of_duplicate_dxy(self):
+        self.assertIn('deskClosedZone := na(midPoint)', S)
+        self.assertIn('isGoldMode ? "ZONE • CLOSE" : "DXY • LIVE"', S)
+        self.assertIn('" • premium zone"', S)
+        self.assertIn('" • discount zone"', S)
+
+    def test_desk_transition_alerts_carry_plan_prices(self):
+        self.assertIn("alert('🐺 DESK LONG | '", S)
+        self.assertIn("alert('🐺 DESK SHORT | '", S)
+        self.assertIn("alert('🐺 DESK WAIT | '", S)
+        self.assertIn('if deskNewLong and not na(deskSL)', S)
+
+    def test_no_new_request_security_sites(self):
+        self.assertEqual(len(re.findall(r'\brequest\.security\(', S)), 26)
+
+
+if __name__ == '__main__':
+    unittest.main()
