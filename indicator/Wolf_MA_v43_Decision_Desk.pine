@@ -2314,8 +2314,10 @@ float  fibHigh     = na
 float  fibLow      = na
 int    fibA1Idx    = 0
 float  fibA1Price  = na
+int    fibA1Time   = na
 int    fibA0Idx    = 0
 float  fibA0Price  = na
+int    fibA0Time   = na
 bool   fibTipConf  = false
 string fibTfSuffix = ''
 
@@ -2330,8 +2332,10 @@ if _htfLockActive and not na(_htfDir) and _htfDir != 0 and not na(_htfSP) and no
         fibLow      := _hlo
         fibA1Idx    := _htfA1ChartIdx
         fibA1Price  := _htfDir == 2 ? _hlo : _hhi
+        fibA1Time   := _htfStrongT
         fibA0Idx    := _htfA0ChartIdx
         fibA0Price  := _htfDir == 2 ? _hhi : _hlo
+        fibA0Time   := _htfLegT
         fibTipConf  := _htfWC
         fibTfSuffix := ' [' + getTFLabel(htfSwingTF) + ']'
 else if not _htfLockActive and _effFibMode == 'ATR ZigZag (Volatility)' and _azLastConf != 0 and not na(_azConfH) and not na(_azConfL)
@@ -2399,10 +2403,15 @@ else if not _htfLockActive and _cDir != 0 and not na(_cStrongP) and not na(_cLeg
         fibA0Price := _cDir == 2 ? _hi : _lo
         fibTipConf := _cWeakConf
 
-// HTF prices can be known when exact anchor x-coordinates are not: then only the diagonal
-// guide/dots are hidden (they would need invented coordinates); horizontal fibo levels are
-// still drawn from the clamped start because their prices come from HTF state.
-_htfAnchorMissing = _htfLockActive and (fibDir == 0 or na(fibA1Idx) or na(fibA0Idx) or fibA1Idx < bar_index - ANCHOR_SEARCH_BARS or fibA0Idx < bar_index - ANCHOR_SEARCH_BARS)
+// Anchor times: HTF mode uses the exact HTF swing times, so the diagonal guide needs no
+// chart-bar search and does not vanish when the leg is older than the chart window (the
+// old search-depth/aging check hid it on 1m charts). Chart-native modes map pivot bar
+// indices to times. The guide is missing only when exact anchor times are unknown;
+// horizontal levels still draw from the clamped start either way.
+if not _htfLockActive and fibDir != 0
+    fibA1Time := fibA1Idx >= 0 and fibA1Idx <= bar_index ? time[fibA1Idx] : na
+    fibA0Time := fibA0Idx >= 0 and fibA0Idx <= bar_index ? time[fibA0Idx] : na
+_htfAnchorMissing = _htfLockActive and (fibDir == 0 or na(fibA1Time) or na(fibA0Time) or fibA1Time == fibA0Time)
 
 calcFib(level) =>
     if fibDir == 0 or na(fibHigh) or na(fibLow) or fibHigh <= fibLow
@@ -3059,9 +3068,9 @@ if isCurrentStructToShow and fibDir != 0 and not na(fibHigh) and not na(fibLow) 
         structureLowLine   := line.new(int(na), float(na), int(na), float(na), xloc.bar_index, color = currentStructColor, style = currentStructLineStyle, width = currentStructLineWidth)
         structureHighLabel := label.new(int(na), float(na), '', style = label.style_none, textcolor = color.white)
         structureLowLabel  := label.new(int(na), float(na), '', style = label.style_none, textcolor = color.white)
-        fiboAnchorLine     := line.new(int(na), float(na), int(na), float(na), xloc.bar_index, color = color.new(currentStructColor, 35), style = line.style_dotted, width = 1)
-        fiboAnchor1Dot     := label.new(int(na), float(na), '', style = label.style_circle, size = size.tiny, color = color.new(color.white, 100))
-        fiboAnchor0Dot     := label.new(int(na), float(na), '', style = label.style_circle, size = size.tiny, color = color.new(color.white, 100))
+        fiboAnchorLine     := line.new(int(na), float(na), int(na), float(na), xloc.bar_time, color = color.new(currentStructColor, 35), style = line.style_dotted, width = 1)
+        fiboAnchor1Dot     := label.new(int(na), float(na), '', xloc.bar_time, style = label.style_circle, size = size.tiny, color = color.new(color.white, 100))
+        fiboAnchor0Dot     := label.new(int(na), float(na), '', xloc.bar_time, style = label.style_circle, size = size.tiny, color = color.new(color.white, 100))
         poolInit := true
 
     int _safeA1X   = na(fibA1Idx) ? math.max(bar_index - MAX_DRAW_HIST, 0) : f_clampDrawIdx(fibA1Idx)
@@ -3091,14 +3100,26 @@ if isCurrentStructToShow and fibDir != 0 and not na(fibHigh) and not na(fibLow) 
         label.set_xy(structureLowLabel, bar_index + nn, fibLow)
         label.set_text(structureLowLabel, _loTxt)
 
-        if showFiboAnchorGuide and not _htfAnchorMissing
+        // Exact anchor segment by time, clipped to the draw window; if the whole leg is
+        // older than the window, the same line is extended across it (dots stay true).
+        bool _guideOk = showFiboAnchorGuide and not _htfAnchorMissing and not na(fibA1Time) and not na(fibA0Time) and fibA1Time != fibA0Time and not na(fibA1Price) and not na(fibA0Price)
+        if _guideOk
             color _a1Col = fibDir == 2 ? color.lime : color.red
-            line.set_xy1(fiboAnchorLine, fibA1Idx, fibA1Price)
-            line.set_xy2(fiboAnchorLine, fibA0Idx, fibA0Price)
+            int _winOff  = math.min(bar_index, MAX_DRAW_HIST)
+            int _winT    = time[_winOff]
+            int _segLoT  = math.max(math.min(fibA1Time, fibA0Time), _winT)
+            int _segHiT  = math.min(math.max(fibA1Time, fibA0Time), time)
+            float _slope = (fibA0Price - fibA1Price) / (fibA0Time - fibA1Time)
+            int _gT1     = _segHiT > _segLoT ? _segLoT : _winT
+            int _gT2     = _segHiT > _segLoT ? _segHiT : time
+            float _gP1   = fibA1Price + _slope * (_gT1 - fibA1Time)
+            float _gP2   = fibA1Price + _slope * (_gT2 - fibA1Time)
+            line.set_xy1(fiboAnchorLine, _gT1, _gP1)
+            line.set_xy2(fiboAnchorLine, _gT2, _gP2)
             line.set_color(fiboAnchorLine, color.new(currentStructColor, 35))
-            label.set_xy(fiboAnchor1Dot, fibA1Idx, fibA1Price)
+            label.set_xy(fiboAnchor1Dot, fibA1Time, fibA1Price)
             label.set_color(fiboAnchor1Dot, _a1Col)
-            label.set_xy(fiboAnchor0Dot, fibA0Idx, fibA0Price)
+            label.set_xy(fiboAnchor0Dot, fibA0Time, fibA0Price)
             label.set_color(fiboAnchor0Dot, currentStructColor)
         else
             line.set_xy1(fiboAnchorLine, int(na), float(na))
@@ -3777,7 +3798,11 @@ if shouldRender and Stable1 and matrixStyle == 'Original v4.3'
 // Stabilized decision state. HOLD is historical context, not a new entry signal.
 // The safety gate overrides the state immediately while data is invalid.
 f_deskStatus(int direction, int stamp) =>
-    na(stamp) ? "NO DATA" : not f_deskFresh(stamp) ? "STALE" : direction == 1 ? "UP" : direction == -1 ? "DOWN" : "MIXED"
+    // Macro rows snapshot at HTF closes, so their stamps can be up to one HTF period old
+    // without being stale (tolerance also covers the HTF period when the HTF lock is on).
+    float _tolHtf = _htfLockActive and not na(_htfSwSec) ? _htfSwSec * 1200.0 : 0.0
+    float _tol    = math.max(math.max(deskMaxAge * 3600000.0, timeframe.in_seconds() * 3000.0), _tolHtf)
+    na(stamp) or na(f_ageReference()) ? "NO DATA" : f_ageReference() - stamp > _tol ? "STALE" : direction == 1 ? "UP" : direction == -1 ? "DOWN" : "MIXED"
 
 var int deskState = 0
 var int deskCandidate = 0
@@ -3825,17 +3850,22 @@ if barstate.isconfirmed
     bool _deskAnyHigher = (_tfSec1 > _chartSec) or (_tfSec2 > _chartSec) or (_tfSec3 > _chartSec) or (_tfSec4 > _chartSec)
     deskClosedHtf := htfConflict_cur ? "CONFLICT" : htfAligned_cur ? "ALIGNED" : _deskAnyHigher ? "HTF RANGE/NEUTRAL" : "NO HTF SET (TF<=CHART)"
     deskClosedZone := na(midPoint) ? "—" : isPremium ? "PREMIUM" : "DISCOUNT"
-    deskClosedDir1 := _deskDir1
-    deskClosedDir2 := _deskDir2
-    deskClosedDir3 := _deskDir3
-    deskClosedDir4 := _deskDir4
-    deskClosedDxyDir := _deskDxyDir
-    deskClosedSlotTime1 := _deskTime1
-    deskClosedSlotTime2 := _deskTime2
-    deskClosedSlotTime3 := _deskTime3
-    deskClosedSlotTime4 := _deskTime4
-    deskClosedDxyTime := _deskDxyTime
-    deskClosedMacro := _deskDataOk ? macro_cur : "UNAVAILABLE"
+    // Macro direction/regime rows refresh only at HTF closes (15m by default), not at every
+    // 1m chart close where the 1m EMA directions flip constantly. Falls back to every
+    // chart close when the HTF lock is off, and always snapshots on the first close.
+    bool _macroSnapDue = not _htfLockActive or na(deskClosedDxyTime) or (not na(time_close) and not na(_htfSwSec) and _htfSwSec > 0 and time_close % int(_htfSwSec * 1000.0) == 0)
+    if _macroSnapDue
+        deskClosedDir1 := _deskDir1
+        deskClosedDir2 := _deskDir2
+        deskClosedDir3 := _deskDir3
+        deskClosedDir4 := _deskDir4
+        deskClosedDxyDir := _deskDxyDir
+        deskClosedSlotTime1 := _deskTime1
+        deskClosedSlotTime2 := _deskTime2
+        deskClosedSlotTime3 := _deskTime3
+        deskClosedSlotTime4 := _deskTime4
+        deskClosedDxyTime := _deskDxyTime
+        deskClosedMacro := _deskDataOk ? macro_cur : "UNAVAILABLE"
     deskRaw := _deskDataOk and sig_cur == "🟢 LONG" ? 1 : _deskDataOk and sig_cur == "🔴 SHORT" ? -1 : 0
     int _deskPrevState = deskState
     if not _deskDataOk
@@ -3895,10 +3925,10 @@ if barstate.isconfirmed
 bool deskHolding = deskDataOkClosed and deskState != 0 and deskRaw != deskState
 string deskDecision = not deskDataOkClosed or deskState == 0 ? "WAIT" : deskState == 1 ? (deskHolding ? "HOLD LONG" : "LONG") : (deskHolding ? "HOLD SHORT" : "SHORT")
 string deskWhyBase = not deskDataOkClosed ? (_deskMarketOk ? "Macro mixed, stale or missing" : "Choose the correct market") : deskHolding ? "Previous state only; no new entry" : deskState != 0 ? "Direction confirmed on closed bars" : deskCandidate != 0 ? "Confirming " + str.tostring(deskStreak) + "/" + str.tostring(deskConfirmBars) : "No confirmed direction"
-// Live macro invalidation no longer revokes the displayed decision intrabar (that made the
-// panel flicker WAIT<->LONG on every 1m candle); it is warned here and in DATA-LIVE, and
-// takes effect on the next closed bar.
-string deskWhy = deskWhyBase + (deskDataOkClosed and not _deskDataOk and deskState != 0 ? " • live data now mixed/stale" : "") + (deskState != 0 and deskDataOkClosed and deskClosedHtf == "CONFLICT" ? " • vs HTF" : "") + (deskState == 1 and deskDataOkClosed and deskClosedZone == "PREMIUM" ? " • premium zone" : deskState == -1 and deskDataOkClosed and deskClosedZone == "DISCOUNT" ? " • discount zone" : "")
+// Displayed decision/WHY are closed-bar based only: live macro flicker (1m directions
+// flipping tick to tick) must not toggle panel text intrabar. Live invalidation takes
+// effect on the next closed bar (state machine + DATA-CLOSE row).
+string deskWhy = deskWhyBase + (deskState != 0 and deskDataOkClosed and deskClosedHtf == "CONFLICT" ? " • vs HTF" : "") + (deskState == 1 and deskDataOkClosed and deskClosedZone == "PREMIUM" ? " • premium zone" : deskState == -1 and deskDataOkClosed and deskClosedZone == "DISCOUNT" ? " • discount zone" : "")
 // Live mark-to-plan in R units. <= -1R means the frozen SL is already breached intrabar,
 // even though the close-bar state machine has not exited yet.
 float deskCurR = deskState == 1 and not na(deskEntry) and not na(deskRisk) and deskRisk > 0 ? (close - deskEntry) / deskRisk : deskState == -1 and not na(deskEntry) and not na(deskRisk) and deskRisk > 0 ? (deskEntry - close) / deskRisk : na
@@ -4029,8 +4059,8 @@ if barstate.islast and deskShow and not na(desk)
     f_deskCell(1, 4, deskClosedHtf, labelColor, background)
     f_deskCell(0, 5, "MACRO • CLOSE", labelColor, background)
     f_deskCell(1, 5, deskDataOkClosed ? deskClosedMacro : "UNAVAILABLE", color.rgb(211, 170, 99), background)
-    f_deskCell(0, 6, "DATA • LIVE", labelColor, background)
-    f_deskCell(1, 6, _deskDataOk ? "CURRENT MACRO READY" : "MIXED / STALE / MISSING", color.rgb(180, 190, 200), background)
+    f_deskCell(0, 6, "DATA • CLOSE", labelColor, background)
+    f_deskCell(1, 6, deskDataOkClosed ? "CURRENT MACRO READY" : "MIXED / STALE / MISSING", color.rgb(180, 190, 200), background)
     f_deskCell(0, 7, isGoldMode ? "ZONE • CLOSE" : "DXY • CLOSE", labelColor, background)
     f_deskCell(1, 7, isGoldMode ? deskClosedZone : f_deskStatus(deskClosedDxyDir, deskClosedDxyTime) + "  •  context only", cyan, background)
     f_deskCell(0, 8, isGoldMode ? "YIELD / VIX" : "BTC.D / USDT.D", labelColor, background)

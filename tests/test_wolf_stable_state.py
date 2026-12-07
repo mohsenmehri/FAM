@@ -50,7 +50,8 @@ class StabilizedDecisionTests(unittest.TestCase):
         self.assertIn('deskWeakBars >= deskExitBars', s)
         self.assertIn('not deskDataOkClosed or deskState == 0 ? "WAIT"', s)
         # Displayed decision must not revoke intrabar on live macro flicker.
-        self.assertIn('deskDataOkClosed and not _deskDataOk and deskState != 0 ? " • live data now mixed/stale"', s)
+        self.assertNotIn('live data now mixed/stale', s)
+        self.assertIn('"DATA • CLOSE"', s)
         self.assertIn('Previous state only; no new entry', s)
         self.assertIn("'Decision Desk SHORT confirmed'", s)
         self.assertIn('TF RAW + CURRENT STABLE', s)
