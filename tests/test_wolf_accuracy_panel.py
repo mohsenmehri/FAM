@@ -73,6 +73,18 @@ class AccuracyPanelChecks(unittest.TestCase):
         self.assertIn("alert('🐺 DESK WAIT | '", S)
         self.assertIn('if deskNewLong and not na(deskSL)', S)
 
+    def test_drawings_clamped_to_safe_buffer(self):
+        # 4500 caused runtime errors in Replay (historical buffer limit ~3417):
+        # offset beyond buffer at the fibo line draw. 500 stays within buffers
+        # and matches the 480-bar HTF anchor search depth.
+        self.assertIn('MAX_DRAW_HIST = 500', S)
+        self.assertNotIn('MAX_DRAW_HIST = 4500', S)
+
+    def test_decision_latched_on_closed_bar_gate(self):
+        self.assertIn('var bool deskDataOkClosed = false', S)
+        self.assertIn('deskDataOkClosed := _deskDataOk', S)
+        self.assertIn('not deskDataOkClosed or deskState == 0 ? "WAIT"', S)
+
     def test_no_new_request_security_sites(self):
         self.assertEqual(len(re.findall(r'\brequest\.security\(', S)), 26)
 

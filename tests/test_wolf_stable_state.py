@@ -45,10 +45,12 @@ class StabilizedDecisionTests(unittest.TestCase):
 
     def test_pine_source_has_expected_gating_and_clear_hold_label(self):
         s = Path('indicator/Wolf_MA_v43_Decision_Desk.pine').read_text()
-        self.assertIn('if barstate.isconfirmed\n    deskClosedTime', s)
+        self.assertIn('if barstate.isconfirmed\n    deskDataOkClosed := _deskDataOk\n    deskClosedTime', s)
         self.assertIn('deskStreak >= deskConfirmBars', s)
         self.assertIn('deskWeakBars >= deskExitBars', s)
-        self.assertIn('not _deskDataOk or deskState == 0 ? "WAIT"', s)
+        self.assertIn('not deskDataOkClosed or deskState == 0 ? "WAIT"', s)
+        # Displayed decision must not revoke intrabar on live macro flicker.
+        self.assertIn('deskDataOkClosed and not _deskDataOk and deskState != 0 ? " • live data now mixed/stale"', s)
         self.assertIn('Previous state only; no new entry', s)
         self.assertIn("'Decision Desk SHORT confirmed'", s)
         self.assertIn('TF RAW + CURRENT STABLE', s)

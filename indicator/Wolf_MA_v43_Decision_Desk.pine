@@ -146,7 +146,7 @@ confirmOnClose = input.bool(true, '✅ تأیید روی بسته شدن کند�
 //                    CONSTANTS
 // ═══════════════════════════════════════════════════════════════
 MAX_HIST      = 500          // بیشینهٔ عمق تاریخ برای OB
-MAX_DRAW_HIST = 4500         // بیشینهٔ فاصلهٔ رسم خط با xloc.bar_index (زیر سقف ۹۹۹۹ تریدینگ‌ویو)
+MAX_DRAW_HIST = 500          // بیشینهٔ فاصلهٔ رسم خط از کندل فعلی؛ بیشتر از این روی Replay با بافر محدود خطای runtime می‌دهد (historical buffer)
 MAX_FVG_CNT   = 20
 
 // ═══════════════════════════════════════════════════════════════
@@ -3792,6 +3792,7 @@ var string deskClosedHtf = "—"
 var string deskClosedMacro = "—"
 var string deskClosedTime = "—"
 var string deskClosedZone = "—"
+var bool deskDataOkClosed = false
 // Trade plan captured on the confirmed bar that establishes the state (never trailed intrabar).
 var float deskEntry = na
 var float deskSL = na
@@ -3801,6 +3802,7 @@ var float deskRisk = na
 var float deskRiskAtr = na
 var int deskStateAge = 0
 if barstate.isconfirmed
+    deskDataOkClosed := _deskDataOk
     deskClosedTime := na(time_close) ? "—" : str.format_time(time_close, "HH:mm", syminfo.timezone)
     deskClosedTrend := getTrendLabel(CTL)
     deskClosedTrendState := CTL
@@ -3868,16 +3870,19 @@ if barstate.isconfirmed
         deskRiskAtr := na
         deskStateAge := 0
 
-bool deskHolding = _deskDataOk and deskState != 0 and deskRaw != deskState
-string deskDecision = not _deskDataOk or deskState == 0 ? "WAIT" : deskState == 1 ? (deskHolding ? "HOLD LONG" : "LONG") : (deskHolding ? "HOLD SHORT" : "SHORT")
-string deskWhyBase = not _deskDataOk ? (_deskMarketOk ? "Macro mixed, stale or missing" : "Choose the correct market") : deskHolding ? "Previous state only; no new entry" : deskState != 0 ? "Direction confirmed on closed bars" : deskCandidate != 0 ? "Confirming " + str.tostring(deskStreak) + "/" + str.tostring(deskConfirmBars) : "No confirmed direction"
-string deskWhy = deskWhyBase + (deskState != 0 and _deskDataOk and deskClosedHtf == "CONFLICT" ? " • vs HTF" : "") + (deskState == 1 and _deskDataOk and deskClosedZone == "PREMIUM" ? " • premium zone" : deskState == -1 and _deskDataOk and deskClosedZone == "DISCOUNT" ? " • discount zone" : "")
+bool deskHolding = deskDataOkClosed and deskState != 0 and deskRaw != deskState
+string deskDecision = not deskDataOkClosed or deskState == 0 ? "WAIT" : deskState == 1 ? (deskHolding ? "HOLD LONG" : "LONG") : (deskHolding ? "HOLD SHORT" : "SHORT")
+string deskWhyBase = not deskDataOkClosed ? (_deskMarketOk ? "Macro mixed, stale or missing" : "Choose the correct market") : deskHolding ? "Previous state only; no new entry" : deskState != 0 ? "Direction confirmed on closed bars" : deskCandidate != 0 ? "Confirming " + str.tostring(deskStreak) + "/" + str.tostring(deskConfirmBars) : "No confirmed direction"
+// Live macro invalidation no longer revokes the displayed decision intrabar (that made the
+// panel flicker WAIT<->LONG on every 1m candle); it is warned here and in DATA-LIVE, and
+// takes effect on the next closed bar.
+string deskWhy = deskWhyBase + (deskDataOkClosed and not _deskDataOk and deskState != 0 ? " • live data now mixed/stale" : "") + (deskState != 0 and deskDataOkClosed and deskClosedHtf == "CONFLICT" ? " • vs HTF" : "") + (deskState == 1 and deskDataOkClosed and deskClosedZone == "PREMIUM" ? " • premium zone" : deskState == -1 and deskDataOkClosed and deskClosedZone == "DISCOUNT" ? " • discount zone" : "")
 // Live mark-to-plan in R units. <= -1R means the frozen SL is already breached intrabar,
 // even though the close-bar state machine has not exited yet.
 float deskCurR = deskState == 1 and not na(deskEntry) and not na(deskRisk) and deskRisk > 0 ? (close - deskEntry) / deskRisk : deskState == -1 and not na(deskEntry) and not na(deskRisk) and deskRisk > 0 ? (deskEntry - close) / deskRisk : na
 color deskRiskColor = not na(deskCurR) and deskCurR <= -1 ? color.rgb(239, 109, 125) : color.rgb(174, 159, 199)
-color deskFg = deskHolding ? color.rgb(218, 175, 100) : deskState == 1 and _deskDataOk ? color.rgb(69, 205, 155) : deskState == -1 and _deskDataOk ? color.rgb(239, 109, 125) : color.rgb(218, 175, 100)
-color deskBg = deskHolding ? color.rgb(56, 43, 25) : deskState == 1 and _deskDataOk ? color.rgb(12, 64, 49) : deskState == -1 and _deskDataOk ? color.rgb(70, 27, 38) : color.rgb(56, 43, 25)
+color deskFg = deskHolding ? color.rgb(218, 175, 100) : deskState == 1 and deskDataOkClosed ? color.rgb(69, 205, 155) : deskState == -1 and deskDataOkClosed ? color.rgb(239, 109, 125) : color.rgb(218, 175, 100)
+color deskBg = deskHolding ? color.rgb(56, 43, 25) : deskState == 1 and deskDataOkClosed ? color.rgb(12, 64, 49) : deskState == -1 and deskDataOkClosed ? color.rgb(70, 27, 38) : color.rgb(56, 43, 25)
 
 // Modern matrix; legacy matrix can still be selected in the settings.
 if Stable1 and matrixStyle == 'Violet Emerald' and na(violetMatrix)
@@ -3912,7 +3917,7 @@ if shouldRender and Stable1 and matrixStyle == 'Violet Emerald' and not na(viole
     f_violetRow(3, getTFLabel(ticker2TFCustom), _matrixReady2, _matrixHigher2, CT2, lb_tf2, sb_tf2, CONF2, macro_tf2, sig_tf2, sigCol_tf2, sigBg_tf2)
     f_violetRow(4, getTFLabel(ticker3TFCustom), _matrixReady3, _matrixHigher3, CT3, lb_tf3, sb_tf3, CONF3, macro_tf3, sig_tf3, sigCol_tf3, sigBg_tf3)
     f_violetRow(5, getTFLabel(ticker4TFCustom), _matrixReady4, _matrixHigher4, CT4, lb_tf4, sb_tf4, CONF4, macro_tf4, sig_tf4, sigCol_tf4, sigBg_tf4)
-    f_violetRow(6, currentTFLabel + " •", _deskDataOk, true, deskClosedTrendState, deskClosedL, deskClosedS, deskClosedScore, deskClosedMacro, deskDecision, deskFg, deskBg)
+    f_violetRow(6, currentTFLabel + " •", deskDataOkClosed, true, deskClosedTrendState, deskClosedL, deskClosedS, deskClosedScore, deskClosedMacro, deskDecision, deskFg, deskBg)
     f_violetCell(0, 7, "RULE", nameTxt, hdrBg)
     f_violetCell(1, 7, "INDEX", nameTxt, hdrBg)
     f_violetCell(2, 7, "NOT A", nameTxt, hdrBg)
@@ -3993,15 +3998,15 @@ if barstate.islast and deskShow and not na(desk)
     color cyan = color.rgb(105, 207, 197)
     f_deskCell(0, 0, "WOLF M-A   /   DECISION DESK   •   " + syminfo.ticker, color.rgb(211, 170, 99), header)
     f_deskCell(0, 1, "DECISION", labelColor, background)
-    f_deskCell(1, 1, deskDecision + "  •  close " + deskClosedTime + (deskState != 0 and _deskDataOk ? "  •  " + str.tostring(deskStateAge) + " bars" : ""), deskFg, deskBg)
+    f_deskCell(1, 1, deskDecision + "  •  close " + deskClosedTime + (deskState != 0 and deskDataOkClosed ? "  •  " + str.tostring(deskStateAge) + " bars" : ""), deskFg, deskBg)
     f_deskCell(0, 2, "WHY", labelColor, background)
     f_deskCell(1, 2, deskWhy, deskFg, background)
     f_deskCell(0, 3, "TREND / BIAS", labelColor, background)
-    f_deskCell(1, 3, deskClosedTrend + "  /  " + (_deskDataOk ? deskClosedBias : "—"), labelColor, background)
+    f_deskCell(1, 3, deskClosedTrend + "  /  " + (deskDataOkClosed ? deskClosedBias : "—"), labelColor, background)
     f_deskCell(0, 4, "HIGHER TF", labelColor, background)
     f_deskCell(1, 4, deskClosedHtf, labelColor, background)
     f_deskCell(0, 5, "MACRO • CLOSE", labelColor, background)
-    f_deskCell(1, 5, _deskDataOk ? deskClosedMacro : "UNAVAILABLE", color.rgb(211, 170, 99), background)
+    f_deskCell(1, 5, deskDataOkClosed ? deskClosedMacro : "UNAVAILABLE", color.rgb(211, 170, 99), background)
     f_deskCell(0, 6, "DATA • LIVE", labelColor, background)
     f_deskCell(1, 6, _deskDataOk ? "CURRENT MACRO READY" : "MIXED / STALE / MISSING", color.rgb(180, 190, 200), background)
     f_deskCell(0, 7, isGoldMode ? "ZONE • CLOSE" : "DXY • LIVE", labelColor, background)
@@ -4011,8 +4016,8 @@ if barstate.islast and deskShow and not na(desk)
     f_deskCell(0, 9, isGoldMode ? "DXY STATUS" : "TOTAL / TOTAL2", labelColor, background)
     f_deskCell(1, 9, isGoldMode ? f_deskStatus(_deskDir1, _deskTime1) : f_deskStatus(_deskDir1, _deskTime1) + " / " + f_deskStatus(_deskDir4, _deskTime4), cyan, background)
     f_deskCell(0, 10, "PLAN @CONFIRM", labelColor, background)
-    f_deskCell(1, 10, _deskDataOk and deskState != 0 and not na(deskSL) ? "Entry " + str.tostring(deskEntry, format.mintick) + "  SL " + str.tostring(deskSL, format.mintick) + "  TP1 " + str.tostring(deskTP1, format.mintick) + "  TP2 " + str.tostring(deskTP2, format.mintick) : "— no confirmed state", labelColor, background)
+    f_deskCell(1, 10, deskDataOkClosed and deskState != 0 and not na(deskSL) ? "Entry " + str.tostring(deskEntry, format.mintick) + "  SL " + str.tostring(deskSL, format.mintick) + "  TP1 " + str.tostring(deskTP1, format.mintick) + "  TP2 " + str.tostring(deskTP2, format.mintick) : "— no confirmed state", labelColor, background)
     f_deskCell(0, 11, "RISK • LIVE", labelColor, background)
-    f_deskCell(1, 11, _deskDataOk and deskState != 0 and not na(deskCurR) ? "risk " + str.tostring(deskRiskAtr, "#.#") + " ATR • now " + (deskCurR >= 0 ? "+" : "") + str.tostring(deskCurR, "#.#") + "R" + (deskCurR <= -1 ? " • SL breached" : "") : "—", deskRiskColor, background)
+    f_deskCell(1, 11, deskDataOkClosed and deskState != 0 and not na(deskCurR) ? "risk " + str.tostring(deskRiskAtr, "#.#") + " ATR • now " + (deskCurR >= 0 ? "+" : "") + str.tostring(deskCurR, "#.#") + "R" + (deskCurR <= -1 ? " • SL breached" : "") : "—", deskRiskColor, background)
     f_deskCell(0, 12, "CAUTION", labelColor, header)
     f_deskCell(1, 12, _htfAnchorMissing ? "HTF anchor unavailable • fib hidden" : "idx≠win% • HOLD≠entry • legacy alerts raw", labelColor, header)
