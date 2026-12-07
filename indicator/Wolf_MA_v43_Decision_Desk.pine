@@ -95,7 +95,7 @@ deskSizeInput = input.string('Small', 'Panel text size', options = ['Tiny', 'Sma
 deskConfirmBars = input.int(2, 'Strong bars to confirm direction', minval = 1, maxval = 10, group = 'Decision Desk', tooltip = 'Consecutive confirmed chart candles required before a new direction becomes active.')
 deskExitBars = input.int(2, 'Weak or opposite bars before WAIT', minval = 1, maxval = 20, group = 'Decision Desk', tooltip = 'Temporarily holds the prior state during weaker signals. HOLD is not a fresh entry signal. Invalid macro data immediately forces WAIT.')
 deskMaxAge = input.int(1, 'Maximum macro age in hours', minval = 1, maxval = 720, group = 'Decision Desk', tooltip = 'Uses the larger of this value and three chart periods; mixed or stale macro data blocks the decision.')
-deskLiveClock = input.bool(true, 'Use wall clock for live data age', group = 'Decision Desk', tooltip = 'Uses timenow only on realtime bars; historical bars use bar close time. Replay and symbol sessions require verification.')
+deskLiveClock = input.bool(true, 'Use wall clock for live data age', group = 'Decision Desk', tooltip = 'Uses timenow only on the live edge (realtime bar within one period + 1m of its close). Historical and Replay bars use bar close time, so Replay freshness is measured in replay time, not real-world time.')
 allowObRangeFallback = input.bool(false, 'Use candle range when volume missing', group = 'Order Block', tooltip = 'Off avoids volume OBs without actual volume. Range is not volume.')
 fibVisualMode = input.string('Key levels', 'Fibonacci display', options = ['Key levels', 'All enabled', 'Off'], group = 'Decision Desk', tooltip = 'All enabled restores the original visible levels; underlying anchors and calculations are unchanged.')
 fibAvoidOverlap = input.bool(true, 'Reduce Fibonacci label overlap', group = 'Decision Desk')
@@ -2531,7 +2531,14 @@ f_deskDirection(float src) =>
     na(src) or na(emaValue) or na(emaValue[1]) ? 0 : src > emaValue and emaValue > emaValue[1] ? 1 : src < emaValue and emaValue < emaValue[1] ? -1 : 0
 
 f_ageReference() =>
-    deskLiveClock and barstate.isrealtime ? timenow : time_close
+    int _tc = time_close
+    float _sec = timeframe.in_seconds()
+    int _tolMs = (not na(_sec) ? int(_sec * 1000.0) : 60000) + 60000
+    // Wall clock is valid only on the live edge: timenow within one chart period + 1m of bar close.
+    // In Replay, timenow is real-world time (hours/days ahead of the replay bar), which would mark
+    // every macro leg STALE. There (and on historical bars) fall back to bar-clock time.
+    bool _liveEdge = deskLiveClock and barstate.isrealtime and not na(_tc) and not na(timenow) and timenow - _tc <= _tolMs
+    _liveEdge ? timenow : _tc
 
 f_deskFresh(int stamp) =>
     float seconds = timeframe.in_seconds()
