@@ -47,8 +47,8 @@ class RecommendedDefaults(unittest.TestCase):
         self.assertIn('remove the old indicator instance', S)
 
     def test_desk_defaults_match_guide(self):
-        self.assertEqual(first_arg('deskConfirmBars'), '2')
-        self.assertEqual(first_arg('deskExitBars'), '2')
+        self.assertEqual(first_arg('deskConfirmBars'), '3')
+        self.assertEqual(first_arg('deskExitBars'), '3')
         self.assertEqual(first_arg('deskMaxAge'), '1')
         self.assertEqual(first_arg('confirmOnClose'), 'true')
         self.assertEqual(first_arg('matrixStyle'), "'Violet Emerald'")

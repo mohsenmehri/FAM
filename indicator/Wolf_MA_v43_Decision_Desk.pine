@@ -5,7 +5,7 @@
 //  • HTF Fibo Lock     : ON @ 15m
 //  • TF table (1m chart): 5m / 15m / 1H / 4H
 //  • Market Mode       : Auto (XAUUSD + BTCUSDT auto-detected)
-//  • Decision Desk     : confirm 2 bars · exit 2 bars · macro max age 1h
+//  • Decision Desk     : confirm 3 bars · exit 3 bars · macro max age 1h
 //  • Panel Bottom-Left · Table Bottom-Right · Confirm-on-close ON
 //  HOW TO PASTE: (1) remove the old indicator instance from the chart,
 //  (2) paste this WHOLE file into Pine Editor, (3) Add to chart.
@@ -92,8 +92,8 @@ deskShow = input.bool(true, 'Show decision panel', group = 'Decision Desk')
 matrixStyle = input.string('Violet Emerald', 'Multi-timeframe table style', options = ['Violet Emerald', 'Original v4.3'], group = 'Decision Desk')
 deskPosInput = input.string('Bottom Left', 'Panel position', options = ['Top Left', 'Top Center', 'Top Right', 'Bottom Left', 'Bottom Center', 'Bottom Right'], group = 'Decision Desk')
 deskSizeInput = input.string('Small', 'Panel text size', options = ['Tiny', 'Small', 'Normal'], group = 'Decision Desk')
-deskConfirmBars = input.int(2, 'Strong bars to confirm direction', minval = 1, maxval = 10, group = 'Decision Desk', tooltip = 'Consecutive confirmed chart candles required before a new direction becomes active.')
-deskExitBars = input.int(2, 'Weak or opposite bars before WAIT', minval = 1, maxval = 20, group = 'Decision Desk', tooltip = 'Temporarily holds the prior state during weaker signals. HOLD is not a fresh entry signal. Invalid macro data immediately forces WAIT.')
+deskConfirmBars = input.int(3, 'Strong bars to confirm direction', minval = 1, maxval = 10, group = 'Decision Desk', tooltip = 'Consecutive confirmed chart candles required before a new direction becomes active.')
+deskExitBars = input.int(3, 'Weak or opposite bars before WAIT', minval = 1, maxval = 20, group = 'Decision Desk', tooltip = 'Temporarily holds the prior state during weaker signals. HOLD is not a fresh entry signal. Invalid macro data forces WAIT from the next closed bar (no intrabar flicker).')
 deskMaxAge = input.int(1, 'Maximum macro age in hours', minval = 1, maxval = 720, group = 'Decision Desk', tooltip = 'Uses the larger of this value and three chart periods; mixed or stale macro data blocks the decision.')
 deskLiveClock = input.bool(true, 'Use wall clock for live data age', group = 'Decision Desk', tooltip = 'Uses timenow only on the live edge (realtime bar within one period + 1m of its close). Historical and Replay bars use bar close time, so Replay freshness is measured in replay time, not real-world time.')
 allowObRangeFallback = input.bool(false, 'Use candle range when volume missing', group = 'Order Block', tooltip = 'Off avoids volume OBs without actual volume. Range is not volume.')
@@ -1854,12 +1854,12 @@ f_htfSwingState() =>
     var int _hPrevLi  = -1
     int _maxBack = math.min(bar_index, 450)
     if _hDir != 0 and _hSi != _hPrevSi
-        int _offS = math.max(0, math.min(bar_index - _hSi, _maxBack))
-        _hStrongT := time[_offS]
+        int _offS = bar_index - _hSi
+        _hStrongT := _offS >= 0 and _offS <= _maxBack ? time[_offS] : na
         _hPrevSi  := _hSi
     if _hDir != 0 and _hLi != _hPrevLi
-        int _offL = math.max(0, math.min(bar_index - _hLi, _maxBack))
-        _hLegT   := time[_offL]
+        int _offL = bar_index - _hLi
+        _hLegT   := _offL >= 0 and _offL <= _maxBack ? time[_offL] : na
         _hPrevLi := _hLi
     [_hDir[1], _hSP[1], _hLP[1], _hSB[1], _hLB[1], _hWC[1], _hBT[1], _hStrongT[1], _hLegT[1]]
 
@@ -2398,8 +2398,9 @@ else if not _htfLockActive and _cDir != 0 and not na(_cStrongP) and not na(_cLeg
         fibA0Price := _cDir == 2 ? _hi : _lo
         fibTipConf := _cWeakConf
 
-// HTF prices can be known when exact x-coordinates are not; do not draw
-// a misleading guide or horizontal lines from invented chart coordinates.
+// HTF prices can be known when exact anchor x-coordinates are not: then only the diagonal
+// guide/dots are hidden (they would need invented coordinates); horizontal fibo levels are
+// still drawn from the clamped start because their prices come from HTF state.
 _htfAnchorMissing = _htfLockActive and (fibDir == 0 or na(fibA1Idx) or na(fibA0Idx) or fibA1Idx < bar_index - MAX_DRAW_HIST or fibA0Idx < bar_index - MAX_DRAW_HIST)
 
 calcFib(level) =>
@@ -3048,7 +3049,7 @@ f_drawFiboLines(startIdx) =>
                 label.set_xy(_lb2, int(na), float(na))
                 label.set_text(_lb2, "")
 
-if isCurrentStructToShow and not _htfAnchorMissing and fibDir != 0 and not na(fibHigh) and not na(fibLow) and fibHigh > fibLow
+if isCurrentStructToShow and fibDir != 0 and not na(fibHigh) and not na(fibLow) and fibHigh > fibLow
     if not poolInit
         for _pi = 0 to 21
             array.push(poolFiboLines,  line.new(int(na), float(na), int(na), float(na), color = color.new(color.white, 100)))
@@ -3062,8 +3063,8 @@ if isCurrentStructToShow and not _htfAnchorMissing and fibDir != 0 and not na(fi
         fiboAnchor0Dot     := label.new(int(na), float(na), '', style = label.style_circle, size = size.tiny, color = color.new(color.white, 100))
         poolInit := true
 
-    int _safeA1X   = f_clampDrawIdx(fibA1Idx)
-    int _safeA0X   = f_clampDrawIdx(fibA0Idx)
+    int _safeA1X   = na(fibA1Idx) ? math.max(bar_index - MAX_DRAW_HIST, 0) : f_clampDrawIdx(fibA1Idx)
+    int _safeA0X   = na(fibA0Idx) ? math.max(bar_index - MAX_DRAW_HIST, 0) : f_clampDrawIdx(fibA0Idx)
     int _safeHiX   = fibDir == 1 ? _safeA1X : _safeA0X
     int _safeLoX   = fibDir == 2 ? _safeA1X : _safeA0X
     int startIdx   = math.min(_safeA1X, _safeA0X)
@@ -3089,7 +3090,7 @@ if isCurrentStructToShow and not _htfAnchorMissing and fibDir != 0 and not na(fi
         label.set_xy(structureLowLabel, bar_index + nn, fibLow)
         label.set_text(structureLowLabel, _loTxt)
 
-        if showFiboAnchorGuide
+        if showFiboAnchorGuide and not _htfAnchorMissing
             color _a1Col = fibDir == 2 ? color.lime : color.red
             line.set_xy1(fiboAnchorLine, _safeA1X, fibA1Price)
             line.set_xy2(fiboAnchorLine, _safeA0X, fibA0Price)
@@ -3136,7 +3137,7 @@ var label htfAnchorWarning = na
 if barstate.islast
     if _htfAnchorMissing and isCurrentStructToShow
         if na(htfAnchorWarning)
-            htfAnchorWarning := label.new(bar_index, high, 'HTF anchor unavailable', style = label.style_label_down, color = color.rgb(110, 65, 20), textcolor = color.white, size = size.small)
+            htfAnchorWarning := label.new(bar_index, high, 'HTF anchor guide unavailable', style = label.style_label_down, color = color.rgb(110, 65, 20), textcolor = color.white, size = size.small)
         else
             label.set_xy(htfAnchorWarning, bar_index, high)
     else if not na(htfAnchorWarning)
@@ -4020,4 +4021,4 @@ if barstate.islast and deskShow and not na(desk)
     f_deskCell(0, 11, "RISK • LIVE", labelColor, background)
     f_deskCell(1, 11, deskDataOkClosed and deskState != 0 and not na(deskCurR) ? "risk " + str.tostring(deskRiskAtr, "#.#") + " ATR • now " + (deskCurR >= 0 ? "+" : "") + str.tostring(deskCurR, "#.#") + "R" + (deskCurR <= -1 ? " • SL breached" : "") : "—", deskRiskColor, background)
     f_deskCell(0, 12, "CAUTION", labelColor, header)
-    f_deskCell(1, 12, _htfAnchorMissing ? "HTF anchor unavailable • fib hidden" : "idx≠win% • HOLD≠entry • legacy alerts raw", labelColor, header)
+    f_deskCell(1, 12, _htfAnchorMissing ? "HTF anchor guide unavailable • levels shown" : "idx≠win% • HOLD≠entry • legacy alerts raw", labelColor, header)
