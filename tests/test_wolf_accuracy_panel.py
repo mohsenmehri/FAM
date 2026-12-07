@@ -85,6 +85,16 @@ class AccuracyPanelChecks(unittest.TestCase):
         self.assertIn('deskDataOkClosed := _deskDataOk', S)
         self.assertIn('not deskDataOkClosed or deskState == 0 ? "WAIT"', S)
 
+    def test_fibo_levels_drawn_when_guide_anchor_unavailable(self):
+        # Levels (prices from HTF state) must draw even if the exact anchor bar was not
+        # located within the search window; only the diagonal guide/dots hide then.
+        self.assertIn('if isCurrentStructToShow and fibDir != 0', S)
+        self.assertIn('if showFiboAnchorGuide and not _htfAnchorMissing', S)
+        self.assertIn('na(fibA1Idx) ? math.max(bar_index - MAX_DRAW_HIST, 0)', S)
+        self.assertIn('_offS >= 0 and _offS <= _maxBack ? time[_offS] : na', S)
+        self.assertIn('_offL >= 0 and _offL <= _maxBack ? time[_offL] : na', S)
+        self.assertIn('HTF anchor guide unavailable • levels shown', S)
+
     def test_no_new_request_security_sites(self):
         self.assertEqual(len(re.findall(r'\brequest\.security\(', S)), 26)
 
