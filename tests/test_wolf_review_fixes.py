@@ -16,7 +16,11 @@ def find_anchor(times, highs, target, interval, depth=480):
 
 
 def fresh(stamp, bar_close, wall_clock, realtime, enabled, seconds, age_hours):
-    ref = wall_clock if realtime and enabled else bar_close
+    # Live-edge guard: wall clock only when timenow is within one period + 1m of bar close.
+    # In Replay timenow is real-world time, far ahead of the replay bar -> bar clock is used.
+    tol = (seconds * 1000 if seconds is not None else 60000) + 60000
+    live_edge = realtime and enabled and wall_clock is not None and bar_close is not None and wall_clock - bar_close <= tol
+    ref = wall_clock if live_edge else bar_close
     return stamp is not None and ref is not None and seconds is not None and ref - stamp <= max(age_hours * 3600000, seconds * 3000)
 
 
@@ -40,10 +44,18 @@ class ReviewFixes(unittest.TestCase):
         self.assertIn('if na(_htfLegT)\n        _htfA0ChartIdx := na', SRC)
 
     def test_wall_clock_only_realtime_historical_bar_clock(self):
+        # Historical bar: bar clock (30m old stamp within 1h tolerance).
         self.assertTrue(fresh(0, 1800000, 9000000, False, True, 60, 1))
-        self.assertFalse(fresh(0, 1800000, 9000000, True, True, 60, 1))
+        # Replay-like gap: wall clock 2h ahead of bar close -> bar clock used, still fresh.
+        self.assertTrue(fresh(0, 1800000, 9000000, True, True, 60, 1))
+        # Live edge: wall clock within one period + 1m of close -> wall clock used (2.5h old -> stale).
+        self.assertFalse(fresh(0, 9000000 - 30000, 9000000, True, True, 60, 1))
+        # Wall clock disabled: bar clock.
         self.assertTrue(fresh(0, 1800000, 9000000, True, False, 60, 1))
-        self.assertIn('deskLiveClock and barstate.isrealtime ? timenow : time_close', SRC)
+        self.assertIn('bool _liveEdge = deskLiveClock and barstate.isrealtime', SRC)
+        self.assertIn('timenow - _tc <= _tolMs', SRC)
+        self.assertIn('_liveEdge ? timenow : _tc', SRC)
+        self.assertNotIn('deskLiveClock and barstate.isrealtime ? timenow : time_close', SRC)
         self.assertIn('request.security(_symSlot1, timeframe.period, [close, time_close]', SRC)
 
     def test_paxg_and_xaut_recognition(self):
