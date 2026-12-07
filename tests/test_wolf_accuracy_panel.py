@@ -86,10 +86,11 @@ class AccuracyPanelChecks(unittest.TestCase):
         self.assertIn('not deskDataOkClosed or deskState == 0 ? "WAIT"', S)
 
     def test_fibo_levels_drawn_when_guide_anchor_unavailable(self):
-        # Levels (prices from HTF state) must draw even if the exact anchor bar was not
-        # located within the search window; only the diagonal guide/dots hide then.
+        # The diagonal guide is drawn by exact HTF anchor times (bar_time), clipped/extended
+        # across the draw window, so it no longer hides when the leg predates the chart
+        # search window; levels always draw from HTF-state prices.
         self.assertIn('if isCurrentStructToShow and fibDir != 0', S)
-        self.assertIn('if showFiboAnchorGuide and not _htfAnchorMissing', S)
+        self.assertIn('bool _guideOk = showFiboAnchorGuide and not _htfAnchorMissing', S)
         self.assertIn('na(fibA1Idx) ? math.max(bar_index - MAX_DRAW_HIST, 0)', S)
         self.assertIn('_offS >= 0 and _offS <= _maxBack ? time[_offS] : na', S)
         self.assertIn('_offL >= 0 and _offL <= _maxBack ? time[_offL] : na', S)
@@ -97,7 +98,10 @@ class AccuracyPanelChecks(unittest.TestCase):
         # Anchor search depth must cover multi-day legs on a 1m chart (was 480 bars = 8h).
         self.assertIn('ANCHOR_SEARCH_BARS = 3000', S)
         self.assertIn('int _lim = math.min(bar_index, ANCHOR_SEARCH_BARS)', S)
-        self.assertIn('line.set_xy1(fiboAnchorLine, fibA1Idx, fibA1Price)', S)
+        self.assertIn('line.set_xy1(fiboAnchorLine, _gT1, _gP1)', S)
+        self.assertIn('label.set_xy(fiboAnchor1Dot, fibA1Time, fibA1Price)', S)
+        self.assertIn('fibA1Time   := _htfStrongT', S)
+        self.assertIn('_htfAnchorMissing = _htfLockActive and (fibDir == 0 or na(fibA1Time)', S)
 
     def test_panel_macro_rows_use_closed_bar_snapshot(self):
         self.assertIn('var int deskClosedDir1 = 0', S)
@@ -105,6 +109,9 @@ class AccuracyPanelChecks(unittest.TestCase):
         self.assertIn('f_deskStatus(deskClosedDir2, deskClosedSlotTime2)', S)
         self.assertIn('"DXY • CLOSE"', S)
         self.assertNotIn('"DXY • LIVE"', S)
+        self.assertIn('_macroSnapDue', S)
+        self.assertIn('time_close % int(_htfSwSec * 1000.0) == 0', S)
+        self.assertNotIn('"DATA • LIVE"', S)
 
     def test_no_new_request_security_sites(self):
         self.assertEqual(len(re.findall(r'\brequest\.security\(', S)), 26)
