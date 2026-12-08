@@ -139,7 +139,7 @@ class AccuracyPanelChecks(unittest.TestCase):
         self.assertIn("deskTP1Mult = input.float(1.0", S)
         self.assertIn('deskStreak >= deskConfirmBars and _deskRiskOk', S)
         self.assertIn('_deskRiskLong * deskTP1Mult', S)
-        self.assertIn('Risk too large • confirmation rejected', S)
+        self.assertIn('Risk out of range • confirmation rejected', S)
         self.assertNotIn('? :', S)
         self.assertIn('deskDataOkClosed ? color.rgb(180, 30, 50) : deskState == 0', S)
 
@@ -164,6 +164,14 @@ class AccuracyPanelChecks(unittest.TestCase):
         self.assertIn('deskEarlyKind :=', S)
         self.assertIn('_legacyVolOk = not deskVolGateLegacy or not _regimeVolatile', S)
         self.assertEqual(S.count('and _legacyVolOk'), 18)
+
+    def test_directional_gold_macro_and_risk_range_gate(self):
+        self.assertIn('_isShortBias ? -20.0', S)
+        self.assertIn('_isShortBias ? -10.0', S)
+        self.assertIn('_isLongBias ? -20.0 : _isShortBias ?  22.0', S)
+        self.assertIn("deskMinRiskAtr = input.float(0.0", S)
+        self.assertIn("deskMaxRiskAtr = input.float(3.0", S)
+        self.assertIn('_deskRiskOk = (deskMaxRiskAtr <= 0 or _deskRiskAtrNow <= deskMaxRiskAtr) and (deskMinRiskAtr <= 0 or _deskRiskAtrNow >= deskMinRiskAtr)', S)
 
     def test_f_px_helper_not_recursive(self):
         self.assertIn('f_px(float v) =>\n    str.tostring(v, format.mintick)', S)

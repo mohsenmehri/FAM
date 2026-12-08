@@ -26,7 +26,8 @@ deskConfirmBars = input.int(3, 'Strong bars to confirm direction', maxval = 10, 
 deskExitBars = input.int(3, 'Weak or opposite bars before WAIT', maxval = 20, group = 'Decision Desk')
 deskTP1Mult = input.float(1.0, 'TP1 multiple (R)', group = 'Decision Desk')
 deskTP2Mult = input.float(2.0, 'TP2 multiple (R)', group = 'Decision Desk')
-deskMaxRiskAtr = input.float(0.0, 'Max structure risk (ATR, 0=off)', group = 'Decision Desk')
+deskMaxRiskAtr = input.float(3.0, 'Max structure risk (ATR, 0=off)', group = 'Decision Desk')
+deskMinRiskAtr = input.float(0.0, 'Min structure risk (ATR, 0=off)', group = 'Decision Desk')
 deskMacroMode = input.string('Hard gate', 'Macro gate mode', options = ['Hard gate', 'Soft (advisory)', 'Ignore macro'], group = 'Decision Desk')
 deskEarlySetup = input.bool(true, 'EARLY full setup (sweep+displacement+structure)', group = 'Decision Desk')
 deskBlockVolatile = input.bool(true, 'Block entries on volatility spikes', group = 'Decision Desk')
@@ -2594,13 +2595,13 @@ f_getSignalFinal(_trend, _lb, _sb, _conf, _macro, _alCnt, _alCntB, _htfConflict,
     float _macroScore = 0.0
     if _isGold
         if _macro == "RiskOff"
-            _macroScore := _isLongBias ?  20.0 : _isShortBias ?  20.0 : 0.0
+            _macroScore := _isLongBias ?  20.0 : _isShortBias ? -20.0 : 0.0
         else if _macro == "Inflation"
-            _macroScore := _isLongBias ?  14.0 : _isShortBias ?  10.0 : 0.0
+            _macroScore := _isLongBias ?  14.0 : _isShortBias ? -10.0 : 0.0
         else if _macro == "Dollar↓"
-            _macroScore := _isLongBias ?   9.0 : _isShortBias ?   5.0 : 0.0
+            _macroScore := _isLongBias ?   9.0 : _isShortBias ?  -5.0 : 0.0
         else if _macro == "TightUSD"
-            _macroScore := _isLongBias ? -22.0 : _isShortBias ? -20.0 : 0.0
+            _macroScore := _isLongBias ? -20.0 : _isShortBias ?  22.0 : 0.0
     else
         if _macro == "AltSeason"
             _macroScore := _isLongBias ?  20.0 : _isShortBias ?  20.0 : 0.0
@@ -3524,7 +3525,8 @@ if barstate.isconfirmed
     float _deskAtrSafe = (not na(atrValue) and atrValue > 0.0) ? atrValue : math.max(high - low, syminfo.mintick)
     float _deskRiskLong = math.max(close - (nz(structureLow, low) - 0.5 * _deskAtrSafe), 0.5 * _deskAtrSafe)
     float _deskRiskShort = math.max((nz(structureHigh, high) + 0.5 * _deskAtrSafe) - close, 0.5 * _deskAtrSafe)
-    bool _deskRiskOk = deskMaxRiskAtr <= 0 or (deskRaw == 1 ? _deskRiskLong : _deskRiskShort) / _deskAtrSafe <= deskMaxRiskAtr
+    float _deskRiskAtrNow = (deskRaw == 1 ? _deskRiskLong : _deskRiskShort) / _deskAtrSafe
+    bool _deskRiskOk = (deskMaxRiskAtr <= 0 or _deskRiskAtrNow <= deskMaxRiskAtr) and (deskMinRiskAtr <= 0 or _deskRiskAtrNow >= deskMinRiskAtr)
     deskRiskOkClosed := _deskRiskOk
     bool _deskVolOk = not deskBlockVolatile or not _regimeVolatile
     if not _deskDataOkEff
@@ -3602,7 +3604,7 @@ if barstate.isconfirmed
 
 bool deskHolding = deskDataOkClosed and deskState != 0 and deskRaw != deskState
 string deskDecision = not deskDataOkClosed ? "WAIT" : deskState == 0 and deskEarlyDir == 1 ? "EARLY LONG (" + deskEarlyKind + ")" : deskState == 0 and deskEarlyDir == -1 ? "EARLY SHORT (" + deskEarlyKind + ")" : deskState == 0 ? "WAIT" : deskState == 1 ? (deskHolding ? "HOLD LONG" : "LONG") : (deskHolding ? "HOLD SHORT" : "SHORT")
-string deskWhyBase = not deskDataOkClosed ? (_deskMarketOk ? "Macro mixed, stale or missing" : "Choose the correct market") : deskHolding ? "Previous state only; no new entry" : deskState != 0 ? "Direction confirmed on closed bars" : deskCandidate != 0 and deskStreak >= deskConfirmBars and not deskRiskOkClosed ? "Risk too large • confirmation rejected" : deskEarlyDir != 0 ? "EARLY " + deskEarlyKind + " • not confirmed (needs " + str.tostring(deskConfirmBars) + " strong closes)" : deskCandidate != 0 ? "Confirming " + str.tostring(deskStreak) + "/" + str.tostring(deskConfirmBars) : "No confirmed direction"
+string deskWhyBase = not deskDataOkClosed ? (_deskMarketOk ? "Macro mixed, stale or missing" : "Choose the correct market") : deskHolding ? "Previous state only; no new entry" : deskState != 0 ? "Direction confirmed on closed bars" : deskCandidate != 0 and deskStreak >= deskConfirmBars and not deskRiskOkClosed ? "Risk out of range • confirmation rejected" : deskEarlyDir != 0 ? "EARLY " + deskEarlyKind + " • not confirmed (needs " + str.tostring(deskConfirmBars) + " strong closes)" : deskCandidate != 0 ? "Confirming " + str.tostring(deskStreak) + "/" + str.tostring(deskConfirmBars) : "No confirmed direction"
 string deskWhy = deskWhyBase + (deskState != 0 and deskDataOkClosed and deskClosedHtf == "CONFLICT" ? " • vs HTF" : "") + (deskState == 1 and deskDataOkClosed and deskClosedZone == "PREMIUM" ? " • premium zone" : deskState == -1 and deskDataOkClosed and deskClosedZone == "DISCOUNT" ? " • discount zone" : "") + (deskRangeGuard and deskDataOkClosed and deskClosedTrendState == "Range" ? " • range: reversals only" : "") + (deskMacroMode == 'Ignore macro' and deskState != 0 and not _deskDataOkSoft ? " • macro ignored" : "")
 float deskCurR = deskState == 1 and not na(deskEntry) and not na(deskRisk) and deskRisk > 0 ? (close - deskEntry) / deskRisk : deskState == -1 and not na(deskEntry) and not na(deskRisk) and deskRisk > 0 ? (deskEntry - close) / deskRisk : na
 color deskRiskColor = _isLight ? (not na(deskCurR) and deskCurR <= -1 ? color.rgb(190, 30, 50) : color.rgb(90, 80, 120)) : (not na(deskCurR) and deskCurR <= -1 ? _pcRose : color.rgb(174, 159, 199))
