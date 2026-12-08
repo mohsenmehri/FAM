@@ -48,7 +48,7 @@ class StabilizedDecisionTests(unittest.TestCase):
         self.assertIn('if barstate.isconfirmed\n    deskDataOkClosed := _deskDataOk\n    deskClosedTime', s)
         self.assertIn('deskStreak >= deskConfirmBars', s)
         self.assertIn('deskWeakBars >= deskExitBars', s)
-        self.assertIn('not deskDataOkClosed or deskState == 0 ? "WAIT"', s)
+        self.assertIn('not deskDataOkClosed ? "WAIT" : deskState == 0 and deskEarlyDir == 1 ? "EARLY LONG"', s)
         # Displayed decision must not revoke intrabar on live macro flicker.
         self.assertNotIn('live data now mixed/stale', s)
         self.assertIn('"DATA • CLOSE"', s)
