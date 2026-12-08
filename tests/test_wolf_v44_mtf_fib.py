@@ -184,12 +184,17 @@ class WolfV44MTFFibTests(unittest.TestCase):
 
     def test_presentation_closed_bar_labels_and_fib_row(self):
         # Closed-bar presentation layer (visual only, engine untouched).
-        self.assertIn('CLOSED-BAR MATRIX', SRC)
+        self.assertIn('HTF CLOSED (RAW)', SRC)
+        self.assertIn('CURRENT LOCK', SRC)
+        self.assertNotIn('CLOSED-BAR MATRIX', SRC)
         self.assertIn('"CLOSE SIGNAL"', SRC)
         self.assertIn('f_violetSignalText', SRC)
         self.assertIn('f_deskStatusIcon()', SRC)
         self.assertIn('f_deskStatusBg()', SRC)
         self.assertIn('"STATUS"', SRC)
+        self.assertIn('△ EARLY LONG', SRC)
+        self.assertNotIn('▽ EARLY LONG', SRC)
+        self.assertIn('⊘ N/A • set Market Mode', SRC)
         # FIB SRC must not overwrite the RISK row (_rCau-1 == _rRisk before).
         self.assertIn('deskCompact ? 8 : 10, "FIB SRC"', SRC)
         self.assertNotIn('f_deskCell(0, _rCau - 1', SRC)
