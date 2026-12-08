@@ -78,6 +78,19 @@ bt60   = request.security(syminfo.tickerid, "60", f_barTest(), lookahead = barme
 btD    = request.security(syminfo.tickerid, "D",  f_barTest(), lookahead = barmerge.lookahead_on, calc_bars_count = 3000)
 bt60nc = request.security(syminfo.tickerid, "60", f_barTest(), lookahead = barmerge.lookahead_on)
 btDnc  = request.security(syminfo.tickerid, "D",  f_barTest(), lookahead = barmerge.lookahead_on)
+// Guarded locals: request UDT objects can be na on early bars (no context data yet).
+int _bt60ctx = na(bt60) ? na : bt60.ctx
+int _bt60org = na(bt60) ? na : bt60.org
+int _bt60age = na(bt60) ? na : bt60.age
+int _bt60first = na(bt60) ? na : bt60.firstIdx
+int _bt60orgT = na(bt60) ? na : bt60.orgTime
+int _btDctx = na(btD) ? na : btD.ctx
+int _btDorg = na(btD) ? na : btD.org
+int _btDage = na(btD) ? na : btD.age
+int _btDfirst = na(btD) ? na : btD.firstIdx
+int _btDorgT = na(btD) ? na : btD.orgTime
+int _bt60ncctx = na(bt60nc) ? na : bt60nc.ctx
+int _bt60ncfirst = na(bt60nc) ? na : bt60nc.firstIdx
 
 // Boundary logic (pure simulation): emittable iff age <= 3000; evictable iff age > 3000.
 f_emittable(int age) => not na(age) and age <= 3000
@@ -87,22 +100,22 @@ bool _boundaryPass = f_emittable(2999) and f_emittable(3000) and not f_emittable
 var int _prevCtx60 = na
 var int _since60 = na
 var int _lastOrgT60 = na
-if not na(bt60.ctx) and bt60.ctx != _prevCtx60
-    _prevCtx60 := bt60.ctx
-    if bt60.orgTime != _lastOrgT60
-        _lastOrgT60 := bt60.orgTime
-        _since60 := bt60.age
+if not na(_bt60ctx) and _bt60ctx != _prevCtx60
+    _prevCtx60 := _bt60ctx
+    if _bt60orgT != _lastOrgT60
+        _lastOrgT60 := _bt60orgT
+        _since60 := _bt60age
     else if not na(_since60)
         _since60 += 1
 
 var int _prevCtxD = na
 var int _sinceD = na
 var int _lastOrgTD = na
-if not na(btD.ctx) and btD.ctx != _prevCtxD
-    _prevCtxD := btD.ctx
-    if btD.orgTime != _lastOrgTD
-        _lastOrgTD := btD.orgTime
-        _sinceD := btD.age
+if not na(_btDctx) and _btDctx != _prevCtxD
+    _prevCtxD := _btDctx
+    if _btDorgT != _lastOrgTD
+        _lastOrgTD := _btDorgT
+        _sinceD := _btDage
     else if not na(_sinceD)
         _sinceD += 1
 
@@ -342,7 +355,8 @@ if barstate.isconfirmed or bar_index > 0
     int _chg = 0
     string _rl = ""
     for i = 0 to 11
-        int _ot = array.get(_rungs, i).cOrgTime
+        TfState _rr = array.get(_rungs, i)
+        int _ot = na(_rr) ? na : _rr.cOrgTime
         if not na(_ot) and _ot != array.get(_prevOT, i)
             array.set(_prevOT, i, _ot)
             _chg += 1
@@ -355,23 +369,23 @@ if barstate.isconfirmed or bar_index > 0
 // ---------------- Display ----------------
 var table _tbl = table.new(position.top_right, 2, 16, bgcolor = color.new(color.black, 20))
 if barstate.islast
-    int _w60 = na(bt60.ctx) or na(bt60.firstIdx) ? na : bt60.ctx - bt60.firstIdx + 1
-    int _wD = na(btD.ctx) or na(btD.firstIdx) ? na : btD.ctx - btD.firstIdx + 1
-    int _wn60 = na(bt60nc.ctx) or na(bt60nc.firstIdx) ? na : bt60nc.ctx - bt60nc.firstIdx + 1
-    bool _t1match60 = not na(_since60) and not na(bt60.age) and _since60 == bt60.age
-    bool _t1matchD = not na(_sinceD) and not na(btD.age) and _sinceD == btD.age
+    int _w60 = na(_bt60ctx) or na(_bt60first) ? na : _bt60ctx - _bt60first + 1
+    int _wD = na(_btDctx) or na(_btDfirst) ? na : _btDctx - _btDfirst + 1
+    int _wn60 = na(_bt60ncctx) or na(_bt60ncfirst) ? na : _bt60ncctx - _bt60ncfirst + 1
+    bool _t1match60 = not na(_since60) and not na(_bt60age) and _since60 == _bt60age
+    bool _t1matchD = not na(_sinceD) and not na(_btDage) and _sinceD == _btDage
     table.cell(_tbl, 0, 0, "T1 boundary logic (SIM)", text_size = size.small, text_color = color.white)
     table.cell(_tbl, 1, 0, _boundaryPass ? "PASS-SIM" : "FAIL", text_size = size.small, text_color = _boundaryPass ? color.lime : color.red)
-    table.cell(_tbl, 0, 1, "T1 60m calc3000 ctx/org/age/w=" + str.tostring(bt60.ctx) + "/" + str.tostring(bt60.org) + "/" + str.tostring(bt60.age) + "/" + str.tostring(_w60), text_size = size.small, text_color = color.white)
+    table.cell(_tbl, 0, 1, "T1 60m calc3000 ctx/org/age/w=" + str.tostring(_bt60ctx) + "/" + str.tostring(_bt60org) + "/" + str.tostring(_bt60age) + "/" + str.tostring(_w60), text_size = size.small, text_color = color.white)
     table.cell(_tbl, 1, 1, "OBSERVE (TV)", text_size = size.small, text_color = color.orange)
-    table.cell(_tbl, 0, 2, "T1 60m transCount vs age: " + str.tostring(_since60) + " vs " + str.tostring(bt60.age), text_size = size.small, text_color = color.white)
+    table.cell(_tbl, 0, 2, "T1 60m transCount vs age: " + str.tostring(_since60) + " vs " + str.tostring(_bt60age), text_size = size.small, text_color = color.white)
     table.cell(_tbl, 1, 2, _t1match60 ? "MATCH" : "DIFF", text_size = size.small, text_color = _t1match60 ? color.lime : color.orange)
-    table.cell(_tbl, 0, 3, "T1 D calc3000 ctx/org/age/w=" + str.tostring(btD.ctx) + "/" + str.tostring(btD.org) + "/" + str.tostring(btD.age) + "/" + str.tostring(_wD), text_size = size.small, text_color = color.white)
+    table.cell(_tbl, 0, 3, "T1 D calc3000 ctx/org/age/w=" + str.tostring(_btDctx) + "/" + str.tostring(_btDorg) + "/" + str.tostring(_btDage) + "/" + str.tostring(_wD), text_size = size.small, text_color = color.white)
     table.cell(_tbl, 1, 3, "OBSERVE (TV)", text_size = size.small, text_color = color.orange)
-    table.cell(_tbl, 0, 4, "T1 D transCount vs age: " + str.tostring(_sinceD) + " vs " + str.tostring(btD.age) + " | 60mNoCalcW=" + str.tostring(_wn60), text_size = size.small, text_color = color.white)
+    table.cell(_tbl, 0, 4, "T1 D transCount vs age: " + str.tostring(_sinceD) + " vs " + str.tostring(_btDage) + " | 60mNoCalcW=" + str.tostring(_wn60), text_size = size.small, text_color = color.white)
     table.cell(_tbl, 1, 4, _t1matchD ? "MATCH" : "DIFF", text_size = size.small, text_color = _t1matchD ? color.lime : color.orange)
     table.cell(_tbl, 0, 5, "T2 TfState25/HtState9 sample 5m:", text_size = size.small, text_color = color.white)
-    table.cell(_tbl, 1, 5, t5m.trend + " conf=" + str.tostring(t5m.conf) + " ctx=" + str.tostring(t5m.ctxBarIdx) + " htDir=" + str.tostring(h240.dir), text_size = size.small, text_color = color.white)
+    table.cell(_tbl, 1, 5, (na(t5m) ? "na" : t5m.trend) + " conf=" + str.tostring(na(t5m) ? na : t5m.conf) + " ctx=" + str.tostring(na(t5m) ? na : t5m.ctxBarIdx) + " htDir=" + str.tostring(na(h240) ? na : h240.dir), text_size = size.small, text_color = color.white)
     table.cell(_tbl, 0, 6, "T3 requests=38 elements=59 (12+1+4 UDT + 42 desk)", text_size = size.small, text_color = color.white)
     table.cell(_tbl, 1, 6, "COUNTED (compile=TV)", text_size = size.small, text_color = color.orange)
     table.cell(_tbl, 0, 7, "T4A alloc order+dedup: " + _t4detail, text_size = size.small, text_color = color.white)
