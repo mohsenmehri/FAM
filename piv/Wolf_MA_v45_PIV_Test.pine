@@ -1,0 +1,263 @@
+//@version=6
+// Wolf v45 — Pre-Implementation Validation (PIV) test script.
+// Independent test file ONLY. Does not implement the Fibonacci algorithm.
+// Run on a 1m chart (e.g. OANDA:XAUUSD) and read the table (top right).
+// Tests: T1 bar_index context space + calc_bars_count window, T2 UDT 23/9 fields,
+// T3 request/tuple budget, T4 simultaneous allocation order + dedup,
+// T5 reload/replay ID stability (MANUAL steps, see comments), T6 overflow/tombstone/saturation.
+indicator("Wolf v45 PIV Test", overlay = true)
+
+// ---------------- UDT definitions ----------------
+type TfState
+    string trend
+    int conf
+    float techRaw
+    int alL
+    int alS
+    int eDir
+    float eOrgPx
+    float eEndPx
+    int eOrgTime
+    int eEndTime
+    float eScore
+    int eStreak
+    int cDir
+    float cOrgPx
+    float cEndPx
+    int cOrgTime
+    int cEndTime
+    float cScore
+    int cAgeBars
+    int cStreak
+    int lastEvent
+    int lastEventTime
+    int entryState
+
+type HtState
+    int dir
+    float orgPx
+    float endPx
+    float orgBody
+    float endBody
+    bool weakConf
+    float bosTgt
+    int strongTime
+    int legTime
+
+type BarTest
+    int ctx
+    int org
+    int age
+    int firstIdx
+
+// ---------------- T1: bar_index context test ----------------
+// _org is a CONTEXT bar_index captured inside the requested context.
+// Both _org[1] and bar_index[1] come from the same shifted snapshot,
+// so age = ctx - org must match the age computed inside the context.
+f_barTest() =>
+    var int _org = na
+    var int _first = na
+    if na(_first)
+        _first := bar_index
+    float _pl = ta.pivotlow(low, 5, 5)
+    if not na(_pl)
+        _org := bar_index - 5
+    int _ctx1 = bar_index[1]
+    int _org1 = _org[1]
+    int _age1 = na(_ctx1) or na(_org1) ? na : _ctx1 - _org1
+    BarTest.new(_ctx1, _org1, _age1, _first[1])
+
+bt60 = request.security(syminfo.tickerid, "60", f_barTest(), lookahead = barmerge.lookahead_on, calc_bars_count = 3000)
+btD  = request.security(syminfo.tickerid, "D",  f_barTest(), lookahead = barmerge.lookahead_on, calc_bars_count = 3000)
+
+// Boundary logic (pure): wave emittable iff age <= 3000 (guard), evictable iff age > 3000.
+f_emittable(int age) => not na(age) and age <= 3000
+bool _b2999 = f_emittable(2999)
+bool _b3000 = f_emittable(3000)
+bool _b3001 = f_emittable(3001)
+bool _boundaryPass = _b2999 and _b3000 and not _b3001
+
+// ---------------- T2/T3: UDT requests (budget structure) ----------------
+f_tfTest() =>
+    float _e = ta.ema(close, 20)
+    TfState.new(close >= _e ? "Bull" : "Bear", bar_index % 101, close * 0.001, close > open ? 1 : 0, close < open ? 1 : 0,
+         close > open ? 2 : 1, low, high, time, time, 55.0, 1, close > open ? 2 : 1, low, high, time, time, 60.0, 0, 1, 0, time, 1)
+
+f_htTest() =>
+    HtState.new(close > open ? 2 : 1, low, high, math.min(open, close), math.max(open, close), false, high, time, time)
+
+f_dir() =>
+    close > open ? 1 : close < open ? -1 : 0
+
+// 12 TfState contexts (fixed TFs; run on 1m chart so all are unique)
+t3m   = request.security(syminfo.tickerid, "3",   f_tfTest(), lookahead = barmerge.lookahead_on, calc_bars_count = 3000)
+t5m   = request.security(syminfo.tickerid, "5",   f_tfTest(), lookahead = barmerge.lookahead_on, calc_bars_count = 3000)
+t15m  = request.security(syminfo.tickerid, "15",  f_tfTest(), lookahead = barmerge.lookahead_on, calc_bars_count = 3000)
+t30m  = request.security(syminfo.tickerid, "30",  f_tfTest(), lookahead = barmerge.lookahead_on, calc_bars_count = 3000)
+t45m  = request.security(syminfo.tickerid, "45",  f_tfTest(), lookahead = barmerge.lookahead_on, calc_bars_count = 3000)
+t60m  = request.security(syminfo.tickerid, "60",  f_tfTest(), lookahead = barmerge.lookahead_on, calc_bars_count = 3000)
+t120m = request.security(syminfo.tickerid, "120", f_tfTest(), lookahead = barmerge.lookahead_on, calc_bars_count = 3000)
+t180m = request.security(syminfo.tickerid, "180", f_tfTest(), lookahead = barmerge.lookahead_on, calc_bars_count = 3000)
+t240m = request.security(syminfo.tickerid, "240", f_tfTest(), lookahead = barmerge.lookahead_on, calc_bars_count = 3000)
+t720m = request.security(syminfo.tickerid, "720", f_tfTest(), lookahead = barmerge.lookahead_on, calc_bars_count = 3000)
+t1D   = request.security(syminfo.tickerid, "D",   f_tfTest(), lookahead = barmerge.lookahead_on, calc_bars_count = 3000)
+t1W   = request.security(syminfo.tickerid, "W",   f_tfTest(), lookahead = barmerge.lookahead_on, calc_bars_count = 3000)
+// 1 HtState context
+h240 = request.security(syminfo.tickerid, "240", f_htTest(), lookahead = barmerge.lookahead_on, calc_bars_count = 3000)
+// 21 Desk/Macro 2-tuples = 42 elements (distinct symbol/TF combos)
+[m1a, mt1a] = request.security("BITSTAMP:BTCUSD", "5",   [f_dir()[1], time_close[1]], lookahead = barmerge.lookahead_on, ignore_invalid_symbol = true, calc_bars_count = 3000)
+[m1b, mt1b] = request.security("BITSTAMP:BTCUSD", "15",  [f_dir()[1], time_close[1]], lookahead = barmerge.lookahead_on, ignore_invalid_symbol = true, calc_bars_count = 3000)
+[m1c, mt1c] = request.security("BITSTAMP:BTCUSD", "60",  [f_dir()[1], time_close[1]], lookahead = barmerge.lookahead_on, ignore_invalid_symbol = true, calc_bars_count = 3000)
+[m1d, mt1d] = request.security("BITSTAMP:BTCUSD", "240", [f_dir()[1], time_close[1]], lookahead = barmerge.lookahead_on, ignore_invalid_symbol = true, calc_bars_count = 3000)
+[m2a, mt2a] = request.security("OANDA:XAUUSD", "5",   [f_dir()[1], time_close[1]], lookahead = barmerge.lookahead_on, ignore_invalid_symbol = true, calc_bars_count = 3000)
+[m2b, mt2b] = request.security("OANDA:XAUUSD", "15",  [f_dir()[1], time_close[1]], lookahead = barmerge.lookahead_on, ignore_invalid_symbol = true, calc_bars_count = 3000)
+[m2c, mt2c] = request.security("OANDA:XAUUSD", "60",  [f_dir()[1], time_close[1]], lookahead = barmerge.lookahead_on, ignore_invalid_symbol = true, calc_bars_count = 3000)
+[m2d, mt2d] = request.security("OANDA:XAUUSD", "240", [f_dir()[1], time_close[1]], lookahead = barmerge.lookahead_on, ignore_invalid_symbol = true, calc_bars_count = 3000)
+[m3a, mt3a] = request.security("TVC:DXY", "5",   [f_dir()[1], time_close[1]], lookahead = barmerge.lookahead_on, ignore_invalid_symbol = true, calc_bars_count = 3000)
+[m3b, mt3b] = request.security("TVC:DXY", "15",  [f_dir()[1], time_close[1]], lookahead = barmerge.lookahead_on, ignore_invalid_symbol = true, calc_bars_count = 3000)
+[m3c, mt3c] = request.security("TVC:DXY", "60",  [f_dir()[1], time_close[1]], lookahead = barmerge.lookahead_on, ignore_invalid_symbol = true, calc_bars_count = 3000)
+[m3d, mt3d] = request.security("TVC:DXY", "240", [f_dir()[1], time_close[1]], lookahead = barmerge.lookahead_on, ignore_invalid_symbol = true, calc_bars_count = 3000)
+[m4a, mt4a] = request.security("BITSTAMP:ETHUSD", "5",   [f_dir()[1], time_close[1]], lookahead = barmerge.lookahead_on, ignore_invalid_symbol = true, calc_bars_count = 3000)
+[m4b, mt4b] = request.security("BITSTAMP:ETHUSD", "15",  [f_dir()[1], time_close[1]], lookahead = barmerge.lookahead_on, ignore_invalid_symbol = true, calc_bars_count = 3000)
+[m4c, mt4c] = request.security("BITSTAMP:ETHUSD", "60",  [f_dir()[1], time_close[1]], lookahead = barmerge.lookahead_on, ignore_invalid_symbol = true, calc_bars_count = 3000)
+[m4d, mt4d] = request.security("BITSTAMP:ETHUSD", "240", [f_dir()[1], time_close[1]], lookahead = barmerge.lookahead_on, ignore_invalid_symbol = true, calc_bars_count = 3000)
+[r1, rt1] = request.security("BITSTAMP:BTCUSD", timeframe.period, [close, time_close], lookahead = barmerge.lookahead_off, ignore_invalid_symbol = true, calc_bars_count = 3000)
+[r2, rt2] = request.security("OANDA:XAUUSD", timeframe.period, [close, time_close], lookahead = barmerge.lookahead_off, ignore_invalid_symbol = true, calc_bars_count = 3000)
+[r3, rt3] = request.security("TVC:DXY", timeframe.period, [close, time_close], lookahead = barmerge.lookahead_off, ignore_invalid_symbol = true, calc_bars_count = 3000)
+[r4, rt4] = request.security("BITSTAMP:ETHUSD", timeframe.period, [close, time_close], lookahead = barmerge.lookahead_off, ignore_invalid_symbol = true, calc_bars_count = 3000)
+[r5, rt5] = request.security(syminfo.tickerid, timeframe.period, [close, time_close], lookahead = barmerge.lookahead_off, ignore_invalid_symbol = true, calc_bars_count = 3000)
+
+// ---------------- T4/T6: allocation logic (pure, scenario-based) ----------------
+// Result codes: 0 allocated, 1 duplicate, 2 tombstoned-burned, 3 overflow->tombstone, 4 saturated
+f_find(string[] ids, string id) =>
+    int found = -1
+    for i = 0 to array.size(ids) - 1
+        if array.get(ids, i) == id
+            found := i
+            break
+    found
+
+f_evictAged(string[] ids, int[] orgs, int[] states, int ctxNow, int window) =>
+    int evicted = 0
+    for i = array.size(ids) - 1 to 0 by -1
+        if array.get(states, i) == 1 and ctxNow - array.get(orgs, i) > window
+            array.remove(ids, i)
+            array.remove(orgs, i)
+            array.remove(states, i)
+            evicted += 1
+    evicted
+
+f_evictTomb(string[] ids, int[] orgs, int ctxNow, int window) =>
+    int evicted = 0
+    for i = array.size(ids) - 1 to 0 by -1
+        if ctxNow - array.get(orgs, i) > window
+            array.remove(ids, i)
+            array.remove(orgs, i)
+            evicted += 1
+    evicted
+
+f_tryAlloc(string[] rIds, int[] rOrgs, int[] rStates, string[] tIds, int[] tOrgs, string id, int orgIdx, int ctxNow, int recCap, int tombCap, int window) =>
+    f_evictAged(rIds, rOrgs, rStates, ctxNow, window)
+    f_evictTomb(tIds, tOrgs, ctxNow, window)
+    int res = 0
+    if f_find(rIds, id) >= 0
+        res := 1
+    else if f_find(tIds, id) >= 0
+        res := 2
+    else if array.size(rIds) < recCap
+        array.push(rIds, id)
+        array.push(rOrgs, orgIdx)
+        array.push(rStates, 0)
+        res := 0
+    else if array.size(tIds) < tombCap
+        array.push(tIds, id)
+        array.push(tOrgs, orgIdx)
+        res := 3
+    else
+        res := 4
+    res
+
+var bool _scenDone = false
+var bool _t4pass = false
+var bool _t6pass = false
+var bool _satSeen = false
+var string _t4detail = "pending"
+var string _t6detail = "pending"
+
+if bar_index == 20 and not _scenDone
+    _scenDone := true
+    // --- T4: same-bar promotions, scrambled input, allocate by TF ascending, cap=2 ---
+    string[] cId = array.from("A30", "A5", "A15")
+    int[] cTf = array.from(1800, 300, 900)
+    for i = 0 to array.size(cId) - 1
+        for j = 0 to array.size(cId) - 2
+            if array.get(cTf, j) > array.get(cTf, j + 1)
+                string _ti = array.get(cId, j)
+                int _tt = array.get(cTf, j)
+                array.set(cId, j, array.get(cId, j + 1))
+                array.set(cTf, j, array.get(cTf, j + 1))
+                array.set(cId, j + 1, _ti)
+                array.set(cTf, j + 1, _tt)
+    string[] r4 = array.new_string()
+    int[] ro4 = array.new_int()
+    int[] rs4 = array.new_int()
+    string[] tb4 = array.new_string()
+    int[] to4 = array.new_int()
+    int _a1 = f_tryAlloc(r4, ro4, rs4, tb4, to4, array.get(cId, 0), 0, 10, 2, 8, 50)
+    int _a2 = f_tryAlloc(r4, ro4, rs4, tb4, to4, array.get(cId, 1), 0, 10, 2, 8, 50)
+    int _a3 = f_tryAlloc(r4, ro4, rs4, tb4, to4, array.get(cId, 2), 0, 10, 2, 8, 50)
+    int _aDup = f_tryAlloc(r4, ro4, rs4, tb4, to4, array.get(cId, 0), 0, 10, 2, 8, 50)
+    _t4pass := _a1 == 0 and _a2 == 0 and _a3 == 3 and _aDup == 1 and array.size(r4) == 2
+    _t4detail := "order=" + array.get(cId, 0) + "," + array.get(cId, 1) + "," + array.get(cId, 2) + " res=" + str.tostring(_a1) + str.tostring(_a2) + str.tostring(_a3) + " dup=" + str.tostring(_aDup)
+    // --- T6: overflow -> tombstone -> evict aged -> allocate new; tombstoned stays burned; saturation ---
+    string[] r6 = array.new_string()
+    int[] ro6 = array.new_int()
+    int[] rs6 = array.new_int()
+    string[] tb6 = array.new_string()
+    int[] to6 = array.new_int()
+    int _r = f_tryAlloc(r6, ro6, rs6, tb6, to6, "S30", 0, 10, 3, 2, 50)
+    _r := f_tryAlloc(r6, ro6, rs6, tb6, to6, "S5", 0, 10, 3, 2, 50)
+    _r := f_tryAlloc(r6, ro6, rs6, tb6, to6, "S15", 0, 10, 3, 2, 50)
+    int _ovf = f_tryAlloc(r6, ro6, rs6, tb6, to6, "S60", 10, 10, 3, 2, 50)
+    int _ovf2 = f_tryAlloc(r6, ro6, rs6, tb6, to6, "S60", 10, 11, 3, 2, 50)
+    int _i30 = f_find(r6, "S30")
+    if _i30 >= 0
+        array.set(rs6, _i30, 1)
+    int _rNew = f_tryAlloc(r6, ro6, rs6, tb6, to6, "S45", 55, 60, 3, 2, 50)
+    int _rBurn = f_tryAlloc(r6, ro6, rs6, tb6, to6, "S60", 10, 60, 3, 2, 50)
+    int _rS1 = f_tryAlloc(r6, ro6, rs6, tb6, to6, "X1", 55, 60, 3, 2, 50)
+    int _rS2 = f_tryAlloc(r6, ro6, rs6, tb6, to6, "X2", 55, 60, 3, 2, 50)
+    _satSeen := _rS2 == 4
+    _t6pass := _ovf == 3 and _ovf2 == 2 and _rNew == 0 and _rBurn == 2 and _rS1 == 3 and _rS2 == 4 and f_find(r6, "S60") < 0 and f_find(r6, "S45") >= 0
+    _t6detail := "ovf=" + str.tostring(_ovf) + "/" + str.tostring(_ovf2) + " new=" + str.tostring(_rNew) + " burn=" + str.tostring(_rBurn) + " sat=" + str.tostring(_rS2)
+
+// ---------------- Display ----------------
+var table _tbl = table.new(position.top_right, 2, 13, bgcolor = color.new(color.black, 20))
+if barstate.islast
+    int _w60 = na(bt60.ctx) or na(bt60.firstIdx) ? na : bt60.ctx - bt60.firstIdx + 1
+    int _wD = na(btD.ctx) or na(btD.firstIdx) ? na : btD.ctx - btD.firstIdx + 1
+    bool _t1a = not na(bt60.age) and not na(bt60.ctx) and not na(bt60.org) and bt60.age == bt60.ctx - bt60.org
+    bool _t1b = not na(_w60) and _w60 <= 3000
+    bool _t1c = not na(_wD) and _wD <= 3000
+    table.cell(_tbl, 0, 0, "PIV T1 boundary 2999/3000/3001", text_size = size.small, text_color = color.white)
+    table.cell(_tbl, 1, 0, _boundaryPass ? "PASS (logic)" : "FAIL", text_size = size.small, text_color = _boundaryPass ? color.lime : color.red)
+    table.cell(_tbl, 0, 1, "T1 60m ctx/org/age/w=" + str.tostring(bt60.ctx) + "/" + str.tostring(bt60.org) + "/" + str.tostring(bt60.age) + "/" + str.tostring(_w60), text_size = size.small, text_color = color.white)
+    table.cell(_tbl, 1, 1, _t1a and _t1b ? "PASS?" : "CHECK", text_size = size.small, text_color = _t1a and _t1b ? color.lime : color.orange)
+    table.cell(_tbl, 0, 2, "T1 D ctx/org/age/w=" + str.tostring(btD.ctx) + "/" + str.tostring(btD.org) + "/" + str.tostring(btD.age) + "/" + str.tostring(_wD), text_size = size.small, text_color = color.white)
+    table.cell(_tbl, 1, 2, _t1c ? "PASS?" : "CHECK", text_size = size.small, text_color = _t1c ? color.lime : color.orange)
+    table.cell(_tbl, 0, 3, "T2 TfState23/HtState9 sample 5m:", text_size = size.small, text_color = color.white)
+    table.cell(_tbl, 1, 3, t5m.trend + " conf=" + str.tostring(t5m.conf) + " eDir=" + str.tostring(t5m.eDir) + " htDir=" + str.tostring(h240.dir), text_size = size.small, text_color = color.white)
+    table.cell(_tbl, 0, 4, "T3 requests=36 elements=57 (12+1+2 UDT + 42 desk)", text_size = size.small, text_color = color.white)
+    table.cell(_tbl, 1, 4, "COUNTED (compile=TV)", text_size = size.small, text_color = color.orange)
+    table.cell(_tbl, 0, 5, "T4 alloc order+dedup: " + _t4detail, text_size = size.small, text_color = color.white)
+    table.cell(_tbl, 1, 5, _t4pass ? "PASS" : "FAIL", text_size = size.small, text_color = _t4pass ? color.lime : color.red)
+    table.cell(_tbl, 0, 6, "T6 overflow/tombstone: " + _t6detail, text_size = size.small, text_color = color.white)
+    table.cell(_tbl, 1, 6, _t6pass ? "PASS" : "FAIL", text_size = size.small, text_color = _t6pass ? color.lime : color.red)
+    table.cell(_tbl, 0, 7, "SATURATION (fail-closed) seen:", text_size = size.small, text_color = color.white)
+    table.cell(_tbl, 1, 7, _satSeen ? "YES" : "no", text_size = size.small, text_color = _satSeen ? color.yellow : color.white)
+    table.cell(_tbl, 0, 8, "T5 reload/replay SetupID stability:", text_size = size.small, text_color = color.white)
+    table.cell(_tbl, 1, 8, "MANUAL (see report)", text_size = size.small, text_color = color.orange)
+    table.cell(_tbl, 0, 9, "Desk sample m1a/r5:", text_size = size.small, text_color = color.white)
+    table.cell(_tbl, 1, 9, str.tostring(m1a) + "/" + str.tostring(r5), text_size = size.small, text_color = color.white)
+    table.cell(_tbl, 0, 10, "Run on 1m chart. T5: note ctx/org/age, reload, compare.", text_size = size.small, text_color = color.gray)
+    table.cell(_tbl, 1, 10, "width>3000 or na = CHECK", text_size = size.small, text_color = color.gray)
