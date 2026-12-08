@@ -42,7 +42,7 @@ class IntegratedV43Checks(unittest.TestCase):
         original, merged = inputs(BASE), inputs(NEW)
         self.assertEqual(original.keys() - merged.keys(), set())
         changed = {'marketMode', 'enableMssCustom', 'structPbBars', 'structMinPbAtr', 'sweepUpdatesTarget',
-                   'confirmOnClose'}
+                   'confirmOnClose', 'fiboAnchorMode'}
         # Intentional recommended-default changes (see FA guide / test_wolf_recommended_defaults.py):
         # TF defaults now target a 1m chart (5/15/60/240) and the HTF fibo lock defaults on.
         default_changed = {'ticker1TFCustom', 'ticker2TFCustom', 'ticker3TFCustom', 'ticker4TFCustom',

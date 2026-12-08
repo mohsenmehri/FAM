@@ -44,6 +44,13 @@ class ReviewFixes(unittest.TestCase):
         self.assertIn('float _tAtHi = fibA1Time + (_winHi - fibA1Price) / _slope', SRC)
         self.assertNotIn('_gP1   = _inWin ? fibA1Price + _slope * (_gT1 - fibA1Time) : fibA1Price', SRC)
 
+    def test_mono_color_wave_mode_reuses_tf_states(self):
+        self.assertIn("'Mono-Color Wave (Auto TF)'", SRC)
+        self.assertIn('var int _monoLatch', SRC)
+        self.assertIn('_fibTimeLocked', SRC)
+        self.assertIn('_mMono1', SRC)
+        self.assertEqual(SRC.count('f_tfState()'), 5)
+
     def test_htf_anchor_search_runs_once_per_anchor(self):
         self.assertNotIn('or na(_htfA1ChartIdx))', SRC)
         self.assertNotIn('or na(_htfA0ChartIdx))', SRC)
