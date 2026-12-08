@@ -3101,7 +3101,8 @@ if isCurrentStructToShow and fibDir != 0 and not na(fibHigh) and not na(fibLow) 
         label.set_text(structureLowLabel, _loTxt)
 
         // Exact anchor segment by time, clipped to the draw window; if the whole leg is
-        // older than the window, the same line is extended across it (dots stay true).
+        // older than the window, the diagonal is stretched across the window between the
+        // anchor prices (like the levels start at the window edge; dots stay true).
         bool _guideOk = showFiboAnchorGuide and not _htfAnchorMissing and not na(fibA1Time) and not na(fibA0Time) and fibA1Time != fibA0Time and not na(fibA1Price) and not na(fibA0Price)
         if _guideOk
             color _a1Col = fibDir == 2 ? color.lime : color.red
@@ -3110,10 +3111,14 @@ if isCurrentStructToShow and fibDir != 0 and not na(fibHigh) and not na(fibLow) 
             int _segLoT  = math.max(math.min(fibA1Time, fibA0Time), _winT)
             int _segHiT  = math.min(math.max(fibA1Time, fibA0Time), time)
             float _slope = (fibA0Price - fibA1Price) / (fibA0Time - fibA1Time)
-            int _gT1     = _segHiT > _segLoT ? _segLoT : _winT
-            int _gT2     = _segHiT > _segLoT ? _segHiT : time
-            float _gP1   = fibA1Price + _slope * (_gT1 - fibA1Time)
-            float _gP2   = fibA1Price + _slope * (_gT2 - fibA1Time)
+            bool _inWin  = _segHiT > _segLoT
+            int _gT1     = _inWin ? _segLoT : _winT
+            int _gT2     = _inWin ? _segHiT : time
+            // Older than the window: stretch between the anchor prices across the window
+            // (like the levels, which start at the window edge). Extrapolating the leg slope
+            // instead would usually leave the visible axis (e.g. rising leg -> off the top).
+            float _gP1   = _inWin ? fibA1Price + _slope * (_gT1 - fibA1Time) : fibA1Price
+            float _gP2   = _inWin ? fibA1Price + _slope * (_gT2 - fibA1Time) : fibA0Price
             line.set_xy1(fiboAnchorLine, _gT1, _gP1)
             line.set_xy2(fiboAnchorLine, _gT2, _gP2)
             line.set_color(fiboAnchorLine, color.new(currentStructColor, 35))
