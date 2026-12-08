@@ -57,6 +57,9 @@ class ReviewFixes(unittest.TestCase):
         self.assertLess(SRC.index('_mMono1] = request.security'), _iMono)
         self.assertLess(SRC.index('_la1 = _tfSec1'), SRC.index('_mMono1] = request.security'))
         self.assertLess(SRC.index('_chartSec = timeframe.in_seconds()'), _iMono)
+        self.assertIn('int _off = bar_index - _to + _k', SRC)
+        self.assertIn('bar_index - _from <= 3000', SRC)
+        self.assertNotIn('close[_bi]', SRC)
 
     def test_htf_anchor_search_runs_once_per_anchor(self):
         self.assertNotIn('or na(_htfA1ChartIdx))', SRC)
