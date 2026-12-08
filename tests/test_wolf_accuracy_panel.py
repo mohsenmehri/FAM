@@ -138,6 +138,8 @@ class AccuracyPanelChecks(unittest.TestCase):
         self.assertIn('deskStreak >= deskConfirmBars and _deskRiskOk', S)
         self.assertIn('_deskRiskLong * deskTP1Mult', S)
         self.assertIn('Risk too large • confirmation rejected', S)
+        self.assertNotIn('? :', S)
+        self.assertIn('deskDataOkClosed ? color.rgb(180, 30, 50) : deskState == 0', S)
 
     def test_no_new_request_security_sites(self):
         self.assertEqual(len(re.findall(r'\brequest\.security\(', S)), 26)
