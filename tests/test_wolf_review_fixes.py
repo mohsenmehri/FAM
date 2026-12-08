@@ -64,6 +64,9 @@ class ReviewFixes(unittest.TestCase):
         self.assertIn("_tfSec1 > _chartSec ? ticker1TFCustom : timeframe.period, f_tfState()", SRC)
         self.assertIn("180 > _chartSec ? '3' : timeframe.period, f_tfState()", SRC)
         self.assertIn("_htfSwSec > _htfChartSec ? htfSwingTF : timeframe.period, f_htfSwingState()", SRC)
+        # Fixed-length contexts: identical TF history on every chart TF,
+        # so mono results (e.g. [1D] fib) are consistent across charts.
+        self.assertEqual(SRC.count('calc_bars_count = 3000'), 27)
         self.assertEqual(SRC.count('f_tfState(), lookahead = barmerge.lookahead_off'), 6)
         self.assertIn('_monoLatch <= 21', SRC)
         self.assertIn('for _mi = 1 to 21', SRC)
