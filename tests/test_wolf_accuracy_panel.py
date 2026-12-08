@@ -100,7 +100,7 @@ class AccuracyPanelChecks(unittest.TestCase):
         self.assertIn('ANCHOR_SEARCH_BARS = 3000', S)
         self.assertIn('int _lim = math.min(bar_index, ANCHOR_SEARCH_BARS)', S)
         self.assertIn('line.set_xy1(fiboAnchorLine, _gT1, _gP1)', S)
-        self.assertIn('_inWin ? fibA1Price + _slope * (_gT1 - fibA1Time) : fibA1Price', S)
+        self.assertIn('float _gP1   = fibA1Price + _slope * (_gT1 - fibA1Time)', S)
         self.assertIn('label.set_xy(fiboAnchor1Dot, fibA1Time, fibA1Price)', S)
         self.assertIn('fibA1Time   := _htfStrongT', S)
         self.assertIn('_htfAnchorMissing = _htfLockActive and (fibDir == 0 or na(fibA1Time)', S)
