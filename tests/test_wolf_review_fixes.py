@@ -111,7 +111,7 @@ class ReviewFixes(unittest.TestCase):
         self.assertIn("marketMode != 'Auto' or _autoGold or _autoCrypto", SRC)
 
     def test_table_lifecycle_and_collision_guard(self):
-        self.assertIn('table.delete(tableInfo1)', SRC)
+        self.assertNotIn('tableInfo1', SRC)
         self.assertIn('table.delete(violetMatrix)', SRC)
         self.assertIn('deskPos == pos1 and Stable1', SRC)
 

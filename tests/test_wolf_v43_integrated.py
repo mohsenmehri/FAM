@@ -40,7 +40,10 @@ def _norm(x):
 class IntegratedV43Checks(unittest.TestCase):
     def test_original_inputs_retained_with_documented_label_and_tooltip_changes(self):
         original, merged = inputs(BASE), inputs(NEW)
-        self.assertEqual(original.keys() - merged.keys(), set())
+        # sepColor/displayMode were dead inputs (only used by the removed
+        # Original v4.3 style / never read); deleted for CE10117 headroom.
+        removed_dead_inputs = {'sepColor', 'displayMode'}
+        self.assertEqual(original.keys() - merged.keys(), removed_dead_inputs)
         changed = {'marketMode', 'enableMssCustom', 'structPbBars', 'structMinPbAtr', 'sweepUpdatesTarget',
                    'confirmOnClose'}
         # Intentional recommended-default changes (see FA guide / test_wolf_recommended_defaults.py):
@@ -49,6 +52,8 @@ class IntegratedV43Checks(unittest.TestCase):
         default_changed = {'ticker1TFCustom', 'ticker2TFCustom', 'ticker3TFCustom', 'ticker4TFCustom',
                            'htfSwingLock', 'fiboAnchorMode'}
         for name, value in original.items():
+            if name in removed_dead_inputs:
+                continue
             if name not in changed and name not in default_changed:
                 self.assertEqual(_norm(merged[name]), _norm(value), name)
         for name in changed - {'marketMode'}:
@@ -76,7 +81,7 @@ class IntegratedV43Checks(unittest.TestCase):
     def test_modern_layout_and_data_guards(self):
         self.assertIn("deskPosInput = input.string('Bottom Left'", NEW)
         self.assertIn("matrixStyle = input.string('Violet Emerald'", NEW)
-        self.assertIn("matrixStyle == 'Original v4.3'", NEW)
+        self.assertNotIn("matrixStyle == 'Original v4.3'", NEW)
         self.assertIn("posInput1   = input.string('Bottom Right'", NEW)
         self.assertIn('deskPos == pos1 and Stable1', NEW)
         self.assertIn('table.new(pos1, 6, 8', NEW)
@@ -85,7 +90,7 @@ class IntegratedV43Checks(unittest.TestCase):
         self.assertIn('_matrixReady1 = _deskMarketOk and _matrixHigher1', NEW)
         self.assertIn('_matrixReady4 = _deskMarketOk and _matrixHigher4', NEW)
         self.assertIn('_matrixHigher4 = not na(_chartSec) and not na(_tfSec4)', NEW)
-        self.assertLess(NEW.index('_aTf'), NEW.index("if shouldRender and Stable1 and matrixStyle == 'Violet Emerald'"))
+        self.assertNotIn('_aTf', NEW)
         self.assertIn('"TF≤CHART"', NEW)
 
     def test_desk_cell_does_not_use_reserved_text_parameter(self):

@@ -17,7 +17,7 @@ class AccuracyPanelChecks(unittest.TestCase):
         self.assertNotIn('"Short " + str.tostring(_sb, "#.#") + "%"', S)
         self.assertNotIn('"L" + str.tostring(_lb, "#.#") + "%"', S)
         self.assertNotIn('"N50%"', S)
-        self.assertIn('"Neutral 50"', S)
+        self.assertIn('"NEUTRAL idx 50"', S)
         self.assertIn('"LONG idx "', S)
 
     def test_trend_confidence_not_hyped_as_score(self):
@@ -27,14 +27,12 @@ class AccuracyPanelChecks(unittest.TestCase):
         self.assertIn('idx≠win%', S)
 
     def test_mixed_direction_never_rendered_as_bear_or_weak(self):
+        # Original-style direction label helpers were removed with that table
+        # style (CE10117); the desk now renders direction via f_deskStatus,
+        # where 0 (mixed/unknown) is "MIXED", never DOWN/Bear/Weak.
         for helper in ('f_dirBullBear', 'f_dirInv', 'f_dirDxy', 'f_dirY10', 'f_dirVix'):
-            self.assertIn(helper, S)
-        self.assertIn('_d == -1 ? "Bear 🔴" : "— ?"', S)
-        self.assertIn('_d == -1 ? "Weak 🟢" : "— ?"', S)
-        # TF labels are built from the three-state direction, not the boolean up-flag.
-        self.assertIn('btcd_tf1 = f_dirBullBear(_md2_1)', S)
-        self.assertIn('usdtd_tf4 = f_dirInv(_md3_4)', S)
-        self.assertIn('dxy_cur = f_dirDxy(_deskDir1)', S)
+            self.assertNotIn(helper, S)
+        self.assertIn('direction == -1 ? "DOWN" : "MIXED"', S)
         self.assertNotIn('f_bullBear(slot', S)
         self.assertNotIn('f_dxyLbl(slot', S)
 
@@ -152,8 +150,9 @@ class AccuracyPanelChecks(unittest.TestCase):
         self.assertIn('_regimeVolatile =', S)
         self.assertIn('range: reversals only', S)
 
-    def test_conf_array_is_int(self):
-        self.assertIn('int[]  _aCONF', S)
+    def test_original_conf_array_removed(self):
+        # _aCONF existed only for the removed Original v4.3 table style.
+        self.assertNotIn('_aCONF', S)
         self.assertNotIn('float[]  _aCONF', S)
 
     def test_ignore_macro_early_kinds_and_legacy_vol_gate(self):
