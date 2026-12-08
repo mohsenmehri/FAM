@@ -76,6 +76,11 @@ class WolfV44MTFFibTests(unittest.TestCase):
         self.assertIn('·RUN', SRC)
         self.assertIn('"FIB SRC"', SRC)
         self.assertIn('_fibPanelTxt', SRC)
+        self.assertIn('_lab + "✓"', SRC)
+        self.assertIn('_lab + "✗"', SRC)
+        self.assertNotIn('" Valid"', SRC)
+        self.assertNotIn('" Invalid"', SRC)
+        self.assertNotIn('" VALID "', SRC)
         self.assertIn('_fibReason := _srcRung >= 0 ? _chain : "— none valid"', SRC)
 
     def test_no_lower_tf_on_higher_chart(self):
