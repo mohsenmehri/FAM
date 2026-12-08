@@ -84,6 +84,48 @@ class WolfV44MTFFibTests(unittest.TestCase):
         self.assertIn('180 >= _chartSec', SRC)
         self.assertIn('604800 >= _chartSec', SRC)
 
+    def test_d5_confirmed_leg_requires_explicit_direction_match(self):
+        self.assertIn('bool _dOk0 = _confDir1 != 0 and _chartDir1 == _confDir1', SRC)
+        self.assertIn('bool _dOk = _cdir != 0 and _tcur == _cdir', SRC)
+        self.assertNotIn('_tcur == 0 or _tcur == _cdir', SRC)
+        self.assertNotIn('_chartDir1 == 0 or _chartDir1 == _confDir1', SRC)
+
+    def test_d5_direction_truth_table(self):
+        # Mirror of f_rungValid (TF-rung branch) after the D5 correction.
+        def rung_valid(cur_ok, conf_ok, cdir, tcur):
+            d_ok = (cdir != 0) and (tcur == cdir)
+            return cur_ok or (conf_ok and d_ok)
+        # Current direction undefined (0): confirmed leg must NOT validate.
+        self.assertFalse(rung_valid(False, True, 2, 0))
+        self.assertFalse(rung_valid(False, True, 1, 0))
+        # Opposite directions: invalid.
+        self.assertFalse(rung_valid(False, True, 2, 1))
+        self.assertFalse(rung_valid(False, True, 1, 2))
+        # Same non-zero direction: confirmed leg can validate the rung.
+        self.assertTrue(rung_valid(False, True, 2, 2))
+        self.assertTrue(rung_valid(False, True, 1, 1))
+        # Zero confirmed direction never validates via the confirmed leg.
+        self.assertFalse(rung_valid(False, True, 0, 0))
+        # A valid current leg stands alone regardless of the confirmed leg.
+        self.assertTrue(rung_valid(True, False, 0, 0))
+
+    def test_fixed_contexts_lookahead_on_uniform_confirmation(self):
+        # f_tfState returns only [1]-shifted values, so lookahead_on aligns
+        # every TF context to "state as of last closed TF bar" - the same
+        # effective confirmation point as slot contexts and the [1] chart rung.
+        self.assertEqual(SRC.count('lookahead = barmerge.lookahead_on, calc_bars_count = 3000'), 8)
+        self.assertEqual(SRC.count('lookahead = barmerge.lookahead_off, calc_bars_count = 3000'), 0)
+
+    def test_anchor_transfer_uses_context_values_unchanged(self):
+        # Anchor prices/times come from the source-TF context tuple, never
+        # recomputed from chart candles; the chart bar is resolved by time.
+        self.assertIn('array.get(_mTST, _ti)', SRC)
+        self.assertIn('array.get(_mTLT, _ti)', SRC)
+        self.assertIn('array.get(_mTSP, _ti)', SRC)
+        self.assertIn('array.get(_mTLP, _ti)', SRC)
+        self.assertIn('f_findHtfAnchorBar(fibA1Time', SRC)
+        self.assertIn('f_findHtfAnchorBar(fibA0Time', SRC)
+
 
 if __name__ == '__main__':
     unittest.main()
