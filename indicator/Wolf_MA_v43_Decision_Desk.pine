@@ -1558,6 +1558,19 @@ f_monoBetween(int _dir, int _from, int _to) =>
                 break
     _ok
 
+f_monoRunStart(int _dir, int _legIdx) =>
+    int _s = _legIdx
+    if _dir != 0 and _legIdx >= 0 and _legIdx <= bar_index
+        for _k = 1 to 500
+            int _idx = _legIdx - _k
+            if _idx < 0 or bar_index - _idx > 3000
+                break
+            int _off = bar_index - _idx
+            if na(close[_off]) or (_dir == 2 ? close[_off] < open[_off] : close[_off] > open[_off])
+                break
+            _s := _idx
+    _s
+
 f_monoState() =>
     float _ph = ta.pivothigh(high, _effSwPivL, _effSwPivR)
     float _pl = ta.pivotlow(low, _effSwPivL, _effSwPivR)
@@ -1615,6 +1628,20 @@ f_monoState() =>
         _lI := bar_index - _effSwPivR
     bool _mn = f_monoBetween(_dir, math.min(_oI, _lI), math.max(_oI, _lI))
     bool _cm = f_monoBetween(_cD, math.min(_cOI, _cLI), math.max(_cOI, _cLI))
+    if not _mn and _dir != 0 and not na(_oP) and not na(_lP) and _lI > _oI and bar_index - _lI <= 3000
+        int _rs = f_monoRunStart(_dir, _lI)
+        float _rx = _dir == 2 ? low[bar_index - _rs] : high[bar_index - _rs]
+        if _lI - _rs >= 2 and _rs > _oI and math.abs(_lP - _rx) >= 0.5 * math.abs(_lP - _oP)
+            _mn := true
+            _oP := _rx
+            _oI := _rs
+    if not _cm and _cD != 0 and not na(_cOP) and not na(_cLP) and _cLI > _cOI and bar_index - _cLI <= 3000
+        int _rs2 = f_monoRunStart(_cD, _cLI)
+        float _rx2 = _cD == 2 ? low[bar_index - _rs2] : high[bar_index - _rs2]
+        if _cLI - _rs2 >= 2 and _rs2 > _cOI and math.abs(_cLP - _rx2) >= 0.5 * math.abs(_cLP - _cOP)
+            _cm := true
+            _cOP := _rx2
+            _cOI := _rs2
     int _sT = _dir != 0 and _oI >= 0 and _oI <= bar_index and bar_index - _oI <= 3000 ? time[bar_index - _oI] : na
     int _lT = _dir != 0 and _lI >= 0 and _lI <= bar_index and bar_index - _lI <= 3000 ? time[bar_index - _lI] : na
     int _csT = _cD != 0 and _cOI >= 0 and _cOI <= bar_index and bar_index - _cOI <= 3000 ? time[bar_index - _cOI] : na
@@ -1715,7 +1742,16 @@ f_tfState() =>
          _dispB, _dispS, _dRatio, _lsh, _lsl, _upStr, _dnStr)
 
     bool _mono = f_monoBetween(_sDir, math.min(_tfSi, _tfLi), math.max(_tfSi, _tfLi))
-    int _mxST = _sDir != 0 and _tfSi >= 0 and _tfSi <= bar_index ? time[bar_index - _tfSi] : na
+    int _oSi = _tfSi
+    float _oSP = _tfSP
+    if not _mono and _sDir != 0 and not na(_tfSP) and not na(_tfLP) and _tfLi > _tfSi and bar_index - _tfLi <= 3000
+        int _rs = f_monoRunStart(_sDir, _tfLi)
+        float _rx = _sDir == 2 ? low[bar_index - _rs] : high[bar_index - _rs]
+        if _tfLi - _rs >= 2 and _rs > _tfSi and math.abs(_tfLP - _rx) >= 0.5 * math.abs(_tfLP - _tfSP)
+            _mono := true
+            _oSi := _rs
+            _oSP := _rx
+    int _mxST = _sDir != 0 and _oSi >= 0 and _oSi <= bar_index ? time[bar_index - _oSi] : na
     int _mxLT = _sDir != 0 and _tfLi >= 0 and _tfLi <= bar_index ? time[bar_index - _tfLi] : na
     var float _cfSP = na
     var int _cfSi = 0
@@ -1729,13 +1765,22 @@ f_tfState() =>
         _cfLP := _tfBT
         _cfLi := _tfBTi
     bool _cfMono = f_monoBetween(_cfDir, math.min(_cfSi, _cfLi), math.max(_cfSi, _cfLi))
-    int _cfST = _cfDir != 0 and _cfSi >= 0 and _cfSi <= bar_index ? time[bar_index - _cfSi] : na
+    int _cfOSi = _cfSi
+    float _cfOSP = _cfSP
+    if not _cfMono and _cfDir != 0 and not na(_cfSP) and not na(_cfLP) and _cfLi > _cfSi and bar_index - _cfLi <= 3000
+        int _rs2 = f_monoRunStart(_cfDir, _cfLi)
+        float _rx2 = _cfDir == 2 ? low[bar_index - _rs2] : high[bar_index - _rs2]
+        if _cfLi - _rs2 >= 2 and _rs2 > _cfSi and math.abs(_cfLP - _rx2) >= 0.5 * math.abs(_cfLP - _cfSP)
+            _cfMono := true
+            _cfOSi := _rs2
+            _cfOSP := _rx2
+    int _cfST = _cfDir != 0 and _cfOSi >= 0 and _cfOSi <= bar_index ? time[bar_index - _cfOSi] : na
     int _cfLT = _cfDir != 0 and _cfLi >= 0 and _cfLi <= bar_index ? time[bar_index - _cfLi] : na
 
     int _alLBase = ((_trend == "Bull" or _sbsT) ? 1 : 0) + (_lsl ? 1 : 0) + (_dispB ? 1 : 0)
     int _alSBase = ((_trend == "Bear" or _sbrsT) ? 1 : 0) + (_lsh ? 1 : 0) + (_dispS ? 1 : 0)
 
-    [_trend[1], math.round(_conf[1]), _techRaw[1], _alLBase[1], _alSBase[1], _sDir[1], _tfSP[1], _tfLP[1], _mxST[1], _mxLT[1], _mono[1], _cfDir[1], _cfSP[1], _cfLP[1], _cfST[1], _cfLT[1], _cfMono[1]]
+    [_trend[1], math.round(_conf[1]), _techRaw[1], _alLBase[1], _alSBase[1], _sDir[1], _oSP[1], _tfLP[1], _mxST[1], _mxLT[1], _mono[1], _cfDir[1], _cfOSP[1], _cfLP[1], _cfST[1], _cfLT[1], _cfMono[1]]
 
 f_htfSwingState() =>
     _hAtr  = ta.atr(atrLen)
@@ -2181,7 +2226,15 @@ _la4 = _tfSec4 > _chartSec ? barmerge.lookahead_on : barmerge.lookahead_off
 
 if _effFibMode == 'Mono-Color Wave (Auto TF)'
     bool _mOk0 = f_monoBetween(_cDir, math.min(_cStrongIdx, _cLegIdx), math.max(_cStrongIdx, _cLegIdx)) and not na(_cStrongP) and not na(_cLegP)
+    int _run0Idx = _cDir != 0 and not na(_cLegP) ? f_monoRunStart(_cDir, _cLegIdx) : 0
+    float _run0Px = _run0Idx >= 0 and _run0Idx <= bar_index and bar_index - _run0Idx <= 3000 ? (_cDir == 2 ? low[bar_index - _run0Idx] : high[bar_index - _run0Idx]) : na
+    bool _run0Ok = not _mOk0 and not na(_run0Px) and _cDir != 0 and not na(_cStrongP) and not na(_cLegP) and _cLegIdx - _run0Idx >= 2 and _run0Idx > _cStrongIdx and bar_index - _cLegIdx <= 3000 and math.abs(_cLegP - _run0Px) >= 0.5 * math.abs(_cLegP - _cStrongP)
+    _mOk0 := _mOk0 or _run0Ok
     bool _mOkC0 = f_monoBetween(_confFibDir, math.min(_confStrongIdx, _confWeakIdx), math.max(_confStrongIdx, _confWeakIdx)) and not na(_confStrongP) and not na(_confWeakP)
+    int _runC0Idx = _confFibDir != 0 and not na(_confWeakP) ? f_monoRunStart(_confFibDir, _confWeakIdx) : 0
+    float _runC0Px = _runC0Idx >= 0 and _runC0Idx <= bar_index and bar_index - _runC0Idx <= 3000 ? (_confFibDir == 2 ? low[bar_index - _runC0Idx] : high[bar_index - _runC0Idx]) : na
+    bool _runC0Ok = not _mOkC0 and not na(_runC0Px) and _confFibDir != 0 and not na(_confStrongP) and not na(_confWeakP) and _confWeakIdx - _runC0Idx >= 2 and _runC0Idx > _confStrongIdx and bar_index - _confWeakIdx <= 3000 and math.abs(_confWeakP - _runC0Px) >= 0.5 * math.abs(_confWeakP - _confStrongP)
+    _mOkC0 := _mOkC0 or _runC0Ok
     _mOkAll = array.from(_mOk0, _mOkC0, _m3Mn and _m3Dir != 0 and 180 > _chartSec, _c3Mn and _c3Dir != 0 and 180 > _chartSec, _mMono1 and _mDir1 != 0 and _tfSec1 > _chartSec, _cfMono1 and _cfDir1 != 0 and _tfSec1 > _chartSec, _mMono2 and _mDir2 != 0 and _tfSec2 > _chartSec, _cfMono2 and _cfDir2 != 0 and _tfSec2 > _chartSec, _m30Mn and _m30Dir != 0 and 1800 > _chartSec, _c30Mn and _c30Dir != 0 and 1800 > _chartSec, _mMono3 and _mDir3 != 0 and _tfSec3 > _chartSec, _cfMono3 and _cfDir3 != 0 and _tfSec3 > _chartSec, _m2HMn and _m2HDir != 0 and 7200 > _chartSec, _c2HMn and _c2HDir != 0 and 7200 > _chartSec, _m3HMn and _m3HDir != 0 and 10800 > _chartSec, _c3HMn and _c3HDir != 0 and 10800 > _chartSec, _mMono4 and _mDir4 != 0 and _tfSec4 > _chartSec, _cfMono4 and _cfDir4 != 0 and _tfSec4 > _chartSec, _m12HMn and _m12HDir != 0 and 43200 > _chartSec, _c12HMn and _c12HDir != 0 and 43200 > _chartSec, _m1DMn and _m1DDir != 0 and 86400 > _chartSec, _c1DMn and _c1DDir != 0 and 86400 > _chartSec)
     if not (_monoLatch >= 0 and _monoLatch <= 21 ? array.get(_mOkAll, _monoLatch) : false)
         _monoLatch := _mOk0 ? 0 : -1
@@ -2207,15 +2260,33 @@ if _effFibMode == 'Mono-Color Wave (Auto TF)'
         fibA1Price := _mdir == 2 ? _lo : _hi
         fibA0Price := _mdir == 2 ? _hi : _lo
         if _monoLatch == 0
-            fibA1Idx   := _cStrongIdx
-            fibA0Idx   := _cLegIdx
+            if _run0Ok
+                fibA1Idx    := _run0Idx
+                fibA1Price  := _run0Px
+                fibA0Idx    := _cLegIdx
+                fibA0Price  := _cLegP
+                fibHigh     := math.max(_run0Px, _cLegP)
+                fibLow      := math.min(_run0Px, _cLegP)
+                fibTfSuffix := ' [mono:run]'
+            else
+                fibA1Idx   := _cStrongIdx
+                fibA0Idx   := _cLegIdx
+                fibTfSuffix := ' [mono:chart]'
             fibTipConf := _cWeakConf
-            fibTfSuffix := ' [mono:chart]'
         else if _monoLatch == 1
-            fibA1Idx   := _confStrongIdx
-            fibA0Idx   := _confWeakIdx
+            if _runC0Ok
+                fibA1Idx    := _runC0Idx
+                fibA1Price  := _runC0Px
+                fibA0Idx    := _confWeakIdx
+                fibA0Price  := _confWeakP
+                fibHigh     := math.max(_runC0Px, _confWeakP)
+                fibLow      := math.min(_runC0Px, _confWeakP)
+                fibTfSuffix := ' [mono:run]'
+            else
+                fibA1Idx   := _confStrongIdx
+                fibA0Idx   := _confWeakIdx
+                fibTfSuffix := ' [mono:conf]'
             fibTipConf := true
-            fibTfSuffix := ' [mono:conf]'
         else
             fibA1Time  := array.get(_mTST, _ti)
             fibA0Time  := array.get(_mTLT, _ti)

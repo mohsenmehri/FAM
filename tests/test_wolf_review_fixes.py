@@ -86,6 +86,13 @@ class ReviewFixes(unittest.TestCase):
         self.assertNotIn('_monoLatch := 0', SRC)
         self.assertIn('_monoLatch >= 0 and _hi > _lo', SRC)
         self.assertIn("fibTfSuffix := ' [mono:conf]'", SRC)
+        # Mono-run fallback: suffix run ending at leg end can become the wave
+        # (e.g. consolidation-top -> drop-low manual wave) when the structure
+        # leg is mixed, provided the run covers >= 50% of the leg range.
+        self.assertIn('f_monoRunStart', SRC)
+        self.assertIn("[mono:run]", SRC)
+        self.assertIn('_run0Ok', SRC)
+        self.assertIn('>= 0.5 * math.abs(_cLegP - _cStrongP)', SRC)
 
     def test_htf_anchor_search_runs_once_per_anchor(self):
         self.assertNotIn('or na(_htfA1ChartIdx))', SRC)
