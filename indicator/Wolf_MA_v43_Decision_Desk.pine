@@ -3,6 +3,11 @@
 indicator('Wolf M-A v4.3 | Decision Desk', overlay = true, max_bars_back = 3000,
      max_lines_count = 500, max_labels_count = 500, max_boxes_count = 500,
      dynamic_requests = false)
+_pcMut = color.rgb(160, 160, 180)
+_pcOrng = color.rgb(255, 165, 0)
+_pcGrn = color.rgb(0, 230, 80)
+_pcRed = color.rgb(255, 65, 65)
+_pcRose = color.rgb(239, 109, 125)
 
 marketMode  = input.string('Auto', 'Market Mode', options = ['Auto', 'Crypto', 'Gold/Forex'], group = 'Market Selection')
 _autoTicker = str.upper(syminfo.ticker)
@@ -60,8 +65,8 @@ _nameTxtEff  = _isLight ? color.rgb(60, 50, 90) : nameTxt
 _cellBgEff   = _isLight ? color.rgb(250, 250, 252) : cellBg
 _cellAltEff  = _isLight ? color.rgb(238, 238, 245) : color.rgb(24, 26, 36)
 sepColor    = input.color(color.rgb(80,80,100),  'Separator Color',         group = 'Table')
-textColorl  = input.color(color.rgb(0,230,80),   'Long Color',              group = 'Table')
-textColors  = input.color(color.rgb(255,65,65),  'Short Color',             group = 'Table')
+textColorl  = input.color(color.rgb(0, 230, 80),   'Long Color',              group = 'Table')
+textColors  = input.color(color.rgb(255, 65, 65),  'Short Color',             group = 'Table')
 
 ob_length     = input.int(5,   'Volume Pivot Length', maxval = 200,               group = 'Order Block')
 bull_ext_last = input.int(3,   'Bullish OB',            group = 'Order Block')
@@ -86,6 +91,9 @@ MAX_FVG_CNT   = 20
 
 getLineStyle(lineOption) =>
     lineOption == '┈' ? line.style_dotted : lineOption == '╌' ? line.style_dashed : line.style_solid
+
+f_px(float v) =>
+    f_px(v)
 
 emaFastLen     = input.int(20, 'EMA Fast',           group = 'Trend Engine', maxval = 500)
 emaSlowLen     = input.int(50, 'EMA Slow',           group = 'Trend Engine', maxval = 500)
@@ -2074,7 +2082,7 @@ if _effShowAtrZz and _azNewConf != 0 and not na(_azConfH) and not na(_azConfL)
         float _dotY = _azNewConf == 1 ? low : high
         array.push(atrZzDots, label.new(bar_index, _dotY, text = '●', style = label.style_none,
              textcolor = _azNewConf == 1 ? color.new(#EF5350, 15) : color.new(#26A69A, 15), size = size.tiny,
-             tooltip = (_azNewConf == 1 ? 'ATR ZigZag High Confirmed: ' + str.tostring(_azConfH, format.mintick) : 'ATR ZigZag Low Confirmed: ' + str.tostring(_azConfL, format.mintick))))
+             tooltip = (_azNewConf == 1 ? 'ATR ZigZag High Confirmed: ' + f_px(_azConfH) : 'ATR ZigZag Low Confirmed: ' + f_px(_azConfL))))
 
 if _effShowAtrZz and _azDir != 0 and not na(_azExtP) and ((_azDir == 2 and not na(_azConfL)) or (_azDir == 1 and not na(_azConfH)))
     int   _lx1 = f_clampDrawIdx(_azDir == 2 ? _azConfLi : _azConfHi)
@@ -2450,7 +2458,7 @@ f_biasText(_lb, _sb) =>
         "Neutral 50"
 
 f_biasColor(_lb, _sb) =>
-    (na(_lb) or na(_sb) or _lb == _sb) ? color.rgb(160, 160, 180) : _lb > _sb ? textColorl : textColors
+    (na(_lb) or na(_sb) or _lb == _sb) ? _pcMut : _lb > _sb ? textColorl : textColors
 
 _setupBullCont   = trendState == "Bull"       and isDiscount  and (liqSweepLow  or fvgBullBiasRaw) and confidenceIndex >= 60 and _macroAllowLong_cur
 _setupBearCont   = trendState == "Bear"       and isPremium   and (liqSweepHigh or fvgBearBiasRaw) and confidenceIndex >= 60 and _macroAllowShort_cur
@@ -2534,7 +2542,7 @@ CONF_MACRO   = 18.0
 
 f_getSignalFinal(_trend, _lb, _sb, _conf, _macro, _alCnt, _alCntB, _htfConflict, _htfAligned, _isGold, _isBtcSym) =>
     string signal      = "⚪ WAIT"
-    color  signalColor = color.rgb(160, 160, 180)
+    color  signalColor = _pcMut
     color  signalBg    = color.rgb(40,  40,  50)
 
     float _lbEff       = nz(_lb, 50.0)
@@ -2623,7 +2631,7 @@ f_getSignalFinal(_trend, _lb, _sb, _conf, _macro, _alCnt, _alCntB, _htfConflict,
             signalBg    := color.rgb(60, 30, 0)
         else
             signal      := "⚠️ CONFLICT"
-            signalColor := color.rgb(255, 165, 0)
+            signalColor := _pcOrng
             signalBg    := color.rgb(55, 35, 0)
     else
         if _net >= NET_STRONG
@@ -2665,7 +2673,7 @@ f_overallRecommendationCrypto() =>
     int defCount  = f_countMacro(macro_tf1, macro_tf2, macro_tf3, macro_tf4, macro_cur, "DefensiveBTC")
 
     string rec      = "⚖️ Neutral"
-    color  recColor = color.rgb(160, 160, 180)
+    color  recColor = _pcMut
     if riskCount >= 3
         rec      := "❌ Risk Off"
         recColor := textColors
@@ -2674,7 +2682,7 @@ f_overallRecommendationCrypto() =>
         recColor := textColorl
     else if btcCount >= 3 and nz(lb_cur, 50.0) >= 55
         rec      := "✅ BTC Strong"
-        recColor := color.rgb(255, 165, 0)
+        recColor := _pcOrng
     else if defCount >= 2 and nz(lb_cur, 50.0) >= 50
         rec      := "🛡️ Defensive"
         recColor := color.rgb(100, 149, 237)
@@ -2694,7 +2702,7 @@ f_overallRecommendationGold() =>
     int tightUsdCount    = f_countMacro(macro_tf1, macro_tf2, macro_tf3, macro_tf4, macro_cur, "TightUSD")
 
     string rec      = "⚖️ Neutral"
-    color  recColor = color.rgb(160, 160, 180)
+    color  recColor = _pcMut
     float _lbG = nz(lb_cur, 50.0)
     float _sbG = nz(sb_cur, 50.0)
     if tightUsdCount >= 3
@@ -2708,7 +2716,7 @@ f_overallRecommendationGold() =>
         recColor := color.rgb(100, 200, 100)
     else if inflationCount >= 2 and _lbG >= 58
         rec      := "✅ Inflation"
-        recColor := color.rgb(255, 165, 0)
+        recColor := _pcOrng
     else if dollarCount >= 2
         rec      := "✅ Dollar↓"
         recColor := textColorl
@@ -2755,11 +2763,11 @@ f_drawFiboLines(startIdx) =>
                 bool _labelOk = true
                 if fibAvoidOverlap and array.size(_shownPrices) > 0
                     for _pi = 0 to array.size(_shownPrices) - 1
-                        if math.abs(_prc - array.get(_shownPrices, _pi)) < nz(atrValue, 0.0) * fibLabelSpacing
+                        if math.abs(_prc - array.get(_shownPrices, _pi)) < nz(atrValue) * fibLabelSpacing
                             _labelOk := false
                 label.set_xy(_lb2, bar_index + nn, _prc)
                 label.set_size(_lb2, size.tiny)
-                label.set_text(_lb2, _labelOk ? str.tostring(_lvl) + "  " + str.tostring(_prc, format.mintick) : "")
+                label.set_text(_lb2, _labelOk ? str.tostring(_lvl) + "  " + f_px(_prc) : "")
                 label.set_textcolor(_lb2, _clr)
                 if _labelOk
                     array.push(_shownPrices, _prc)
@@ -2790,8 +2798,8 @@ if isCurrentStructToShow and fibDir != 0 and not na(fibHigh) and not na(fibLow) 
     int _safeLoX   = fibDir == 2 ? _safeA1X : _safeA0X
     int startIdx   = math.min(_safeA1X, _safeA0X)
     string _tipTag = fibTipConf ? '0.0 ✓' : '0.0'
-    string _hiTxt  = (fibDir == 1 ? '1.0 ★' : _tipTag) + fibTfSuffix + ' (' + str.tostring(fibHigh, format.mintick) + ')'
-    string _loTxt  = (fibDir == 2 ? '1.0 ★' : _tipTag) + fibTfSuffix + ' (' + str.tostring(fibLow,  format.mintick) + ')'
+    string _hiTxt  = (fibDir == 1 ? '1.0 ★' : _tipTag) + fibTfSuffix + ' (' + f_px(fibHigh) + ')'
+    string _loTxt  = (fibDir == 2 ? '1.0 ★' : _tipTag) + fibTfSuffix + ' (' + f_px(fibLow) + ')'
 
     if structureChanged or barstate.islast
         line.set_xy1(structureHighLine, _safeHiX, fibHigh)
@@ -3068,16 +3076,16 @@ f_getAltStatusGold(_r) =>
      _r == "TightUSD"   ? "Bear 🔴"  : "Neutral ⚪"
 
 f_getRegimeColorCrypto(_r) =>
-    _r == "AltSeason"    ? color.rgb(0,230,80)   :
-     _r == "BTCSeason"   ? color.rgb(255,165,0)  :
-     _r == "RiskOff"     ? color.rgb(255,65,65)  :
-     _r == "DefensiveBTC"? color.rgb(100,149,237): color.rgb(160,160,180)
+    _r == "AltSeason"    ? _pcGrn   :
+     _r == "BTCSeason"   ? _pcOrng  :
+     _r == "RiskOff"     ? _pcRed  :
+     _r == "DefensiveBTC"? color.rgb(100,149,237): _pcMut
 
 f_getRegimeColorGold(_r) =>
-    _r == "RiskOff"   ? color.rgb(0,230,80)   :
-     _r == "Inflation" ? color.rgb(255,165,0)  :
+    _r == "RiskOff"   ? _pcGrn   :
+     _r == "Inflation" ? _pcOrng  :
      _r == "Dollar↓"  ? color.rgb(100,200,100):
-     _r == "TightUSD"   ? color.rgb(255,65,65)  : color.rgb(160,160,180)
+     _r == "TightUSD"   ? _pcRed  : _pcMut
 
 f_getMacroTextCrypto(_r) =>
     _r == "AltSeason"    ? "AltSeason ✅"  :
@@ -3094,8 +3102,8 @@ f_getMacroTextGold(_r) =>
 getTrendColor(_tv) =>
     _tv == "Bull"        ? textColorl           :
      _tv == "Bear"       ? textColors           :
-     _tv == "Range"      ? color.rgb(160,160,180) :
-     _tv == "Transition" ? color.rgb(255,165,0)   : color.rgb(160,160,180)
+     _tv == "Range"      ? _pcMut :
+     _tv == "Transition" ? _pcOrng   : _pcMut
 
 getTrendBg(_tv) =>
     _tv == "Bull"        ? color.rgb(0,60,20)   :
@@ -3112,10 +3120,10 @@ getTrendLabel(_tv) =>
 getBoolColor(_s) =>
     str.contains(_s, "🟢") ? textColorl :
      str.contains(_s, "🔴") ? textColors :
-     str.contains(_s, "🟠") ? color.rgb(255, 165, 0) :
+     str.contains(_s, "🟠") ? _pcOrng :
      str.contains(_s, "🔵") ? color.rgb(100, 149, 237) :
      str.contains(_s, "Bull") ? textColorl :
-     str.contains(_s, "Bear") ? textColors : color.rgb(160, 160, 180)
+     str.contains(_s, "Bear") ? textColors : _pcMut
 
 f_shortTrend(_tv) =>
     _tv == "Bull" ? "🟢B" : _tv == "Bear" ? "🔴Be" : _tv == "Range" ? "⬜R" : _tv == "Transition" ? "🟠T" : "⚪"
@@ -3140,14 +3148,14 @@ f_shortBias(_lb, _sb) =>
         "N50"
 
 f_shortBiasColor(_lb, _sb) =>
-    (na(_lb) or na(_sb) or _lb == _sb) ? color.rgb(160, 160, 180) : _lb > _sb ? textColorl : textColors
+    (na(_lb) or na(_sb) or _lb == _sb) ? _pcMut : _lb > _sb ? textColorl : textColors
 
 f_shortConf(_c) =>
     int _v = int(nz(_c))
     str.tostring(_v)
 
 f_shortConfColor(_c) =>
-    nz(_c) >= 75 ? textColorl : nz(_c) >= 60 ? color.rgb(255,215,0) : color.rgb(160,160,180)
+    nz(_c) >= 75 ? textColorl : nz(_c) >= 60 ? color.rgb(255,215,0) : _pcMut
 
 f_dirBullBear(float _d) =>
     _d == 1 ? "Bull 🟢" : _d == -1 ? "Bear 🔴" : "— ?"
@@ -3250,237 +3258,192 @@ _curTxtCol = getTrendColor(CTL)
 _curBg     = getTrendBg(CTL)
 
 if shouldRender and Stable1 and matrixStyle == 'Original v4.3'
+    string[] _aTf     = array.from(ticker1TFCustom, ticker2TFCustom, ticker3TFCustom, ticker4TFCustom)
+    string[] _aCT     = array.from(CT1, CT2, CT3, CT4)
+    string[] _aMacro  = array.from(macro_tf1, macro_tf2, macro_tf3, macro_tf4)
+    float[]  _aLB     = array.from(lb_tf1, lb_tf2, lb_tf3, lb_tf4)
+    float[]  _aSB     = array.from(sb_tf1, sb_tf2, sb_tf3, sb_tf4)
+    float[]  _aCONF   = array.from(CONF1, CONF2, CONF3, CONF4)
+    string[] _aSig    = array.from(sig_tf1, sig_tf2, sig_tf3, sig_tf4)
+    color[]  _aSigCol = array.from(sigCol_tf1, sigCol_tf2, sigCol_tf3, sigCol_tf4)
+    color[]  _aSigBg  = array.from(sigBg_tf1, sigBg_tf2, sigBg_tf3, sigBg_tf4)
+    string[] _aCnt    = array.from(cnt1, cnt2, cnt3, cnt4)
+    color _cHdrBlue = color.rgb(140, 200, 255)
+    color _cCntTxt  = color.rgb(200, 200, 220)
+    color _cZoneMut = color.rgb(140, 140, 170)
+    color _cSigDark = color.rgb(20, 15, 40)
     if isMobile
         table.clear(tableInfo1, 0, 0, 5, 5)
 
         f_cell(0, 0, isGoldMode ? "🏆" : "🐺",   _hdrTxtEff, _hdrBgEff)
-        f_cell(1, 0, getTFLabel(ticker1TFCustom), color.rgb(140,200,255), _hdrBgEff)
-        f_cell(2, 0, getTFLabel(ticker2TFCustom), color.rgb(140,200,255), _hdrBgEff)
-        f_cell(3, 0, getTFLabel(ticker3TFCustom), color.rgb(140,200,255), _hdrBgEff)
-        f_cell(4, 0, getTFLabel(ticker4TFCustom), color.rgb(140,200,255), _hdrBgEff)
+        for _ci = 1 to 4
+            f_cell(_ci, 0, getTFLabel(array.get(_aTf, _ci - 1)), _cHdrBlue, _hdrBgEff)
         f_cell(5, 0, currentTFLabel,              _curTxtCol, _curBg)
 
         f_cell(0, 1, "Tr", _nameTxtEff, _nameBgEff)
-        f_cell(1, 1, f_shortTrend(CT1), getTrendColor(CT1), _cellBgEff)
-        f_cell(2, 1, f_shortTrend(CT2), getTrendColor(CT2), _cellBgEff)
-        f_cell(3, 1, f_shortTrend(CT3), getTrendColor(CT3), _cellBgEff)
-        f_cell(4, 1, f_shortTrend(CT4), getTrendColor(CT4), _cellBgEff)
-        f_cell(5, 1, f_shortTrend(CTL), getTrendColor(CTL), getTrendBg(CTL))
+        for _ci = 1 to 4
+            f_cell(_ci, 1, f_shortTrend(array.get(_aCT, _ci - 1)), getTrendColor(array.get(_aCT, _ci - 1)), _cellBgEff)
+        f_cell(5, 1, f_shortTrend(CTL), getTrendColor(CTL), _cellBgEff)
 
         f_cell(0, 2, "Mc", _nameTxtEff, _nameBgEff)
-        f_cell(1, 2, f_shortMacro(macro_tf1), isGoldMode ? f_getRegimeColorGold(macro_tf1) : f_getRegimeColorCrypto(macro_tf1), _cellBgEff)
-        f_cell(2, 2, f_shortMacro(macro_tf2), isGoldMode ? f_getRegimeColorGold(macro_tf2) : f_getRegimeColorCrypto(macro_tf2), _cellBgEff)
-        f_cell(3, 2, f_shortMacro(macro_tf3), isGoldMode ? f_getRegimeColorGold(macro_tf3) : f_getRegimeColorCrypto(macro_tf3), _cellBgEff)
-        f_cell(4, 2, f_shortMacro(macro_tf4), isGoldMode ? f_getRegimeColorGold(macro_tf4) : f_getRegimeColorCrypto(macro_tf4), _cellBgEff)
+        for _ci = 1 to 4
+            f_cell(_ci, 2, f_shortMacro(array.get(_aMacro, _ci - 1)), isGoldMode ? f_getRegimeColorGold(array.get(_aMacro, _ci - 1)) : f_getRegimeColorCrypto(array.get(_aMacro, _ci - 1)), _cellBgEff)
         f_cell(5, 2, f_shortMacro(macro_cur), isGoldMode ? f_getRegimeColorGold(macro_cur) : f_getRegimeColorCrypto(macro_cur), _cellBgEff)
 
         f_cell(0, 3, "Bi", _nameTxtEff, _nameBgEff)
-        f_cell(1, 3, f_shortBias(lb_tf1, sb_tf1), f_shortBiasColor(lb_tf1, sb_tf1), _cellBgEff)
-        f_cell(2, 3, f_shortBias(lb_tf2, sb_tf2), f_shortBiasColor(lb_tf2, sb_tf2), _cellBgEff)
-        f_cell(3, 3, f_shortBias(lb_tf3, sb_tf3), f_shortBiasColor(lb_tf3, sb_tf3), _cellBgEff)
-        f_cell(4, 3, f_shortBias(lb_tf4, sb_tf4), f_shortBiasColor(lb_tf4, sb_tf4), _cellBgEff)
+        for _ci = 1 to 4
+            f_cell(_ci, 3, f_shortBias(array.get(_aLB, _ci - 1), array.get(_aSB, _ci - 1)), f_shortBiasColor(array.get(_aLB, _ci - 1), array.get(_aSB, _ci - 1)), _cellBgEff)
         f_cell(5, 3, f_shortBias(lb_cur, sb_cur),  f_shortBiasColor(lb_cur, sb_cur),  _cellBgEff)
 
         f_cell(0, 4, "Cf", _nameTxtEff, _nameBgEff)
-        f_cell(1, 4, f_shortConf(CONF1), f_shortConfColor(CONF1), _cellBgEff)
-        f_cell(2, 4, f_shortConf(CONF2), f_shortConfColor(CONF2), _cellBgEff)
-        f_cell(3, 4, f_shortConf(CONF3), f_shortConfColor(CONF3), _cellBgEff)
-        f_cell(4, 4, f_shortConf(CONF4), f_shortConfColor(CONF4), _cellBgEff)
+        for _ci = 1 to 4
+            f_cell(_ci, 4, f_shortConf(array.get(_aCONF, _ci - 1)), f_shortConfColor(array.get(_aCONF, _ci - 1)), _cellBgEff)
         f_cell(5, 4, f_shortConf(CONFL), f_shortConfColor(CONFL), _cellBgEff)
 
-        f_cell(0, 5, "📍", _hdrTxtEff, color.rgb(20,15,40))
-        f_cell(1, 5, sig_tf1, sigCol_tf1, sigBg_tf1)
-        f_cell(2, 5, sig_tf2, sigCol_tf2, sigBg_tf2)
-        f_cell(3, 5, sig_tf3, sigCol_tf3, sigBg_tf3)
-        f_cell(4, 5, sig_tf4, sigCol_tf4, sigBg_tf4)
+        f_cell(0, 5, "📍", _hdrTxtEff, _cSigDark)
+        for _ci = 1 to 4
+            f_cell(_ci, 5, array.get(_aSig, _ci - 1), array.get(_aSigCol, _ci - 1), array.get(_aSigBg, _ci - 1))
         f_cell(5, 5, sig_cur_confirmed, sigCol_cur_confirmed, sigBg_cur_confirmed)
 
     else if isGoldMode
+        string[] _aDxy   = array.from(dxy_tf1, dxy_tf2, dxy_tf3, dxy_tf4)
+        string[] _aUs10y = array.from(us10y_tf1, us10y_tf2, us10y_tf3, us10y_tf4)
+        string[] _aVix   = array.from(vix_tf1, vix_tf2, vix_tf3, vix_tf4)
         table.clear(tableInfo1, 0, 0, 5, 12)
 
         f_cell  (0, 0, "🏆 Wolf Gold v4.3 · " + _effProfTag + (_htfLockActive ? "+HTF" : ""), _hdrTxtEff, _hdrBgEff)
-        f_cell  (1, 0, "⏱ " + getTFLabel(ticker1TFCustom), color.rgb(140,200,255), _hdrBgEff)
-        f_cell  (2, 0, "⏱ " + getTFLabel(ticker2TFCustom), color.rgb(140,200,255), _hdrBgEff)
-        f_cell  (3, 0, "⏱ " + getTFLabel(ticker3TFCustom), color.rgb(140,200,255), _hdrBgEff)
-        f_cell  (4, 0, "⏱ " + getTFLabel(ticker4TFCustom), color.rgb(140,200,255), _hdrBgEff)
+        for _ci = 1 to 4
+            f_cell  (_ci, 0, "⏱ " + getTFLabel(array.get(_aTf, _ci - 1)), _cHdrBlue, _hdrBgEff)
         f_cell  (5, 0, currentTFLabel,                      _curTxtCol, _curBg)
 
         f_cell  (0, 1, syminfo.ticker, _nameTxtEff, _nameBgEff)
-        f_cell  (1, 1, getTrendLabel(CT1), getTrendColor(CT1), getTrendBg(CT1))
-        f_cell  (2, 1, getTrendLabel(CT2), getTrendColor(CT2), getTrendBg(CT2))
-        f_cell  (3, 1, getTrendLabel(CT3), getTrendColor(CT3), getTrendBg(CT3))
-        f_cell  (4, 1, getTrendLabel(CT4), getTrendColor(CT4), getTrendBg(CT4))
+        for _ci = 1 to 4
+            f_cell  (_ci, 1, getTrendLabel(array.get(_aCT, _ci - 1)), getTrendColor(array.get(_aCT, _ci - 1)), getTrendBg(array.get(_aCT, _ci - 1)))
         f_cell  (5, 1, getTrendLabel(CTL), getTrendColor(CTL), getTrendBg(CTL))
 
         f_cell  (0, 2, "DXY 💵",   _nameTxtEff, _nameBgEff)
-        f_cellnb(1, 2, dxy_tf1, getBoolColor(dxy_tf1))
-        f_cellnb(2, 2, dxy_tf2, getBoolColor(dxy_tf2))
-        f_cellnb(3, 2, dxy_tf3, getBoolColor(dxy_tf3))
-        f_cellnb(4, 2, dxy_tf4, getBoolColor(dxy_tf4))
+        for _ci = 1 to 4
+            f_cellnb(_ci, 2, array.get(_aDxy, _ci - 1), getBoolColor(array.get(_aDxy, _ci - 1)))
         f_cellnb(5, 2, dxy_cur, getBoolColor(dxy_cur))
 
         f_cell  (0, 3, "US10Y 📊", _nameTxtEff, _nameBgEff)
-        f_cellnb(1, 3, us10y_tf1, getBoolColor(us10y_tf1))
-        f_cellnb(2, 3, us10y_tf2, getBoolColor(us10y_tf2))
-        f_cellnb(3, 3, us10y_tf3, getBoolColor(us10y_tf3))
-        f_cellnb(4, 3, us10y_tf4, getBoolColor(us10y_tf4))
+        for _ci = 1 to 4
+            f_cellnb(_ci, 3, array.get(_aUs10y, _ci - 1), getBoolColor(array.get(_aUs10y, _ci - 1)))
         f_cellnb(5, 3, us10y_cur, getBoolColor(us10y_cur))
 
         f_cell  (0, 4, "VIX 😨",   _nameTxtEff, _nameBgEff)
-        f_cellnb(1, 4, vix_tf1, getBoolColor(vix_tf1))
-        f_cellnb(2, 4, vix_tf2, getBoolColor(vix_tf2))
-        f_cellnb(3, 4, vix_tf3, getBoolColor(vix_tf3))
-        f_cellnb(4, 4, vix_tf4, getBoolColor(vix_tf4))
+        for _ci = 1 to 4
+            f_cellnb(_ci, 4, array.get(_aVix, _ci - 1), getBoolColor(array.get(_aVix, _ci - 1)))
         f_cellnb(5, 4, vix_cur, getBoolColor(vix_cur))
 
         f_cell  (0, 5, "Macro 🌍", _nameTxtEff, _nameBgEff)
-        f_cellnb(1, 5, f_getMacroTextGold(macro_tf1), f_getRegimeColorGold(macro_tf1))
-        f_cellnb(2, 5, f_getMacroTextGold(macro_tf2), f_getRegimeColorGold(macro_tf2))
-        f_cellnb(3, 5, f_getMacroTextGold(macro_tf3), f_getRegimeColorGold(macro_tf3))
-        f_cellnb(4, 5, f_getMacroTextGold(macro_tf4), f_getRegimeColorGold(macro_tf4))
+        for _ci = 1 to 4
+            f_cellnb(_ci, 5, f_getMacroTextGold(array.get(_aMacro, _ci - 1)), f_getRegimeColorGold(array.get(_aMacro, _ci - 1)))
         f_cellnb(5, 5, f_getMacroTextGold(macro_cur), f_getRegimeColorGold(macro_cur))
 
         f_cell  (0, 6, "Regime 🎯", _nameTxtEff, _nameBgEff)
-        f_cellnb(1, 6, f_getAltStatusGold(macro_tf1), f_getRegimeColorGold(macro_tf1))
-        f_cellnb(2, 6, f_getAltStatusGold(macro_tf2), f_getRegimeColorGold(macro_tf2))
-        f_cellnb(3, 6, f_getAltStatusGold(macro_tf3), f_getRegimeColorGold(macro_tf3))
-        f_cellnb(4, 6, f_getAltStatusGold(macro_tf4), f_getRegimeColorGold(macro_tf4))
+        for _ci = 1 to 4
+            f_cellnb(_ci, 6, f_getAltStatusGold(array.get(_aMacro, _ci - 1)), f_getRegimeColorGold(array.get(_aMacro, _ci - 1)))
         f_cellnb(5, 6, f_getAltStatusGold(macro_cur), f_getRegimeColorGold(macro_cur))
 
         f_cell  (0, 7, "Zone 🧭", _nameTxtEff, _nameBgEff)
-        f_cell  (1, 7, _zoneTxt, isPremium ? color.rgb(255,140,140) : textColorl, _cellBgEff)
-        f_cell  (2, 7, "BOS " + (bosValid ? "✔" : "—"), color.rgb(140,140,170), _cellBgEff)
-        f_cell  (3, 7, "FVG " + str.tostring(fvgBullRawCount) + "/" + str.tostring(fvgBearRawCount), color.rgb(140,140,170), _cellBgEff)
-        f_cell  (4, 7, "Macro " + (_macroAllowLong_cur ? "✔" : "✗") + "/" + (_macroAllowShort_cur ? "✔" : "✗"), color.rgb(140,140,170), _cellBgEff)
-        f_cell  (5, 7, "Ali " + str.tostring(_alignCount) + "/" + str.tostring(_alignCountBear), color.rgb(140,140,170), _cellBgEff)
+        f_cell  (1, 7, _zoneTxt, isPremium ? color.rgb(255, 140, 140) : textColorl, _cellBgEff)
+        f_cell  (2, 7, "BOS " + (bosValid ? "✔" : "—"), _cZoneMut, _cellBgEff)
+        f_cell  (3, 7, "FVG " + str.tostring(fvgBullRawCount) + "/" + str.tostring(fvgBearRawCount), _cZoneMut, _cellBgEff)
+        f_cell  (4, 7, "Macro " + (_macroAllowLong_cur ? "✔" : "✗") + "/" + (_macroAllowShort_cur ? "✔" : "✗"), _cZoneMut, _cellBgEff)
+        f_cell  (5, 7, "Ali " + str.tostring(_alignCount) + "/" + str.tostring(_alignCountBear), _cZoneMut, _cellBgEff)
 
         f_cell  (0, 8, "Bias 🎯",  _nameTxtEff, _nameBgEff)
-        f_cellnb(1, 8, f_biasText(lb_tf1, sb_tf1), f_biasColor(lb_tf1, sb_tf1))
-        f_cellnb(2, 8, f_biasText(lb_tf2, sb_tf2), f_biasColor(lb_tf2, sb_tf2))
-        f_cellnb(3, 8, f_biasText(lb_tf3, sb_tf3), f_biasColor(lb_tf3, sb_tf3))
-        f_cellnb(4, 8, f_biasText(lb_tf4, sb_tf4), f_biasColor(lb_tf4, sb_tf4))
+        for _ci = 1 to 4
+            f_cellnb(_ci, 8, f_biasText(array.get(_aLB, _ci - 1), array.get(_aSB, _ci - 1)), f_biasColor(array.get(_aLB, _ci - 1), array.get(_aSB, _ci - 1)))
         f_cellnb(5, 8, f_biasText(lb_cur, sb_cur), f_biasColor(lb_cur, sb_cur))
 
         f_cell  (0, 9, "Conf 🧠",  _nameTxtEff, _nameBgEff)
-        f_cellnb(1, 9, f_shortConf(CONF1), f_shortConfColor(CONF1))
-        f_cellnb(2, 9, f_shortConf(CONF2), f_shortConfColor(CONF2))
-        f_cellnb(3, 9, f_shortConf(CONF3), f_shortConfColor(CONF3))
-        f_cellnb(4, 9, f_shortConf(CONF4), f_shortConfColor(CONF4))
+        for _ci = 1 to 4
+            f_cellnb(_ci, 9, f_shortConf(array.get(_aCONF, _ci - 1)), f_shortConfColor(array.get(_aCONF, _ci - 1)))
         f_cellnb(5, 9, f_shortConf(CONFL), f_shortConfColor(CONFL))
 
         f_cell  (0, 10, "کلی 🏆",  _nameTxtEff, _nameBgEff)
         f_cell  (1, 10, overallRec, overallColor, color.new(overallColor, 80))
-        f_cell  (2, 10, cnt1, color.rgb(200,200,220), _cellBgEff)
-        f_cell  (3, 10, cnt2, color.rgb(200,200,220), _cellBgEff)
-        f_cell  (4, 10, cnt3, color.rgb(200,200,220), _cellBgEff)
-        f_cell  (5, 10, cnt4, color.rgb(200,200,220), _cellBgEff)
+        for _ci = 2 to 5
+            f_cell  (_ci, 10, array.get(_aCnt, _ci - 2), _cCntTxt, _cellBgEff)
 
-        f_cell  (0, 11, "───", sepColor, _cellBgEff)
-        f_cell  (1, 11, "───", sepColor, _cellBgEff)
-        f_cell  (2, 11, "───", sepColor, _cellBgEff)
-        f_cell  (3, 11, "───", sepColor, _cellBgEff)
-        f_cell  (4, 11, "───", sepColor, _cellBgEff)
-        f_cell  (5, 11, "───", sepColor, _cellBgEff)
+        for _ci = 0 to 5
+            f_cell  (_ci, 11, "───", sepColor, _cellBgEff)
 
-        f_cell  (0, 12, "📍 سیگنال", _hdrTxtEff, color.rgb(20,15,40))
-        f_cell  (1, 12, sig_tf1, sigCol_tf1, sigBg_tf1)
-        f_cell  (2, 12, sig_tf2, sigCol_tf2, sigBg_tf2)
-        f_cell  (3, 12, sig_tf3, sigCol_tf3, sigBg_tf3)
-        f_cell  (4, 12, sig_tf4, sigCol_tf4, sigBg_tf4)
+        f_cell  (0, 12, "📍 سیگنال", _hdrTxtEff, _cSigDark)
+        for _ci = 1 to 4
+            f_cell  (_ci, 12, array.get(_aSig, _ci - 1), array.get(_aSigCol, _ci - 1), array.get(_aSigBg, _ci - 1))
         f_cell  (5, 12, sig_cur_confirmed, sigCol_cur_confirmed, sigBg_cur_confirmed)
 
     else
+        string[] _aBtcd  = array.from(btcd_tf1, btcd_tf2, btcd_tf3, btcd_tf4)
+        string[] _aTotl  = array.from(totl_tf1, totl_tf2, totl_tf3, totl_tf4)
+        string[] _aTot2  = array.from(tot2_tf1, tot2_tf2, tot2_tf3, tot2_tf4)
+        string[] _aUsdtd = array.from(usdtd_tf1, usdtd_tf2, usdtd_tf3, usdtd_tf4)
         table.clear(tableInfo1, 0, 0, 5, 12)
 
         f_cell  (0, 0, "🐺 Wolf v4.3 · " + _effProfTag + (_htfLockActive ? "+HTF" : ""), _hdrTxtEff, _hdrBgEff)
-        f_cell  (1, 0, "⏱ " + getTFLabel(ticker1TFCustom), color.rgb(140,200,255), _hdrBgEff)
-        f_cell  (2, 0, "⏱ " + getTFLabel(ticker2TFCustom), color.rgb(140,200,255), _hdrBgEff)
-        f_cell  (3, 0, "⏱ " + getTFLabel(ticker3TFCustom), color.rgb(140,200,255), _hdrBgEff)
-        f_cell  (4, 0, "⏱ " + getTFLabel(ticker4TFCustom), color.rgb(140,200,255), _hdrBgEff)
+        for _ci = 1 to 4
+            f_cell  (_ci, 0, "⏱ " + getTFLabel(array.get(_aTf, _ci - 1)), _cHdrBlue, _hdrBgEff)
         f_cell  (5, 0, currentTFLabel,                      _curTxtCol, _curBg)
 
         f_cell  (0, 1, syminfo.ticker, _nameTxtEff, _nameBgEff)
-        f_cell  (1, 1, getTrendLabel(CT1), getTrendColor(CT1), getTrendBg(CT1))
-        f_cell  (2, 1, getTrendLabel(CT2), getTrendColor(CT2), getTrendBg(CT2))
-        f_cell  (3, 1, getTrendLabel(CT3), getTrendColor(CT3), getTrendBg(CT3))
-        f_cell  (4, 1, getTrendLabel(CT4), getTrendColor(CT4), getTrendBg(CT4))
+        for _ci = 1 to 4
+            f_cell  (_ci, 1, getTrendLabel(array.get(_aCT, _ci - 1)), getTrendColor(array.get(_aCT, _ci - 1)), getTrendBg(array.get(_aCT, _ci - 1)))
         f_cell  (5, 1, getTrendLabel(CTL), getTrendColor(CTL), getTrendBg(CTL))
 
         f_cell  (0, 2, "ALT 🪙",   _nameTxtEff, _nameBgEff)
-        f_cellnb(1, 2, f_getAltStatusCrypto(macro_tf1), f_getRegimeColorCrypto(macro_tf1))
-        f_cellnb(2, 2, f_getAltStatusCrypto(macro_tf2), f_getRegimeColorCrypto(macro_tf2))
-        f_cellnb(3, 2, f_getAltStatusCrypto(macro_tf3), f_getRegimeColorCrypto(macro_tf3))
-        f_cellnb(4, 2, f_getAltStatusCrypto(macro_tf4), f_getRegimeColorCrypto(macro_tf4))
+        for _ci = 1 to 4
+            f_cellnb(_ci, 2, f_getAltStatusCrypto(array.get(_aMacro, _ci - 1)), f_getRegimeColorCrypto(array.get(_aMacro, _ci - 1)))
         f_cellnb(5, 2, f_getAltStatusCrypto(macro_cur), f_getRegimeColorCrypto(macro_cur))
 
         f_cell  (0, 3, "BTC.D 🔗", _nameTxtEff, _nameBgEff)
-        f_cellnb(1, 3, btcd_tf1, getBoolColor(btcd_tf1))
-        f_cellnb(2, 3, btcd_tf2, getBoolColor(btcd_tf2))
-        f_cellnb(3, 3, btcd_tf3, getBoolColor(btcd_tf3))
-        f_cellnb(4, 3, btcd_tf4, getBoolColor(btcd_tf4))
+        for _ci = 1 to 4
+            f_cellnb(_ci, 3, array.get(_aBtcd, _ci - 1), getBoolColor(array.get(_aBtcd, _ci - 1)))
         f_cellnb(5, 3, btcd_cur, getBoolColor(btcd_cur))
 
         f_cell  (0, 4, "TOTAL 📊", _nameTxtEff, _nameBgEff)
-        f_cellnb(1, 4, totl_tf1, getBoolColor(totl_tf1))
-        f_cellnb(2, 4, totl_tf2, getBoolColor(totl_tf2))
-        f_cellnb(3, 4, totl_tf3, getBoolColor(totl_tf3))
-        f_cellnb(4, 4, totl_tf4, getBoolColor(totl_tf4))
+        for _ci = 1 to 4
+            f_cellnb(_ci, 4, array.get(_aTotl, _ci - 1), getBoolColor(array.get(_aTotl, _ci - 1)))
         f_cellnb(5, 4, totl_cur, getBoolColor(totl_cur))
 
         f_cell  (0, 5, "TOTAL2 📈", _nameTxtEff, _nameBgEff)
-        f_cellnb(1, 5, tot2_tf1, getBoolColor(tot2_tf1))
-        f_cellnb(2, 5, tot2_tf2, getBoolColor(tot2_tf2))
-        f_cellnb(3, 5, tot2_tf3, getBoolColor(tot2_tf3))
-        f_cellnb(4, 5, tot2_tf4, getBoolColor(tot2_tf4))
+        for _ci = 1 to 4
+            f_cellnb(_ci, 5, array.get(_aTot2, _ci - 1), getBoolColor(array.get(_aTot2, _ci - 1)))
         f_cellnb(5, 5, tot2_cur, getBoolColor(tot2_cur))
 
         f_cell  (0, 6, "USDT.D 💵", _nameTxtEff, _nameBgEff)
-        f_cellnb(1, 6, usdtd_tf1, getBoolColor(usdtd_tf1))
-        f_cellnb(2, 6, usdtd_tf2, getBoolColor(usdtd_tf2))
-        f_cellnb(3, 6, usdtd_tf3, getBoolColor(usdtd_tf3))
-        f_cellnb(4, 6, usdtd_tf4, getBoolColor(usdtd_tf4))
+        for _ci = 1 to 4
+            f_cellnb(_ci, 6, array.get(_aUsdtd, _ci - 1), getBoolColor(array.get(_aUsdtd, _ci - 1)))
         f_cellnb(5, 6, usdtd_cur, getBoolColor(usdtd_cur))
 
         f_cell  (0, 7, "Macro 🌍", _nameTxtEff, _nameBgEff)
-        f_cellnb(1, 7, f_getMacroTextCrypto(macro_tf1), f_getRegimeColorCrypto(macro_tf1))
-        f_cellnb(2, 7, f_getMacroTextCrypto(macro_tf2), f_getRegimeColorCrypto(macro_tf2))
-        f_cellnb(3, 7, f_getMacroTextCrypto(macro_tf3), f_getRegimeColorCrypto(macro_tf3))
-        f_cellnb(4, 7, f_getMacroTextCrypto(macro_tf4), f_getRegimeColorCrypto(macro_tf4))
+        for _ci = 1 to 4
+            f_cellnb(_ci, 7, f_getMacroTextCrypto(array.get(_aMacro, _ci - 1)), f_getRegimeColorCrypto(array.get(_aMacro, _ci - 1)))
         f_cellnb(5, 7, f_getMacroTextCrypto(macro_cur), f_getRegimeColorCrypto(macro_cur))
 
         f_cell  (0, 8, "Bias 🎯",  _nameTxtEff, _nameBgEff)
-        f_cellnb(1, 8, f_biasText(lb_tf1, sb_tf1), f_biasColor(lb_tf1, sb_tf1))
-        f_cellnb(2, 8, f_biasText(lb_tf2, sb_tf2), f_biasColor(lb_tf2, sb_tf2))
-        f_cellnb(3, 8, f_biasText(lb_tf3, sb_tf3), f_biasColor(lb_tf3, sb_tf3))
-        f_cellnb(4, 8, f_biasText(lb_tf4, sb_tf4), f_biasColor(lb_tf4, sb_tf4))
+        for _ci = 1 to 4
+            f_cellnb(_ci, 8, f_biasText(array.get(_aLB, _ci - 1), array.get(_aSB, _ci - 1)), f_biasColor(array.get(_aLB, _ci - 1), array.get(_aSB, _ci - 1)))
         f_cellnb(5, 8, f_biasText(lb_cur, sb_cur), f_biasColor(lb_cur, sb_cur))
 
         f_cell  (0, 9, "Conf 🧠",  _nameTxtEff, _nameBgEff)
-        f_cellnb(1, 9, f_shortConf(CONF1), f_shortConfColor(CONF1))
-        f_cellnb(2, 9, f_shortConf(CONF2), f_shortConfColor(CONF2))
-        f_cellnb(3, 9, f_shortConf(CONF3), f_shortConfColor(CONF3))
-        f_cellnb(4, 9, f_shortConf(CONF4), f_shortConfColor(CONF4))
+        for _ci = 1 to 4
+            f_cellnb(_ci, 9, f_shortConf(array.get(_aCONF, _ci - 1)), f_shortConfColor(array.get(_aCONF, _ci - 1)))
         f_cellnb(5, 9, f_shortConf(CONFL), f_shortConfColor(CONFL))
 
         f_cell  (0, 10, "کلی 🎯",  _nameTxtEff, _nameBgEff)
         f_cell  (1, 10, overallRec, overallColor, color.new(overallColor, 80))
-        f_cell  (2, 10, cnt1, color.rgb(200,200,220), _cellBgEff)
-        f_cell  (3, 10, cnt2, color.rgb(200,200,220), _cellBgEff)
-        f_cell  (4, 10, cnt3, color.rgb(200,200,220), _cellBgEff)
-        f_cell  (5, 10, cnt4, color.rgb(200,200,220), _cellBgEff)
+        for _ci = 2 to 5
+            f_cell  (_ci, 10, array.get(_aCnt, _ci - 2), _cCntTxt, _cellBgEff)
 
-        f_cell  (0, 11, "───", sepColor, _cellBgEff)
-        f_cell  (1, 11, "───", sepColor, _cellBgEff)
-        f_cell  (2, 11, "───", sepColor, _cellBgEff)
-        f_cell  (3, 11, "───", sepColor, _cellBgEff)
-        f_cell  (4, 11, "───", sepColor, _cellBgEff)
-        f_cell  (5, 11, "───", sepColor, _cellBgEff)
+        for _ci = 0 to 5
+            f_cell  (_ci, 11, "───", sepColor, _cellBgEff)
 
-        f_cell  (0, 12, "📍 سیگنال", _hdrTxtEff, color.rgb(20,15,40))
-        f_cell  (1, 12, sig_tf1, sigCol_tf1, sigBg_tf1)
-        f_cell  (2, 12, sig_tf2, sigCol_tf2, sigBg_tf2)
-        f_cell  (3, 12, sig_tf3, sigCol_tf3, sigBg_tf3)
-        f_cell  (4, 12, sig_tf4, sigCol_tf4, sigBg_tf4)
+        f_cell  (0, 12, "📍 سیگنال", _hdrTxtEff, _cSigDark)
+        for _ci = 1 to 4
+            f_cell  (_ci, 12, array.get(_aSig, _ci - 1), array.get(_aSigCol, _ci - 1), array.get(_aSigBg, _ci - 1))
         f_cell  (5, 12, sig_cur_confirmed, sigCol_cur_confirmed, sigBg_cur_confirmed)
 
 f_deskStatus(int direction, int stamp) =>
@@ -3611,8 +3574,8 @@ if barstate.isconfirmed
     int _prevEarly = deskEarlyDir
     bool _dispBull3 = dispIsBullish or dispIsBullish[1] or dispIsBullish[2]
     bool _dispBear3 = dispIsBearish or dispIsBearish[1] or dispIsBearish[2]
-    bool _earlyLongSetup = deskEarlySetup and _deskVolOk and _sweepLow3 and _dispBull3 and _iBull5 and nz(lb_cur, 0.0) >= nz(sb_cur, 0.0)
-    bool _earlyShortSetup = deskEarlySetup and _deskVolOk and _sweepHigh3 and _dispBear3 and _iBear5 and nz(sb_cur, 0.0) >= nz(lb_cur, 0.0)
+    bool _earlyLongSetup = deskEarlySetup and _deskVolOk and _sweepLow3 and _dispBull3 and _iBull5 and nz(lb_cur) >= nz(sb_cur)
+    bool _earlyShortSetup = deskEarlySetup and _deskVolOk and _sweepHigh3 and _dispBear3 and _iBear5 and nz(sb_cur) >= nz(lb_cur)
     bool _earlyStreakLong = deskCandidate == 1 and deskStreak == 1 and _deskVolOk and not (deskRangeGuard and trendState == "Range")
     bool _earlyStreakShort = deskCandidate == -1 and deskStreak == 1 and _deskVolOk and not (deskRangeGuard and trendState == "Range")
     deskEarlyDir := deskState == 0 and (_earlyLongSetup or _earlyStreakLong) and not _earlyShortSetup ? 1 : deskState == 0 and (_earlyShortSetup or _earlyStreakShort) and not _earlyLongSetup ? -1 : 0
@@ -3637,8 +3600,8 @@ string deskDecision = not deskDataOkClosed ? "WAIT" : deskState == 0 and deskEar
 string deskWhyBase = not deskDataOkClosed ? (_deskMarketOk ? "Macro mixed, stale or missing" : "Choose the correct market") : deskHolding ? "Previous state only; no new entry" : deskState != 0 ? "Direction confirmed on closed bars" : deskCandidate != 0 and deskStreak >= deskConfirmBars and not deskRiskOkClosed ? "Risk too large • confirmation rejected" : deskEarlyDir != 0 ? "EARLY setup • not confirmed (needs " + str.tostring(deskConfirmBars) + " strong closes)" : deskCandidate != 0 ? "Confirming " + str.tostring(deskStreak) + "/" + str.tostring(deskConfirmBars) : "No confirmed direction"
 string deskWhy = deskWhyBase + (deskState != 0 and deskDataOkClosed and deskClosedHtf == "CONFLICT" ? " • vs HTF" : "") + (deskState == 1 and deskDataOkClosed and deskClosedZone == "PREMIUM" ? " • premium zone" : deskState == -1 and deskDataOkClosed and deskClosedZone == "DISCOUNT" ? " • discount zone" : "") + (deskRangeGuard and deskDataOkClosed and deskClosedTrendState == "Range" ? " • range: reversals only" : "")
 float deskCurR = deskState == 1 and not na(deskEntry) and not na(deskRisk) and deskRisk > 0 ? (close - deskEntry) / deskRisk : deskState == -1 and not na(deskEntry) and not na(deskRisk) and deskRisk > 0 ? (deskEntry - close) / deskRisk : na
-color deskRiskColor = _isLight ? (not na(deskCurR) and deskCurR <= -1 ? color.rgb(190, 30, 50) : color.rgb(90, 80, 120)) : (not na(deskCurR) and deskCurR <= -1 ? color.rgb(239, 109, 125) : color.rgb(174, 159, 199))
-color deskFg = _isLight ? (deskHolding ? color.rgb(140, 95, 10) : deskState == 1 and deskDataOkClosed ? color.rgb(0, 110, 70) : deskState == -1 and deskDataOkClosed ? color.rgb(180, 30, 50) : deskState == 0 and deskDataOkClosed and deskEarlyDir == 1 ? color.rgb(0, 110, 70) : deskState == 0 and deskDataOkClosed and deskEarlyDir == -1 ? color.rgb(180, 30, 50) : color.rgb(140, 95, 10)) : (deskHolding ? color.rgb(218, 175, 100) : deskState == 1 and deskDataOkClosed ? color.rgb(69, 205, 155) : deskState == -1 and deskDataOkClosed ? color.rgb(239, 109, 125) : deskState == 0 and deskDataOkClosed and deskEarlyDir == 1 ? color.rgb(69, 205, 155) : deskState == 0 and deskDataOkClosed and deskEarlyDir == -1 ? color.rgb(239, 109, 125) : color.rgb(218, 175, 100))
+color deskRiskColor = _isLight ? (not na(deskCurR) and deskCurR <= -1 ? color.rgb(190, 30, 50) : color.rgb(90, 80, 120)) : (not na(deskCurR) and deskCurR <= -1 ? _pcRose : color.rgb(174, 159, 199))
+color deskFg = _isLight ? (deskHolding ? color.rgb(140, 95, 10) : deskState == 1 and deskDataOkClosed ? color.rgb(0, 110, 70) : deskState == -1 and deskDataOkClosed ? color.rgb(180, 30, 50) : deskState == 0 and deskDataOkClosed and deskEarlyDir == 1 ? color.rgb(0, 110, 70) : deskState == 0 and deskDataOkClosed and deskEarlyDir == -1 ? color.rgb(180, 30, 50) : color.rgb(140, 95, 10)) : (deskHolding ? color.rgb(218, 175, 100) : deskState == 1 and deskDataOkClosed ? color.rgb(69, 205, 155) : deskState == -1 and deskDataOkClosed ? _pcRose : deskState == 0 and deskDataOkClosed and deskEarlyDir == 1 ? color.rgb(69, 205, 155) : deskState == 0 and deskDataOkClosed and deskEarlyDir == -1 ? _pcRose : color.rgb(218, 175, 100))
 color deskBg = _isLight ? (deskHolding ? color.rgb(245, 235, 210) : deskState == 1 and deskDataOkClosed ? color.rgb(205, 242, 225) : deskState == -1 and deskDataOkClosed ? color.rgb(250, 222, 228) : color.rgb(245, 235, 210)) : (deskHolding ? color.rgb(56, 43, 25) : deskState == 1 and deskDataOkClosed ? color.rgb(12, 64, 49) : deskState == -1 and deskDataOkClosed ? color.rgb(70, 27, 38) : color.rgb(56, 43, 25))
 
 if Stable1 and matrixStyle == 'Violet Emerald' and na(violetMatrix)
@@ -3702,15 +3665,15 @@ alertcondition(deskEarlyLong, 'Decision Desk EARLY LONG', 'First strong closed b
 alertcondition(deskEarlyShort, 'Decision Desk EARLY SHORT', 'First strong closed bar of a potential SHORT (not yet confirmed)')
 
 if deskNewLong and not na(deskSL)
-    alert('🐺 DESK LONG | ' + syminfo.ticker + ' | ' + currentTFLabel + ' | entry≈' + str.tostring(deskEntry, format.mintick) + ' | SL=' + str.tostring(deskSL, format.mintick) + ' | TP1=' + str.tostring(deskTP1, format.mintick) + ' | TP2=' + str.tostring(deskTP2, format.mintick), alert.freq_once_per_bar_close)
+    alert('🐺 DESK LONG | ' + syminfo.ticker + ' | ' + currentTFLabel + ' | entry≈' + f_px(deskEntry) + ' | SL=' + f_px(deskSL) + ' | TP1=' + f_px(deskTP1) + ' | TP2=' + f_px(deskTP2), alert.freq_once_per_bar_close)
 if deskNewShort and not na(deskSL)
-    alert('🐺 DESK SHORT | ' + syminfo.ticker + ' | ' + currentTFLabel + ' | entry≈' + str.tostring(deskEntry, format.mintick) + ' | SL=' + str.tostring(deskSL, format.mintick) + ' | TP1=' + str.tostring(deskTP1, format.mintick) + ' | TP2=' + str.tostring(deskTP2, format.mintick), alert.freq_once_per_bar_close)
+    alert('🐺 DESK SHORT | ' + syminfo.ticker + ' | ' + currentTFLabel + ' | entry≈' + f_px(deskEntry) + ' | SL=' + f_px(deskSL) + ' | TP1=' + f_px(deskTP1) + ' | TP2=' + f_px(deskTP2), alert.freq_once_per_bar_close)
 if deskNewWait
     alert('🐺 DESK WAIT | ' + syminfo.ticker + ' | ' + currentTFLabel + ' | stable state ended on close', alert.freq_once_per_bar_close)
 if deskEarlyLong and not na(deskEarlySL)
-    alert('🐺 DESK EARLY LONG | ' + syminfo.ticker + ' | ' + currentTFLabel + ' | entry≈' + str.tostring(deskEarlyEntry, format.mintick) + ' | SL=' + str.tostring(deskEarlySL, format.mintick) + ' | TP1=' + str.tostring(deskEarlyTP1, format.mintick) + ' | TP2=' + str.tostring(deskEarlyTP2, format.mintick) + ' | NOT CONFIRMED', alert.freq_once_per_bar_close)
+    alert('🐺 DESK EARLY LONG | ' + syminfo.ticker + ' | ' + currentTFLabel + ' | entry≈' + f_px(deskEarlyEntry) + ' | SL=' + f_px(deskEarlySL) + ' | TP1=' + f_px(deskEarlyTP1) + ' | TP2=' + f_px(deskEarlyTP2) + ' | NOT CONFIRMED', alert.freq_once_per_bar_close)
 if deskEarlyShort and not na(deskEarlySL)
-    alert('🐺 DESK EARLY SHORT | ' + syminfo.ticker + ' | ' + currentTFLabel + ' | entry≈' + str.tostring(deskEarlyEntry, format.mintick) + ' | SL=' + str.tostring(deskEarlySL, format.mintick) + ' | TP1=' + str.tostring(deskEarlyTP1, format.mintick) + ' | TP2=' + str.tostring(deskEarlyTP2, format.mintick) + ' | NOT CONFIRMED', alert.freq_once_per_bar_close)
+    alert('🐺 DESK EARLY SHORT | ' + syminfo.ticker + ' | ' + currentTFLabel + ' | entry≈' + f_px(deskEarlyEntry) + ' | SL=' + f_px(deskEarlySL) + ' | TP1=' + f_px(deskEarlyTP1) + ' | TP2=' + f_px(deskEarlyTP2) + ' | NOT CONFIRMED', alert.freq_once_per_bar_close)
 
 alertcondition(_aiLongEdge,                       'AI Long Signal',          'Rule-based long condition')
 alertcondition(_aiShortEdge,                      'AI Short Signal',         'Rule-based short condition')
@@ -3730,9 +3693,9 @@ _riskL   = math.max(close - (nz(structureLow, low) - 0.5 * _atrSafe), 0.5 * _atr
 _riskS   = math.max((nz(structureHigh, high) + 0.5 * _atrSafe) - close, 0.5 * _atrSafe)
 
 if _aiLongEdge
-    alert('🐺 RULE LONG | ' + syminfo.ticker + ' | ' + currentTFLabel + ' | entry≈' + str.tostring(close, format.mintick) + ' | SL=' + str.tostring(close - _riskL, format.mintick) + ' | TP1=' + str.tostring(close + _riskL, format.mintick) + ' | TP2=' + str.tostring(close + 2 * _riskL, format.mintick), alert.freq_once_per_bar_close)
+    alert('🐺 RULE LONG | ' + syminfo.ticker + ' | ' + currentTFLabel + ' | entry≈' + f_px(close) + ' | SL=' + str.tostring(close - _riskL, format.mintick) + ' | TP1=' + str.tostring(close + _riskL, format.mintick) + ' | TP2=' + str.tostring(close + 2 * _riskL, format.mintick), alert.freq_once_per_bar_close)
 if _aiShortEdge
-    alert('🐺 RULE SHORT | ' + syminfo.ticker + ' | ' + currentTFLabel + ' | entry≈' + str.tostring(close, format.mintick) + ' | SL=' + str.tostring(close + _riskS, format.mintick) + ' | TP1=' + str.tostring(close - _riskS, format.mintick) + ' | TP2=' + str.tostring(close - 2 * _riskS, format.mintick), alert.freq_once_per_bar_close)
+    alert('🐺 RULE SHORT | ' + syminfo.ticker + ' | ' + currentTFLabel + ' | entry≈' + f_px(close) + ' | SL=' + str.tostring(close + _riskS, format.mintick) + ' | TP1=' + str.tostring(close - _riskS, format.mintick) + ' | TP2=' + str.tostring(close - 2 * _riskS, format.mintick), alert.freq_once_per_bar_close)
 
 deskPos = deskPosInput == 'Top Left' ? position.top_left : deskPosInput == 'Top Center' ? position.top_center : deskPosInput == 'Top Right' ? position.top_right : deskPosInput == 'Bottom Left' ? position.bottom_left : deskPosInput == 'Bottom Center' ? position.bottom_center : position.bottom_right
 deskPos := deskPos == pos1 and Stable1 ? (pos1 == position.top_left ? position.bottom_right : position.top_left) : deskPos
@@ -3784,7 +3747,7 @@ if barstate.islast and deskShow and not na(desk)
         f_deskCell(0, 9, isGoldMode ? "DXY STATUS" : "TOTAL / TOTAL2", labelColor, background)
         f_deskCell(1, 9, isGoldMode ? f_deskStatus(deskClosedDir1, deskClosedSlotTime1) : f_deskStatus(deskClosedDir1, deskClosedSlotTime1) + " / " + f_deskStatus(deskClosedDir4, deskClosedSlotTime4), cyan, background)
     f_deskCell(0, _rPlan, "PLAN @CONFIRM", labelColor, background)
-    f_deskCell(1, _rPlan, deskDataOkClosed and deskState != 0 and not na(deskSL) ? "Entry " + str.tostring(deskEntry, format.mintick) + "  SL " + str.tostring(deskSL, format.mintick) + "  TP1 " + str.tostring(deskTP1, format.mintick) + "  TP2 " + str.tostring(deskTP2, format.mintick) : deskDataOkClosed and deskEarlyDir != 0 and not na(deskEarlySL) ? "EARLY Entry " + str.tostring(deskEarlyEntry, format.mintick) + "  SL " + str.tostring(deskEarlySL, format.mintick) + "  TP1 " + str.tostring(deskEarlyTP1, format.mintick) + "  TP2 " + str.tostring(deskEarlyTP2, format.mintick) : "— no confirmed state", labelColor, background)
+    f_deskCell(1, _rPlan, deskDataOkClosed and deskState != 0 and not na(deskSL) ? "Entry " + f_px(deskEntry) + "  SL " + f_px(deskSL) + "  TP1 " + f_px(deskTP1) + "  TP2 " + f_px(deskTP2) : deskDataOkClosed and deskEarlyDir != 0 and not na(deskEarlySL) ? "EARLY Entry " + f_px(deskEarlyEntry) + "  SL " + f_px(deskEarlySL) + "  TP1 " + f_px(deskEarlyTP1) + "  TP2 " + f_px(deskEarlyTP2) : "— no confirmed state", labelColor, background)
     f_deskCell(0, _rRisk, "RISK • LIVE", labelColor, background)
     f_deskCell(1, _rRisk, deskDataOkClosed and deskState != 0 and not na(deskCurR) ? "risk " + str.tostring(deskRiskAtr, "#.#") + " ATR • now " + (deskCurR >= 0 ? "+" : "") + str.tostring(deskCurR, "#.#") + "R" + (deskCurR <= -1 ? " • SL breached" : "") : "—", deskRiskColor, background)
     f_deskCell(0, _rCau, "CAUTION", labelColor, header)

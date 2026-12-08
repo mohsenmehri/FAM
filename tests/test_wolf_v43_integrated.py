@@ -34,7 +34,8 @@ def _norm(x):
     x = re.sub(r",\s*minval\s*=\s*-?[\d.]+", "", x)
     x = re.sub(r",\s*step\s*=\s*-?[\d.]+", "", x)
     x = re.sub(r",\s*inline\s*=\s*'(?:[^'\\]|\\.)*'", "", x)
-    return re.sub(r"\s+", " ", x).strip()
+    x = re.sub(r"\s+", " ", x).strip()
+    return re.sub(r"\s*([,()])\s*", r"\1", x)
 
 class IntegratedV43Checks(unittest.TestCase):
     def test_original_inputs_retained_with_documented_label_and_tooltip_changes(self):
