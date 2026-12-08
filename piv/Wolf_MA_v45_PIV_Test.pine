@@ -79,6 +79,7 @@ bt60   = request.security(syminfo.tickerid, "60", f_barTest(), lookahead = barme
 btD    = request.security(syminfo.tickerid, "D",  f_barTest(), lookahead = barmerge.lookahead_on, calc_bars_count = 3000)
 bt60nc = request.security(syminfo.tickerid, "60", f_barTest(), lookahead = barmerge.lookahead_on)
 btDnc  = request.security(syminfo.tickerid, "D",  f_barTest(), lookahead = barmerge.lookahead_on)
+bt60c100 = request.security(syminfo.tickerid, "60", f_barTest(), lookahead = barmerge.lookahead_on, calc_bars_count = 100)
 // Guarded locals: request UDT objects can be na on early bars (no context data yet).
 int _bt60ctx = na(bt60) ? na : bt60.ctx
 int _bt60org = na(bt60) ? na : bt60.org
@@ -92,6 +93,8 @@ int _btDfirst = na(btD) ? na : btD.firstIdx
 int _btDorgT = na(btD) ? na : btD.orgTime
 int _bt60ncctx = na(bt60nc) ? na : bt60nc.ctx
 int _bt60ncfirst = na(bt60nc) ? na : bt60nc.firstIdx
+int _bt60c100ctx = na(bt60c100) ? na : bt60c100.ctx
+int _bt60c100first = na(bt60c100) ? na : bt60c100.firstIdx
 
 // Boundary logic (pure simulation): emittable iff age <= 3000; evictable iff age > 3000.
 f_emittable(int age) => not na(age) and age <= 3000
@@ -154,6 +157,11 @@ var int _dCxD = na
 if na(_dChD) and not na(_btDctx)
     _dChD := bar_index
     _dCxD := _btDctx
+var int _dCh60c100 = na
+var int _dCx60c100 = na
+if na(_dCh60c100) and not na(_bt60c100ctx)
+    _dCh60c100 := bar_index
+    _dCx60c100 := _bt60c100ctx
 
 // ---------------- T2/T3: UDT requests (budget structure) ----------------
 f_tfTest() =>
@@ -436,7 +444,7 @@ if barstate.islast
     table.cell(_tbl, 1, 4, _t1matchD ? "MATCH" : "DIFF", text_size = size.small, text_color = _t1matchD ? color.lime : color.orange)
     table.cell(_tbl, 0, 5, "T2 TfState25/HtState9 sample 5m:", text_size = size.small, text_color = color.white)
     table.cell(_tbl, 1, 5, (na(t5m) ? "na" : t5m.trend) + " c=" + str.tostring(na(t5m) ? na : t5m.conf) + " x=" + str.tostring(na(t5m) ? na : t5m.ctxBarIdx) + " ht=" + str.tostring(na(h240) ? na : h240.dir), text_size = size.small, text_color = color.white)
-    table.cell(_tbl, 0, 6, "T3 requests=38 elements=59 (12+1+4 UDT + 42 desk)", text_size = size.small, text_color = color.white)
+    table.cell(_tbl, 0, 6, "T3 requests=39 elements=60 (18 UDT + 42 desk)", text_size = size.small, text_color = color.white)
     table.cell(_tbl, 1, 6, "COUNTED (compile=TV)", text_size = size.small, text_color = color.orange)
     table.cell(_tbl, 0, 7, "T4A alloc order+dedup: " + _t4detail, text_size = size.small, text_color = color.white)
     table.cell(_tbl, 1, 7, _t4pass ? "PASS-SIM" : "FAIL", text_size = size.small, text_color = _t4pass ? color.lime : color.red)
@@ -454,5 +462,5 @@ if barstate.islast
     table.cell(_tbl, 1, 13, "OBSERVE (TV)", text_size = size.small, text_color = color.orange)
     table.cell(_tbl, 0, 14, "T1 DELIV60noCalc firstCh=" + str.tostring(_dCh60nc) + " spanCh=" + str.tostring(bar_index - _dCh60nc + 1) + " spanCtx=" + str.tostring(_bt60ncctx - _dCx60nc + 1), text_size = size.small, text_color = color.white)
     table.cell(_tbl, 1, 14, "OBSERVE (TV)", text_size = size.small, text_color = color.orange)
-    table.cell(_tbl, 0, 15, "T1 DELIVDcalc firstCh=" + str.tostring(_dChD) + " spanCh=" + str.tostring(bar_index - _dChD + 1) + " spanCtx=" + str.tostring(_btDctx - _dCxD + 1), text_size = size.small, text_color = color.white)
+    table.cell(_tbl, 0, 15, "T1 DELIV60calc100 firstCh=" + str.tostring(_dCh60c100) + " spanCh=" + str.tostring(bar_index - _dCh60c100 + 1) + " spanCtx=" + str.tostring(_bt60c100ctx - _dCx60c100 + 1) + " w=" + str.tostring(_bt60c100ctx - _bt60c100first + 1), text_size = size.small, text_color = color.white)
     table.cell(_tbl, 1, 15, "OBSERVE (TV)", text_size = size.small, text_color = color.orange)
