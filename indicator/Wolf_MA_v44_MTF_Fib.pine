@@ -3334,7 +3334,7 @@ color deskFg = _isLight ? (deskHolding ? _pc140_95_10 : deskState == 1 and deskD
 color deskBg = _isLight ? (deskHolding ? _pc245_235_210 : deskState == 1 and deskDataOkClosed ? color.rgb(205, 242, 225) : deskState == -1 and deskDataOkClosed ? color.rgb(250, 222, 228) : _pc245_235_210) : (deskHolding ? _pc56_43_25 : deskState == 1 and deskDataOkClosed ? color.rgb(12, 64, 49) : deskState == -1 and deskDataOkClosed ? color.rgb(70, 27, 38) : _pc56_43_25)
 
 if Stable1 and na(violetMatrix)
-    violetMatrix := table.new(pos1, 6, 8, bgcolor = _tblBgEff, frame_color = _frameEff, frame_width = 1, border_color = _borderEff, border_width = 1)
+    violetMatrix := table.new(pos1, 6, 8, bgcolor = _tblBgEff, frame_color = _frameEff, frame_width = 2, border_color = _borderEff, border_width = 1)
     table.merge_cells(violetMatrix, 0, 0, 5, 0)
 
 violetSize = sizefont1 == 'size auto' ? size.auto : sizefont1 == 'size tiny' ? size.tiny : sizefont1 == 'size small' ? size.small : sizefont1 == 'size normal' ? size.normal : sizefont1 == 'size large' ? size.large : size.huge
@@ -3344,6 +3344,9 @@ f_violetCell(int col, int row, string cellText, color fg, color bg) =>
 f_violetScore(float score) =>
     na(score) ? "—" : str.tostring(math.round(score)) + "  " + (score >= 80 ? "▰▰▰▰▰" : score >= 60 ? "▰▰▰▰▱" : score >= 40 ? "▰▰▰▱▱" : score >= 20 ? "▰▰▱▱▱" : "▰▱▱▱▱")
 
+f_violetSignalText(string signal) =>
+    str.contains(signal, "LONG") ? "▲ " + signal : str.contains(signal, "SHORT") ? "▼ " + signal : str.contains(signal, "WAIT") ? "◆ " + signal : str.contains(signal, "DATA") ? "… " + signal : signal
+
 f_violetRow(int row, string tf, bool ready, bool higher, string trend, float lb, float sb, float score, string macro, string signal, color sigColor, color sigBg) =>
     color bg = row % 2 == 0 ? _cellBgEff : _cellAltEff
     f_violetCell(0, row, tf, color.rgb(196, 190, 210), bg)
@@ -3351,27 +3354,27 @@ f_violetRow(int row, string tf, bool ready, bool higher, string trend, float lb,
     f_violetCell(2, row, ready ? f_shortBias(lb, sb) : "—", ready ? f_shortBiasColor(lb, sb) : _nameTxtEff, bg)
     f_violetCell(3, row, ready ? f_violetScore(score) : "—", ready ? f_shortConfColor(score) : _nameTxtEff, bg)
     f_violetCell(4, row, ready ? f_shortMacro(macro) : "DATA?", ready ? _hdrTxtEff : _nameTxtEff, bg)
-    f_violetCell(5, row, ready ? signal : higher ? "DATA?" : "TF≤CHART", ready ? sigColor : _hdrTxtEff, ready ? sigBg : bg)
+    f_violetCell(5, row, ready ? f_violetSignalText(signal) : higher ? "… DATA?" : "TF≤CHART", ready ? sigColor : _hdrTxtEff, ready ? sigBg : bg)
 
 if shouldRender and Stable1 and not na(violetMatrix)
-    f_violetCell(0, 0, "WOLF M-A   /   TF RAW + CURRENT STABLE", _hdrTxtEff, _hdrBgEff)
+    f_violetCell(0, 0, " WOLF M-A v4.4  /  CLOSED-BAR MATRIX  /  IDX ≠ WIN% ", _hdrTxtEff, _hdrBgEff)
     f_violetCell(0, 1, "TIME", _nameTxtEff, _nameBgEff)
     f_violetCell(1, 1, "TREND", _nameTxtEff, _nameBgEff)
     f_violetCell(2, 1, "BIAS", _nameTxtEff, _nameBgEff)
     f_violetCell(3, 1, "T-IDX", _nameTxtEff, _nameBgEff)
     f_violetCell(4, 1, "MACRO", _nameTxtEff, _nameBgEff)
-    f_violetCell(5, 1, "SIGNAL", _nameTxtEff, _nameBgEff)
+    f_violetCell(5, 1, "CLOSE SIGNAL", _nameTxtEff, _nameBgEff)
     f_violetRow(2, getTFLabel(ticker1TFCustom), _matrixReady1, _matrixHigher1, CT1, lb_tf1, sb_tf1, CONF1, macro_tf1, sig_tf1, sigCol_tf1, sigBg_tf1)
     f_violetRow(3, getTFLabel(ticker2TFCustom), _matrixReady2, _matrixHigher2, CT2, lb_tf2, sb_tf2, CONF2, macro_tf2, sig_tf2, sigCol_tf2, sigBg_tf2)
     f_violetRow(4, getTFLabel(ticker3TFCustom), _matrixReady3, _matrixHigher3, CT3, lb_tf3, sb_tf3, CONF3, macro_tf3, sig_tf3, sigCol_tf3, sigBg_tf3)
     f_violetRow(5, getTFLabel(ticker4TFCustom), _matrixReady4, _matrixHigher4, CT4, lb_tf4, sb_tf4, CONF4, macro_tf4, sig_tf4, sigCol_tf4, sigBg_tf4)
-    f_violetRow(6, currentTFLabel + " •", deskDataOkClosed, true, deskClosedTrendState, deskClosedL, deskClosedS, deskClosedScore, deskClosedMacro, deskDecision, deskFg, deskBg)
+    f_violetRow(6, currentTFLabel + " • LOCK", deskDataOkClosed, true, deskClosedTrendState, deskClosedL, deskClosedS, deskClosedScore, deskClosedMacro, deskDecision, deskFg, deskBg)
     f_violetCell(0, 7, "RULE", _nameTxtEff, _hdrBgEff)
     f_violetCell(1, 7, "INDEX", _nameTxtEff, _hdrBgEff)
     f_violetCell(2, 7, "NOT A", _nameTxtEff, _hdrBgEff)
     f_violetCell(3, 7, "WIN", _nameTxtEff, _hdrBgEff)
     f_violetCell(4, 7, "RATE", _nameTxtEff, _hdrBgEff)
-    f_violetCell(5, 7, "•", _hdrTxtEff, _hdrBgEff)
+    f_violetCell(5, 7, "CLOSED", _hdrTxtEff, _hdrBgEff)
 
 _deskAiLong = _aiLongRaw and barstate.isconfirmed and _deskDataOkEff
 _deskAiShort = _aiShortRaw and barstate.isconfirmed and _deskDataOkEff
@@ -3416,7 +3419,7 @@ if not deskShow and not na(desk)
     table.delete(desk)
     desk := na
 if deskShow and na(desk)
-    desk := table.new(deskPos, 4, deskCompact ? 12 : 14, bgcolor = _isLight ? _pc244_244_248 : color.rgb(14, 12, 25), frame_color = _isLight ? _pc120_90_180 : color.rgb(104, 65, 142), frame_width = 1, border_color = _isLight ? _pc190_185_205 : color.rgb(45, 53, 60), border_width = 1)
+    desk := table.new(deskPos, 4, deskCompact ? 12 : 14, bgcolor = _isLight ? _pc244_244_248 : color.rgb(14, 12, 25), frame_color = _isLight ? _pc120_90_180 : color.rgb(104, 65, 142), frame_width = 2, border_color = _isLight ? _pc190_185_205 : color.rgb(45, 53, 60), border_width = 1)
     table.merge_cells(desk, 0, 0, 3, 0)
     for _row = 1 to (deskCompact ? 11 : 13)
         table.merge_cells(desk, 1, _row, 3, _row)
@@ -3424,26 +3427,33 @@ if deskShow and na(desk)
 f_deskCell(int column, int row, string cellText, color fg, color bg) =>
     table.cell(desk, column, row, cellText, text_color = fg, bgcolor = bg, text_size = deskSize)
 
+f_deskStatusIcon() =>
+    not deskDataOkClosed ? "◆ WAIT" : deskState == 1 ? (deskHolding ? "▲ HOLD LONG" : "▲ LONG") : deskState == -1 ? (deskHolding ? "▼ HOLD SHORT" : "▼ SHORT") : deskEarlyDir == 1 ? "▽ EARLY LONG (" + deskEarlyKind + ")" : deskEarlyDir == -1 ? "▽ EARLY SHORT (" + deskEarlyKind + ")" : "◆ WAIT"
+
+f_deskStatusBg() =>
+    _autoUnsupported ? (_isLight ? color.rgb(232, 232, 238) : color.rgb(40, 42, 52)) : deskHolding ? (_isLight ? _pc245_235_210 : _pc56_43_25) : deskState == 1 and deskDataOkClosed ? (_isLight ? color.rgb(205, 242, 225) : color.rgb(12, 64, 49)) : deskState == -1 and deskDataOkClosed ? (_isLight ? color.rgb(250, 222, 228) : color.rgb(70, 27, 38)) : deskEarlyDir != 0 and deskDataOkClosed ? (_isLight ? color.rgb(255, 245, 220) : color.rgb(55, 35, 0)) : (_isLight ? _pc245_235_210 : _pc56_43_25)
+
 if barstate.islast and deskShow and not na(desk)
     color header = _isLight ? _pc225_218_245 : color.rgb(32, 23, 47)
     color background = _isLight ? _pc250_250_252 : color.rgb(20, 25, 32)
+    color altBg = _isLight ? color.rgb(242, 242, 248) : color.rgb(25, 30, 39)
     color labelColor = _isLight ? _pc60_50_90 : _pc174_159_199
     color cyan = _isLight ? color.rgb(0, 128, 128) : color.rgb(105, 207, 197)
     color _deskGold = _isLight ? color.rgb(150, 105, 20) : _pc211_170_99
     color _deskVal = _isLight ? color.rgb(70, 70, 85) : color.rgb(180, 190, 200)
-    f_deskCell(0, 0, "WOLF M-A   /   DECISION DESK   •   " + syminfo.ticker, _deskGold, header)
-    f_deskCell(0, 1, "DECISION", labelColor, background)
-    f_deskCell(1, 1, deskDecision + "  •  close " + deskClosedTime + (deskState != 0 and deskDataOkClosed ? "  •  " + str.tostring(deskStateAge) + " bars" : ""), deskFg, deskBg)
-    f_deskCell(0, 2, "WHY", labelColor, background)
-    f_deskCell(1, 2, deskWhy, deskFg, background)
+    f_deskCell(0, 0, " WOLF M-A v4.4  /  DECISION DESK  /  " + syminfo.ticker + "  /  " + currentTFLabel + " ", _deskGold, header)
+    f_deskCell(0, 1, "STATUS", labelColor, background)
+    f_deskCell(1, 1, f_deskStatusIcon() + "  •  close " + deskClosedTime + (deskState != 0 and deskDataOkClosed ? "  •  " + str.tostring(deskStateAge) + " bars" : ""), deskFg, f_deskStatusBg())
+    f_deskCell(0, 2, "WHY", labelColor, altBg)
+    f_deskCell(1, 2, deskWhy, deskFg, altBg)
     f_deskCell(0, 3, "TREND / BIAS", labelColor, background)
     f_deskCell(1, 3, deskClosedTrend + "  /  " + (deskDataOkClosed ? deskClosedBias : "—"), labelColor, background)
-    f_deskCell(0, 4, "HIGHER TF", labelColor, background)
-    f_deskCell(1, 4, deskClosedHtf, labelColor, background)
+    f_deskCell(0, 4, "HIGHER TF", labelColor, altBg)
+    f_deskCell(1, 4, deskClosedHtf, labelColor, altBg)
     f_deskCell(0, 5, "MACRO • CLOSE", labelColor, background)
     f_deskCell(1, 5, _autoUnsupported ? "Unsupported symbol in Auto" : deskDataOkClosed ? deskClosedMacro : "UNAVAILABLE", _deskGold, background)
-    f_deskCell(0, 6, "DATA • CLOSE", labelColor, background)
-    f_deskCell(1, 6, _autoUnsupported ? "UNSUPPORTED SYMBOL" : deskDataOkClosed ? "CURRENT MACRO READY" : "MIXED / STALE / MISSING", _deskVal, background)
+    f_deskCell(0, 6, "DATA • CLOSE", labelColor, altBg)
+    f_deskCell(1, 6, _autoUnsupported ? "UNSUPPORTED SYMBOL" : deskDataOkClosed ? "CURRENT MACRO READY" : "MIXED / STALE / MISSING", _deskVal, altBg)
     int _rPlan = deskCompact ? 9 : 11
     int _rRisk = deskCompact ? 10 : 12
     int _rCau  = deskCompact ? 11 : 13
@@ -3458,10 +3468,10 @@ if barstate.islast and deskShow and not na(desk)
         f_deskCell(0, 9, isGoldMode ? "DXY STATUS" : "TOTAL / TOTAL2", labelColor, background)
         f_deskCell(1, 9, isGoldMode ? f_deskStatus(deskClosedDir1, deskClosedSlotTime1) : f_deskStatus(deskClosedDir1, deskClosedSlotTime1) + " / " + f_deskStatus(deskClosedDir4, deskClosedSlotTime4), cyan, background)
     f_deskCell(0, _rPlan, "PLAN @CONFIRM", labelColor, background)
-    f_deskCell(1, _rPlan, deskDataOkClosed and deskState != 0 and not na(deskSL) ? "Entry " + f_px(deskEntry) + "  SL " + f_px(deskSL) + "  TP1 " + f_px(deskTP1) + "  TP2 " + f_px(deskTP2) : deskDataOkClosed and deskEarlyDir != 0 and not na(deskEarlySL) ? "EARLY " + deskEarlyKind + " Entry " + f_px(deskEarlyEntry) + "  SL " + f_px(deskEarlySL) + "  TP1 " + f_px(deskEarlyTP1) + "  TP2 " + f_px(deskEarlyTP2) : "— no confirmed state", labelColor, background)
-    f_deskCell(0, _rRisk, "RISK • LIVE", labelColor, background)
-    f_deskCell(1, _rRisk, deskDataOkClosed and deskState != 0 and not na(deskCurR) ? "risk " + f_r1(deskRiskAtr) + " ATR • now " + (deskCurR >= 0 ? "+" : "") + f_r1(deskCurR) + "R" + (deskCurR <= -1 ? " • SL breached" : "") : "—", deskRiskColor, background)
-    f_deskCell(0, _rCau - 1, "FIB SRC", labelColor, background)
-    f_deskCell(1, _rCau - 1, _fibPanelTxt, labelColor, background)
+    f_deskCell(1, _rPlan, deskDataOkClosed and deskState != 0 and not na(deskSL) ? "Entry " + f_px(deskEntry) + "  |  SL " + f_px(deskSL) + "  |  TP1 " + f_px(deskTP1) + "  |  TP2 " + f_px(deskTP2) : deskDataOkClosed and deskEarlyDir != 0 and not na(deskEarlySL) ? "EARLY " + deskEarlyKind + " Entry " + f_px(deskEarlyEntry) + "  |  SL " + f_px(deskEarlySL) + "  |  TP1 " + f_px(deskEarlyTP1) + "  |  TP2 " + f_px(deskEarlyTP2) : "— no confirmed state", labelColor, background)
+    f_deskCell(0, _rRisk, "RISK • LIVE", labelColor, altBg)
+    f_deskCell(1, _rRisk, deskDataOkClosed and deskState != 0 and not na(deskCurR) ? "risk " + f_r1(deskRiskAtr) + " ATR  |  now " + (deskCurR >= 0 ? "+" : "") + f_r1(deskCurR) + "R" + (deskCurR <= -1 ? "  |  SL breached" : "") : "—", deskRiskColor, altBg)
+    f_deskCell(0, deskCompact ? 8 : 10, "FIB SRC", labelColor, altBg)
+    f_deskCell(1, deskCompact ? 8 : 10, _fibPanelTxt, labelColor, altBg)
     f_deskCell(0, _rCau, "CAUTION", labelColor, header)
-    f_deskCell(1, _rCau, _htfAnchorMissing ? "HTF anchor guide unavailable • levels shown" : "idx≠win% • HOLD≠entry • legacy alerts raw", labelColor, header)
+    f_deskCell(1, _rCau, _htfAnchorMissing ? "HTF anchor guide unavailable • levels shown" : "closed-bar desk • idx≠win% • HOLD≠new entry • legacy alerts raw", labelColor, header)

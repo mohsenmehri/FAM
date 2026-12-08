@@ -182,6 +182,19 @@ class WolfV44MTFFibTests(unittest.TestCase):
         self.assertIn('UNSUPPORTED SYMBOL', SRC)
         self.assertNotIn('Choose the correct market', SRC)
 
+    def test_presentation_closed_bar_labels_and_fib_row(self):
+        # Closed-bar presentation layer (visual only, engine untouched).
+        self.assertIn('CLOSED-BAR MATRIX', SRC)
+        self.assertIn('"CLOSE SIGNAL"', SRC)
+        self.assertIn('f_violetSignalText', SRC)
+        self.assertIn('f_deskStatusIcon()', SRC)
+        self.assertIn('f_deskStatusBg()', SRC)
+        self.assertIn('"STATUS"', SRC)
+        # FIB SRC must not overwrite the RISK row (_rCau-1 == _rRisk before).
+        self.assertIn('deskCompact ? 8 : 10, "FIB SRC"', SRC)
+        self.assertNotIn('f_deskCell(0, _rCau - 1', SRC)
+        self.assertNotIn('f_deskCell(1, _rCau - 1', SRC)
+
     def test_context_anchor_times_use_ring_buffer_not_time_history(self):
         # Security-context `time` buffers can be smaller than the 3000 guard
         # ("beyond the historical buffer" runtime error, image-55).
