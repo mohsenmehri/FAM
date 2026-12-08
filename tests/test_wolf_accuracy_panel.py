@@ -122,6 +122,10 @@ class AccuracyPanelChecks(unittest.TestCase):
         self.assertIn('_isLight ? color.rgb(244, 244, 248) : tblBg', S)
         self.assertIn('deskCompact ? 11 : 13', S)
         self.assertIn('bar_index - fibA1Idx <= ANCHOR_SEARCH_BARS', S)
+        self.assertNotIn('time[fibA1Idx]', S)
+        self.assertNotIn('time[fibA0Idx]', S)
+        self.assertIn('time[bar_index - fibA1Idx]', S)
+        self.assertIn('time[bar_index - fibA0Idx]', S)
         self.assertIn("fiboCustomLevels = input.string('', 'Custom fibo values (override)'", S)
         self.assertIn("str.split(fiboCustomLevels, ',')", S)
 
