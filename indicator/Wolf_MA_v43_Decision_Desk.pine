@@ -98,6 +98,12 @@ deskExitBars = input.int(3, 'Weak or opposite bars before WAIT', minval = 1, max
 deskTP1Mult = input.float(1.0, 'TP1 multiple (R)', minval = 0.25, step = 0.25, group = 'Decision Desk', tooltip = 'TP1 = entry +/- risk x this multiple. Frozen at confirmation.')
 deskTP2Mult = input.float(2.0, 'TP2 multiple (R)', minval = 0.25, step = 0.25, group = 'Decision Desk', tooltip = 'TP2 = entry +/- risk x this multiple. Frozen at confirmation.')
 deskMaxRiskAtr = input.float(0.0, 'Max structure risk (ATR, 0=off)', minval = 0.0, step = 0.5, group = 'Decision Desk', tooltip = 'If set (>0), a new confirmation is rejected when the structure risk exceeds this many ATR (scalp protection; the structure stop is never moved closer artificially). WHY shows the rejection.')
+deskMacroMode = input.string('Hard gate', 'Macro gate mode', options = ['Hard gate', 'Soft (advisory)'], group = 'Decision Desk', tooltip = 'Hard: mixed/stale macro blocks the desk (WAIT). Soft: decisions allowed when macro directions are known (not mixed), freshness ignored; panel rows still show STALE/MIXED transparently. Market-mode check applies in both.')
+deskEarlySetup = input.bool(true, 'EARLY full setup (sweep+displacement+structure)', group = 'Decision Desk', tooltip = 'Adds a setup-based EARLY (liquidity sweep within 3 bars + displacement within 3 bars + internal structure break within 5 bars) on top of the first-strong-bar EARLY.')
+deskBlockVolatile = input.bool(true, 'Block entries on volatility spikes', group = 'Decision Desk', tooltip = 'Rejects new confirmations and EARLY on spike bars (body or ATR ratio beyond the thresholds below).')
+deskVolBodyMult = input.float(2.5, 'Volatility body multiple (xATR)', minval = 0.5, step = 0.25, group = 'Decision Desk')
+deskVolAtrRatio = input.float(2.0, 'Volatility ATR ratio cap', minval = 0.5, step = 0.25, group = 'Decision Desk', tooltip = 'ATR(14)/SMA50(ATR) above this = volatile regime.')
+deskRangeGuard = input.bool(true, 'Range guard (reversals only)', group = 'Decision Desk', tooltip = 'In Range trend state, the streak-based EARLY is disabled (sweep-reversal EARLY still allowed) and WHY warns. CONFIRMED logic unchanged.')
 deskMaxAge = input.int(1, 'Maximum macro age in hours', minval = 1, maxval = 720, group = 'Decision Desk', tooltip = 'Uses the larger of this value and three chart periods; mixed or stale macro data blocks the decision.')
 deskLiveClock = input.bool(true, 'Use wall clock for live data age', group = 'Decision Desk', tooltip = 'Uses timenow only on the live edge (realtime bar within one period + 1m of its close). Historical and Replay bars use bar close time, so Replay freshness is measured in replay time, not real-world time.')
 allowObRangeFallback = input.bool(false, 'Use candle range when volume missing', group = 'Order Block', tooltip = 'Off avoids volume OBs without actual volume. Range is not volume.')
@@ -1891,6 +1897,9 @@ f_htfSwingState() =>
 //                    PRE-CALCULATIONS (CHART)
 // ═══════════════════════════════════════════════════════════════
 atrValue      = ta.atr(atrLen)
+_atrBase50 = ta.sma(atrValue, 50)
+_atrRatio  = not na(atrValue) and atrValue > 0.0 and not na(_atrBase50) and _atrBase50 > 0.0 ? atrValue / _atrBase50 : 1.0
+_regimeVolatile = (not na(atrValue) and atrValue > 0.0 and math.abs(close - open) > atrValue * deskVolBodyMult) or _atrRatio > deskVolAtrRatio
 highest10     = ta.highest(high, eqLen)
 lowest10      = ta.lowest(low,   eqLen)
 _barConfirmed = not confirmOnClose or barstate.isconfirmed
@@ -1910,6 +1919,8 @@ isEqualHigh  = not na(high[1]) and high[1] > 0.0 and f_safeDiv(math.abs(high - h
 isEqualLow   = not na(low[1])  and low[1]  > 0.0 and f_safeDiv(math.abs(low  - low[1]),  low[1])  <= eqHighTolerance and low  <= lowest10[1]
 liqSweepHigh = high > highest10[1] and close < highest10[1]
 liqSweepLow  = low  < lowest10[1]  and close > lowest10[1]
+_sweepLow3  = math.sum(liqSweepLow ? 1 : 0, 3) > 0
+_sweepHigh3 = math.sum(liqSweepHigh ? 1 : 0, 3) > 0
 
 var array<box>   liqBoxes   = array.new_box(0)
 var array<float> liqBoxTops = array.new_float(0)
@@ -2124,6 +2135,10 @@ _impulse    = f_safeDiv(math.abs(close - open), atrValue)
 
 // ── ۲) اجرای موتور داخلی (Internal: iBOS / iCHoCH) — فعال حتی داخل رنج Swing
 [_, _iBrkEvent, _iBrkFromIdx, _iBrkPrice] = f_stepInternalStructure(atrValue, dualIntPivLen, dualIntMinAtr)
+_iBullEvt = _iBrkEvent == 2 or _iBrkEvent == -2 or _iBrkEvent == 3
+_iBearEvt = _iBrkEvent != 0 and not _iBullEvt
+_iBull5   = _iBullEvt or _iBullEvt[1] or _iBullEvt[2] or _iBullEvt[3] or _iBullEvt[4]
+_iBear5   = _iBearEvt or _iBearEvt[1] or _iBearEvt[2] or _iBearEvt[3] or _iBearEvt[4]
 
 // ── ۳) اجرای موتور ATR ZigZag (Directional Change) — فراخوانی بدون شرط
 [_azDir, _azLastConf, _azConfH, _azConfHi, _azConfHB, _azConfL, _azConfLi, _azConfLB, _azExtP, _azExtIdx, _azExtBody, _azNewConf] = f_stepAtrZigZag(atrValue, atrZzMult)
@@ -2591,6 +2606,10 @@ _deskDir4 = f_deskDirection(_rawSlot4)
 _deskDxyDir = f_deskDirection(_deskDxyRaw)
 _deskMarketOk = marketMode != 'Auto' or _autoGold or _autoCrypto
 _deskDataOk = _deskMarketOk and _deskDir1 != 0 and _deskDir2 != 0 and _deskDir3 != 0 and (isGoldMode or _deskDir4 != 0) and f_deskFresh(_deskTime1) and f_deskFresh(_deskTime2) and f_deskFresh(_deskTime3) and (isGoldMode or f_deskFresh(_deskTime4))
+// Soft mode: directions must be known (non-mixed) but freshness is ignored (panel rows
+// still flag STALE/MIXED transparently). Hard mode (default) uses the full gate above.
+_deskDataOkSoft = _deskMarketOk and _deskDir1 != 0 and _deskDir2 != 0 and _deskDir3 != 0 and (isGoldMode or _deskDir4 != 0)
+_deskDataOkEff = deskMacroMode == 'Soft (advisory)' ? _deskDataOkSoft : _deskDataOk
 
 // تشخیص دقیق بیت‌کوین بدون مثبت کاذب روی BTCDOM / BTCDOWN / BTC3S / BTCUP / BTCST / BTCS
 _tkrUp  = str.upper(syminfo.ticker)
@@ -2959,9 +2978,9 @@ f_getSignalFinal(_trend, _lb, _sb, _conf, _macro, _alCnt, _alCntB, _htfConflict,
 [sig_tf4, sigCol_tf4, sigBg_tf4] = f_getSignalFinal(CT4, lb_tf4, sb_tf4, CONF4, macro_tf4, alCnt_tf4, alCntB_tf4, htfConflict_tf4,  htfAligned_tf4,   isGoldMode, _isBtcChart)
 [sig_cur, sigCol_cur, sigBg_cur] = f_getSignalFinal(CTL, lb_cur, sb_cur, CONFL, macro_cur, _alignCount, _alignCountBear, htfConflict_cur, htfAligned_cur, isGoldMode, _isBtcChart)
 
-sig_cur_confirmed    = not _deskDataOk ? "DATA?" : _barConfirmed ? sig_cur : "⏳ " + sig_cur
-sigCol_cur_confirmed = not _deskDataOk ? color.rgb(211,170,99) : _barConfirmed ? sigCol_cur : color.rgb(120, 120, 120)
-sigBg_cur_confirmed  = not _deskDataOk ? color.rgb(45,35,25) : _barConfirmed ? sigBg_cur : color.rgb(30, 30, 40)
+sig_cur_confirmed    = not _deskDataOkEff ? "DATA?" : _barConfirmed ? sig_cur : "⏳ " + sig_cur
+sigCol_cur_confirmed = not _deskDataOkEff ? color.rgb(211,170,99) : _barConfirmed ? sigCol_cur : color.rgb(120, 120, 120)
+sigBg_cur_confirmed  = not _deskDataOkEff ? color.rgb(45,35,25) : _barConfirmed ? sigBg_cur : color.rgb(30, 30, 40)
 
 // ═══════════════════════════════════════════════════════════════
 //   OVERALL RECOMMENDATION  (با شمارش رژیم‌ها برای ردیف «کلی»)
@@ -3876,7 +3895,7 @@ var float deskEarlySL = na
 var float deskEarlyTP1 = na
 var float deskEarlyTP2 = na
 if barstate.isconfirmed
-    deskDataOkClosed := _deskDataOk
+    deskDataOkClosed := _deskDataOkEff
     deskClosedTime := na(time_close) ? "—" : str.format_time(time_close, "HH:mm", syminfo.timezone)
     deskClosedTrend := getTrendLabel(CTL)
     deskClosedTrendState := CTL
@@ -3902,15 +3921,16 @@ if barstate.isconfirmed
         deskClosedSlotTime3 := _deskTime3
         deskClosedSlotTime4 := _deskTime4
         deskClosedDxyTime := _deskDxyTime
-        deskClosedMacro := _deskDataOk ? macro_cur : "UNAVAILABLE"
-    deskRaw := _deskDataOk and sig_cur == "🟢 LONG" ? 1 : _deskDataOk and sig_cur == "🔴 SHORT" ? -1 : 0
+        deskClosedMacro := _deskDataOkEff ? macro_cur : "UNAVAILABLE"
+    deskRaw := _deskDataOkEff and sig_cur == "🟢 LONG" ? 1 : _deskDataOkEff and sig_cur == "🔴 SHORT" ? -1 : 0
     int _deskPrevState = deskState
     float _deskAtrSafe = (not na(atrValue) and atrValue > 0.0) ? atrValue : math.max(high - low, syminfo.mintick)
     float _deskRiskLong = math.max(close - (nz(structureLow, low) - 0.5 * _deskAtrSafe), 0.5 * _deskAtrSafe)
     float _deskRiskShort = math.max((nz(structureHigh, high) + 0.5 * _deskAtrSafe) - close, 0.5 * _deskAtrSafe)
     bool _deskRiskOk = deskMaxRiskAtr <= 0 or (deskRaw == 1 ? _deskRiskLong : _deskRiskShort) / _deskAtrSafe <= deskMaxRiskAtr
     deskRiskOkClosed := _deskRiskOk
-    if not _deskDataOk
+    bool _deskVolOk = not deskBlockVolatile or not _regimeVolatile
+    if not _deskDataOkEff
         deskState := 0
         deskCandidate := 0
         deskStreak := 0
@@ -3922,7 +3942,7 @@ if barstate.isconfirmed
         else
             deskCandidate := 0
             deskStreak := 0
-        if deskRaw != 0 and deskStreak >= deskConfirmBars and _deskRiskOk
+        if deskRaw != 0 and deskStreak >= deskConfirmBars and _deskRiskOk and _deskVolOk
             deskState := deskRaw
             deskWeakBars := 0
         else if deskState != 0 and deskRaw == deskState
@@ -3965,7 +3985,13 @@ if barstate.isconfirmed
     // no confirmed state yet). Provisional plan uses the same frozen formula; cleared as
     // soon as the candidate disappears or upgrades to CONFIRMED (same setup, no duplicate).
     int _prevEarly = deskEarlyDir
-    deskEarlyDir := deskState == 0 and deskCandidate != 0 and deskStreak == 1 ? deskCandidate : 0
+    bool _dispBull3 = dispIsBullish or dispIsBullish[1] or dispIsBullish[2]
+    bool _dispBear3 = dispIsBearish or dispIsBearish[1] or dispIsBearish[2]
+    bool _earlyLongSetup = deskEarlySetup and _deskVolOk and _sweepLow3 and _dispBull3 and _iBull5 and nz(lb_cur, 0.0) >= nz(sb_cur, 0.0)
+    bool _earlyShortSetup = deskEarlySetup and _deskVolOk and _sweepHigh3 and _dispBear3 and _iBear5 and nz(sb_cur, 0.0) >= nz(lb_cur, 0.0)
+    bool _earlyStreakLong = deskCandidate == 1 and deskStreak == 1 and _deskVolOk and not (deskRangeGuard and trendState == "Range")
+    bool _earlyStreakShort = deskCandidate == -1 and deskStreak == 1 and _deskVolOk and not (deskRangeGuard and trendState == "Range")
+    deskEarlyDir := deskState == 0 and (_earlyLongSetup or _earlyStreakLong) and not _earlyShortSetup ? 1 : deskState == 0 and (_earlyShortSetup or _earlyStreakShort) and not _earlyLongSetup ? -1 : 0
     if deskEarlyDir == 1 and _prevEarly != 1
         deskEarlyEntry := close
         deskEarlySL := close - _deskRiskLong
@@ -3984,11 +4010,11 @@ if barstate.isconfirmed
 
 bool deskHolding = deskDataOkClosed and deskState != 0 and deskRaw != deskState
 string deskDecision = not deskDataOkClosed ? "WAIT" : deskState == 0 and deskEarlyDir == 1 ? "EARLY LONG" : deskState == 0 and deskEarlyDir == -1 ? "EARLY SHORT" : deskState == 0 ? "WAIT" : deskState == 1 ? (deskHolding ? "HOLD LONG" : "LONG") : (deskHolding ? "HOLD SHORT" : "SHORT")
-string deskWhyBase = not deskDataOkClosed ? (_deskMarketOk ? "Macro mixed, stale or missing" : "Choose the correct market") : deskHolding ? "Previous state only; no new entry" : deskState != 0 ? "Direction confirmed on closed bars" : deskCandidate != 0 and deskStreak >= deskConfirmBars and not deskRiskOkClosed ? "Risk too large • confirmation rejected" : deskEarlyDir != 0 ? "EARLY: first strong bar " + str.tostring(deskStreak) + "/" + str.tostring(deskConfirmBars) + " • not confirmed" : deskCandidate != 0 ? "Confirming " + str.tostring(deskStreak) + "/" + str.tostring(deskConfirmBars) : "No confirmed direction"
+string deskWhyBase = not deskDataOkClosed ? (_deskMarketOk ? "Macro mixed, stale or missing" : "Choose the correct market") : deskHolding ? "Previous state only; no new entry" : deskState != 0 ? "Direction confirmed on closed bars" : deskCandidate != 0 and deskStreak >= deskConfirmBars and not deskRiskOkClosed ? "Risk too large • confirmation rejected" : deskEarlyDir != 0 ? "EARLY setup • not confirmed (needs " + str.tostring(deskConfirmBars) + " strong closes)" : deskCandidate != 0 ? "Confirming " + str.tostring(deskStreak) + "/" + str.tostring(deskConfirmBars) : "No confirmed direction"
 // Displayed decision/WHY are closed-bar based only: live macro flicker (1m directions
 // flipping tick to tick) must not toggle panel text intrabar. Live invalidation takes
 // effect on the next closed bar (state machine + DATA-CLOSE row).
-string deskWhy = deskWhyBase + (deskState != 0 and deskDataOkClosed and deskClosedHtf == "CONFLICT" ? " • vs HTF" : "") + (deskState == 1 and deskDataOkClosed and deskClosedZone == "PREMIUM" ? " • premium zone" : deskState == -1 and deskDataOkClosed and deskClosedZone == "DISCOUNT" ? " • discount zone" : "")
+string deskWhy = deskWhyBase + (deskState != 0 and deskDataOkClosed and deskClosedHtf == "CONFLICT" ? " • vs HTF" : "") + (deskState == 1 and deskDataOkClosed and deskClosedZone == "PREMIUM" ? " • premium zone" : deskState == -1 and deskDataOkClosed and deskClosedZone == "DISCOUNT" ? " • discount zone" : "") + (deskRangeGuard and deskDataOkClosed and deskClosedTrendState == "Range" ? " • range: reversals only" : "")
 // Live mark-to-plan in R units. <= -1R means the frozen SL is already breached intrabar,
 // even though the close-bar state machine has not exited yet.
 float deskCurR = deskState == 1 and not na(deskEntry) and not na(deskRisk) and deskRisk > 0 ? (close - deskEntry) / deskRisk : deskState == -1 and not na(deskEntry) and not na(deskRisk) and deskRisk > 0 ? (deskEntry - close) / deskRisk : na
@@ -4041,24 +4067,24 @@ if shouldRender and Stable1 and matrixStyle == 'Violet Emerald' and not na(viole
 //          ALERTS
 // ═══════════════════════════════════════════════════════════════
 // Legacy alerts below are raw and differ from stable Decision Desk alerts; keep names for existing users.
-_sigLongCur   = sig_cur == "🟢 LONG"  and barstate.isconfirmed and _deskDataOk
-_sigShortCur  = sig_cur == "🔴 SHORT" and barstate.isconfirmed and _deskDataOk
-_deskAiLong = _aiLongRaw and barstate.isconfirmed and _deskDataOk
-_deskAiShort = _aiShortRaw and barstate.isconfirmed and _deskDataOk
+_sigLongCur   = sig_cur == "🟢 LONG"  and barstate.isconfirmed and _deskDataOkEff
+_sigShortCur  = sig_cur == "🔴 SHORT" and barstate.isconfirmed and _deskDataOkEff
+_deskAiLong = _aiLongRaw and barstate.isconfirmed and _deskDataOkEff
+_deskAiShort = _aiShortRaw and barstate.isconfirmed and _deskDataOkEff
 _aiLongEdge   = _deskAiLong and not _deskAiLong[1]
 _aiShortEdge  = _deskAiShort and not _deskAiShort[1]
 _sigLongEdge  = _sigLongCur  and not _sigLongCur[1]
 _sigShortEdge = _sigShortCur and not _sigShortCur[1]
 
 // These alerts match the stable decision transitions; legacy alerts remain raw.
-deskNewLong = barstate.isconfirmed and _deskDataOk and deskState == 1 and deskState[1] != 1
-deskNewShort = barstate.isconfirmed and _deskDataOk and deskState == -1 and deskState[1] != -1
+deskNewLong = barstate.isconfirmed and _deskDataOkEff and deskState == 1 and deskState[1] != 1
+deskNewShort = barstate.isconfirmed and _deskDataOkEff and deskState == -1 and deskState[1] != -1
 deskNewWait = barstate.isconfirmed and deskState == 0 and deskState[1] != 0
 alertcondition(deskNewLong, 'Decision Desk LONG confirmed', 'Confirmed stable LONG state on bar close')
 alertcondition(deskNewShort, 'Decision Desk SHORT confirmed', 'Confirmed stable SHORT state on bar close')
 alertcondition(deskNewWait, 'Decision Desk WAIT', 'Stable directional state ended on bar close')
-deskEarlyLong = barstate.isconfirmed and _deskDataOk and deskEarlyDir == 1 and deskEarlyDir[1] != 1
-deskEarlyShort = barstate.isconfirmed and _deskDataOk and deskEarlyDir == -1 and deskEarlyDir[1] != -1
+deskEarlyLong = barstate.isconfirmed and _deskDataOkEff and deskEarlyDir == 1 and deskEarlyDir[1] != 1
+deskEarlyShort = barstate.isconfirmed and _deskDataOkEff and deskEarlyDir == -1 and deskEarlyDir[1] != -1
 alertcondition(deskEarlyLong, 'Decision Desk EARLY LONG', 'First strong closed bar of a potential LONG (not yet confirmed)')
 alertcondition(deskEarlyShort, 'Decision Desk EARLY SHORT', 'First strong closed bar of a potential SHORT (not yet confirmed)')
 

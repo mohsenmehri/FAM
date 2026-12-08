@@ -45,7 +45,7 @@ class StabilizedDecisionTests(unittest.TestCase):
 
     def test_pine_source_has_expected_gating_and_clear_hold_label(self):
         s = Path('indicator/Wolf_MA_v43_Decision_Desk.pine').read_text()
-        self.assertIn('if barstate.isconfirmed\n    deskDataOkClosed := _deskDataOk\n    deskClosedTime', s)
+        self.assertIn('if barstate.isconfirmed\n    deskDataOkClosed := _deskDataOkEff\n    deskClosedTime', s)
         self.assertIn('deskStreak >= deskConfirmBars', s)
         self.assertIn('deskWeakBars >= deskExitBars', s)
         self.assertIn('not deskDataOkClosed ? "WAIT" : deskState == 0 and deskEarlyDir == 1 ? "EARLY LONG"', s)
