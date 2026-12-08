@@ -84,7 +84,7 @@ class AccuracyPanelChecks(unittest.TestCase):
     def test_decision_latched_on_closed_bar_gate(self):
         self.assertIn('var bool deskDataOkClosed = false', S)
         self.assertIn('deskDataOkClosed := _deskDataOk', S)
-        self.assertIn('not deskDataOkClosed or deskState == 0 ? "WAIT"', S)
+        self.assertIn('not deskDataOkClosed ? "WAIT" : deskState == 0 and deskEarlyDir == 1 ? "EARLY LONG"', S)
 
     def test_fibo_levels_drawn_when_guide_anchor_unavailable(self):
         # The diagonal guide is drawn by exact HTF anchor times (bar_time), clipped/extended
@@ -128,6 +128,16 @@ class AccuracyPanelChecks(unittest.TestCase):
         self.assertIn('time[bar_index - fibA0Idx]', S)
         self.assertIn("fiboCustomLevels = input.string('', 'Custom fibo values (override)'", S)
         self.assertIn("str.split(fiboCustomLevels, ',')", S)
+
+    def test_early_layer_and_risk_inputs(self):
+        self.assertIn('var int deskEarlyDir = 0', S)
+        self.assertIn('"EARLY LONG"', S)
+        self.assertIn('"EARLY SHORT"', S)
+        self.assertIn("'Decision Desk EARLY LONG'", S)
+        self.assertIn("deskTP1Mult = input.float(1.0", S)
+        self.assertIn('deskStreak >= deskConfirmBars and _deskRiskOk', S)
+        self.assertIn('_deskRiskLong * deskTP1Mult', S)
+        self.assertIn('Risk too large • confirmation rejected', S)
 
     def test_no_new_request_security_sites(self):
         self.assertEqual(len(re.findall(r'\brequest\.security\(', S)), 26)
