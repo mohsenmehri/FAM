@@ -84,7 +84,7 @@ class AccuracyPanelChecks(unittest.TestCase):
     def test_decision_latched_on_closed_bar_gate(self):
         self.assertIn('var bool deskDataOkClosed = false', S)
         self.assertIn('deskDataOkClosed := _deskDataOkEff', S)
-        self.assertIn('not deskDataOkClosed ? "WAIT" : deskState == 0 and deskEarlyDir == 1 ? "EARLY LONG"', S)
+        self.assertIn('not deskDataOkClosed ? "WAIT" : deskState == 0 and deskEarlyDir == 1 ? "EARLY LONG (" + deskEarlyKind + ")"', S)
 
     def test_fibo_levels_drawn_when_guide_anchor_unavailable(self):
         # The diagonal guide is drawn by exact HTF anchor times (bar_time), clipped/extended
@@ -131,9 +131,11 @@ class AccuracyPanelChecks(unittest.TestCase):
 
     def test_early_layer_and_risk_inputs(self):
         self.assertIn('var int deskEarlyDir = 0', S)
-        self.assertIn('"EARLY LONG"', S)
-        self.assertIn('"EARLY SHORT"', S)
-        self.assertIn("'Decision Desk EARLY LONG'", S)
+        self.assertIn('"EARLY LONG ("', S)
+        self.assertIn('"EARLY SHORT ("', S)
+        self.assertIn("'Decision Desk EARLY LONG SETUP'", S)
+        self.assertIn("'Decision Desk EARLY LONG STREAK'", S)
+        self.assertIn("'Decision Desk EARLY SHORT SETUP'", S)
         self.assertIn("deskTP1Mult = input.float(1.0", S)
         self.assertIn('deskStreak >= deskConfirmBars and _deskRiskOk', S)
         self.assertIn('_deskRiskLong * deskTP1Mult', S)
@@ -143,7 +145,7 @@ class AccuracyPanelChecks(unittest.TestCase):
 
     def test_soft_macro_early_setup_and_vol_guard(self):
         self.assertIn("deskMacroMode = input.string('Hard gate', 'Macro gate mode'", S)
-        self.assertIn("_deskDataOkEff = deskMacroMode == 'Soft (advisory)' ? _deskDataOkSoft : _deskDataOk", S)
+        self.assertIn("_deskDataOkEff = deskMacroMode == 'Soft (advisory)' ? _deskDataOkSoft : deskMacroMode == 'Ignore macro' ? _deskDataOkIgnore : _deskDataOk", S)
         self.assertIn('deskDataOkClosed := _deskDataOkEff', S)
         self.assertIn('_earlyLongSetup = deskEarlySetup and _deskVolOk and _sweepLow3 and _dispBull3 and _iBull5', S)
         self.assertIn('deskStreak >= deskConfirmBars and _deskRiskOk and _deskVolOk', S)
@@ -153,6 +155,15 @@ class AccuracyPanelChecks(unittest.TestCase):
     def test_conf_array_is_int(self):
         self.assertIn('int[]  _aCONF', S)
         self.assertNotIn('float[]  _aCONF', S)
+
+    def test_ignore_macro_early_kinds_and_legacy_vol_gate(self):
+        self.assertIn("'Ignore macro'", S)
+        self.assertIn('_deskDataOkIgnore = _deskMarketOk', S)
+        self.assertIn('macro ignored', S)
+        self.assertIn('var string deskEarlyKind', S)
+        self.assertIn('deskEarlyKind :=', S)
+        self.assertIn('_legacyVolOk = not deskVolGateLegacy or not _regimeVolatile', S)
+        self.assertEqual(S.count('and _legacyVolOk'), 18)
 
     def test_f_px_helper_not_recursive(self):
         self.assertIn('f_px(float v) =>\n    str.tostring(v, format.mintick)', S)
