@@ -57,7 +57,6 @@ deskRangeGuard = input.bool(true, 'Range guard (reversals only)', group = 'Decis
 deskVolGateLegacy = input.bool(true, 'Volatility filter gates legacy alerts', group = 'Decision Desk')
 deskMaxAge = input.int(1, 'Maximum macro age in hours', maxval = 720, group = 'Decision Desk')
 deskLiveClock = input.bool(true, 'Use wall clock for live data age', group = 'Decision Desk')
-allowObRangeFallback = input.bool(false, 'Use candle range when volume missing', group = 'Order Block')
 fibVisualMode = input.string('Key levels', 'Fibonacci display', options = ['Key levels', 'All enabled', 'Off'], group = 'Decision Desk')
 fiboCustomLevels = input.string('', 'Custom fibo values (override)', group = 'Structure Fibonacci')
 fibAvoidOverlap = input.bool(true, 'Reduce Fibonacci label overlap', group = 'Decision Desk')
@@ -89,26 +88,11 @@ _cellAltEff  = _isLight ? color.rgb(238, 238, 245) : color.rgb(24, 26, 36)
 textColorl  = input.color(color.rgb(0, 230, 80),   'Long Color',              group = 'Table')
 textColors  = input.color(color.rgb(255, 65, 65),  'Short Color',             group = 'Table')
 
-ob_length     = input.int(5,   'Volume Pivot Length', maxval = 200,               group = 'Order Block')
-bull_ext_last = input.int(3,   'Bullish OB',            group = 'Order Block')
-bg_bull_css   = input.color(color.new(#169400, 80),   '',            group = 'Order Block')
-bull_css      = input.color(#169400,                  '',            group = 'Order Block')
-bull_avg_css  = input.color(color.new(#9598a1, 37),   '',            group = 'Order Block')
-bear_ext_last = input.int(3,   'Bearish OB',            group = 'Order Block')
-bg_bear_css   = input.color(color.new(#ff1100, 80),   '',            group = 'Order Block')
-bear_css      = input.color(#ff1100,                  '',            group = 'Order Block')
-bear_avg_css  = input.color(color.new(#9598a1, 37),   '',            group = 'Order Block')
-ob_line_style = input.string('⎯⎯⎯', 'Average Line Style', options = ['⎯⎯⎯','----','····'], group = 'Order Block')
-ob_line_width = input.int(1,   'Average Line Width',                             group = 'Order Block')
-ob_mitigation = input.string('Wick', 'Mitigation Method', options = ['Wick','Close'],         group = 'Order Block')
 
 price          = input.source(close, 'Price Source')
-confirmOnClose = input.bool(true, '✅ تأیید روی بسته شدن کندل', group = 'Signal Settings')
 
-MAX_HIST      = 500
 MAX_DRAW_HIST = 500
 ANCHOR_SEARCH_BARS = 3000
-MAX_FVG_CNT   = 20
 
 getLineStyle(lineOption) =>
     lineOption == '┈' ? line.style_dotted : lineOption == '╌' ? line.style_dashed : line.style_solid
@@ -123,11 +107,6 @@ emaFastLen     = input.int(20, 'EMA Fast',           group = 'Trend Engine', max
 emaSlowLen     = input.int(50, 'EMA Slow',           group = 'Trend Engine', maxval = 500)
 structLookback = input.int(10, 'Structure Lookback', group = 'Trend Engine', maxval = 200)
 
-isFvgToShow            = input.bool(true,                        'Display FVG',          group = 'Fair Value Gap')
-bullishFvgColor        = input.color(color.new(color.green, 50), 'Bullish FVG Color',    group = 'Fair Value Gap')
-bearishFvgColor        = input.color(color.new(color.red,   50), 'Bearish FVG Color',    group = 'Fair Value Gap')
-fvgHistoryNbr          = input.int(5,                            'Number of FVG', maxval = 20, group = 'Fair Value Gap')
-isMitigatedFvgToReduce = input.bool(false,                       'Reduce mitigated FVG', group = 'Fair Value Gap')
 
 structProfile = input.string(
      '1. Dual Structure (Swing + Internal)',
@@ -1532,7 +1511,7 @@ f_macroFactor(bool _isGold, bool _isBtcSym, bool _ga1, bool _ga2, bool _ga3, boo
 f_computeTechRaw(int _sd, bool _rHH, bool _rHL, bool _rLL, bool _rLH,
                  bool _eb, bool _eber, bool _isGold,
                  bool _dispBull, bool _dispBear, float _dratio,
-                 bool _lsh, bool _lsl, float _fvgf, float _bupsf, float _bdnsf) =>
+                 bool _lsh, bool _lsl, float _bupsf, float _bdnsf) =>
     bool _sb_b   = _sd == 2
     bool _sbr_b  = _sd == 1
     bool _sbs_b  = _sb_b  and _rHH and _rHL
@@ -1553,7 +1532,7 @@ f_computeTechRaw(int _sd, bool _rHH, bool _rHL, bool _rLL, bool _rLH,
     else
         _emf     := _ecb ? math.min(_emf + 0.1, 1.0) : _ecbr ? math.max(_emf - 0.1, 0.0) : _emf
         float _bqf = _bupsf > _bdnsf ? math.min(0.5 + _bupsf * 0.1, 1.0) : _bdnsf > _bupsf ? math.max(0.5 - _bdnsf * 0.1, 0.0) : 0.5
-        _techRaw := _norm(_sf)*0.22 + _norm(_emf)*0.18 + _norm(_liqMem)*0.16 + _norm(_fvgf)*0.12 + _norm(_df)*0.10 + _norm(_bqf)*0.07
+        _techRaw := _norm(_sf)*0.256 + _norm(_emf)*0.210 + _norm(_liqMem)*0.186 + _norm(_df)*0.116 + _norm(_bqf)*0.082
     _techRaw
 
 f_finalizeBias(float _techRaw, bool _isGold, bool _isBtcSym,
@@ -1574,7 +1553,7 @@ f_monoBetween(int _dir, int _from, int _to) =>
         _ok := true
         for _k = 0 to _to - _from
             int _off = bar_index - _to + _k
-            if na(close[_off]) or (_dir == 1 ? close[_off] < open[_off] : close[_off] > open[_off])
+            if na(close[_off]) or (_dir == 2 ? close[_off] < open[_off] : close[_off] > open[_off])
                 _ok := false
                 break
     _ok
@@ -1592,26 +1571,11 @@ f_monoState() =>
     var int _cOI = 0
     var float _cLP = na
     var int _cLI = 0
-    if _dir == 1
+    if _dir == 2
         if high > _lP
             _lP := high
             _lI := bar_index
         if not na(_pl) and _pl < _oP
-            _cD := 1
-            _cOP := _oP
-            _cOI := _oI
-            _cLP := _lP
-            _cLI := _lI
-            _dir := 2
-            _oP := _lP
-            _oI := _lI
-            _lP := _pl
-            _lI := bar_index - _effSwPivR
-    else if _dir == 2
-        if low < _lP
-            _lP := low
-            _lI := bar_index
-        if not na(_ph) and _ph > _oP
             _cD := 2
             _cOP := _oP
             _cOI := _oI
@@ -1620,16 +1584,31 @@ f_monoState() =>
             _dir := 1
             _oP := _lP
             _oI := _lI
+            _lP := _pl
+            _lI := bar_index - _effSwPivR
+    else if _dir == 1
+        if low < _lP
+            _lP := low
+            _lI := bar_index
+        if not na(_ph) and _ph > _oP
+            _cD := 1
+            _cOP := _oP
+            _cOI := _oI
+            _cLP := _lP
+            _cLI := _lI
+            _dir := 2
+            _oP := _lP
+            _oI := _lI
             _lP := _ph
             _lI := bar_index - _effSwPivR
     else if not na(_ph)
-        _dir := 2
+        _dir := 1
         _oP := _ph
         _oI := bar_index - _effSwPivR
         _lP := _ph
         _lI := bar_index - _effSwPivR
     else if not na(_pl)
-        _dir := 1
+        _dir := 2
         _oP := _pl
         _oI := bar_index - _effSwPivR
         _lP := _pl
@@ -1676,15 +1655,6 @@ f_tfState() =>
          _effSwPivL, _effSwPivR, _effSwPbBars, _effSwPbPct, _effSwPbAtr,
          _effSwIsPivot, _effIdmOn, _effSweepShift, useDisplacementFilter, useBreakQuality)
 
-    _fvgEma  = ta.ema(close, 50)
-    _fvgBody = math.abs(close[1] - open[1])
-    _fvgOk   = not na(_atr) and _atr > 0.0 and _fvgBody > _atr * 1.2
-    _bFvg    = high[2] < low[0] and _fvgOk and close[1] > _fvgEma[1]
-    _sFvg    = low[2]  > high[0] and _fvgOk and close[1] < _fvgEma[1]
-    _fvgBc   = math.sum(_bFvg ? 1 : 0, MAX_FVG_CNT)
-    _fvgSc   = math.sum(_sFvg ? 1 : 0, MAX_FVG_CNT)
-    _fvgTt   = _fvgBc + _fvgSc
-    _fvgF    = _fvgTt > 0 ? _fvgBc / (_fvgTt * 1.0) : 0.5
 
     _h10 = ta.highest(high, eqLen)
     _l10 = ta.lowest(low,   eqLen)
@@ -1742,7 +1712,7 @@ f_tfState() =>
         _conf := math.max(0.0, math.min(100.0, math.round(35.0 + _tcC * 0.8)))
 
     float _techRaw = f_computeTechRaw(_sDir, _rHH, _rHL, _rLL, _rLH, _eb, _eSr, isGoldMode,
-         _dispB, _dispS, _dRatio, _lsh, _lsl, _fvgF, _upStr, _dnStr)
+         _dispB, _dispS, _dRatio, _lsh, _lsl, _upStr, _dnStr)
 
     bool _mono = f_monoBetween(_sDir, math.min(_tfSi, _tfLi), math.max(_tfSi, _tfLi))
     int _mxST = _sDir != 0 and _tfSi >= 0 and _tfSi <= bar_index ? time[bar_index - _tfSi] : na
@@ -1855,47 +1825,7 @@ while _li < array.size(liqBoxes)
         box.set_right(_b, bar_index)
         _li += 1
 
-_fvgEma      = ta.ema(close, 50)
-_fvgBodySize = math.abs(close[1] - open[1])
-_fvgHasBody  = not na(atrValue) and atrValue > 0.0 and _fvgBodySize > atrValue * 1.2
 
-isBullishFVG = high[2] < low[0] and _fvgHasBody and close[1] > _fvgEma[1]
-isBearishFVG = low[2]  > high[0] and _fvgHasBody and close[1] < _fvgEma[1]
-
-fvgBullRawCount = math.sum(isBullishFVG ? 1 : 0, MAX_FVG_CNT)
-fvgBearRawCount = math.sum(isBearishFVG ? 1 : 0, MAX_FVG_CNT)
-fvgBullBiasRaw  = fvgBullRawCount > fvgBearRawCount
-fvgBearBiasRaw  = fvgBearRawCount > fvgBullRawCount
-fvgFactor       = fvgBullRawCount + fvgBearRawCount > 0 ? fvgBullRawCount / ((fvgBullRawCount + fvgBearRawCount) * 1.0) : 0.5
-
-var array<box>   fvgBoxes  = array.new_box(0)
-var array<label> fvgLabels = array.new_label(0)
-var array<bool>  fvgTypes  = array.new_bool(0)
-var array<int>   fvgState  = array.new_int(0)
-
-if isBullishFVG and isFvgToShow
-    b   = box.new(bar_index-2, low[0], bar_index, high[2], border_style = line.style_solid, border_width = 1, bgcolor = bullishFvgColor, border_color = color.new(color.green,100))
-    lbl = label.new(bar_index-1, math.avg(high[2], low[0]), 'FVG', style = label.style_none, textcolor = color.new(color.white,60), size = size.large, text_font_family = font.family_monospace)
-    array.push(fvgBoxes, b)
-    array.push(fvgLabels, lbl)
-    array.push(fvgTypes, true)
-    array.push(fvgState, 0)
-
-if isBearishFVG and isFvgToShow
-    b   = box.new(bar_index-2, low[2], bar_index, high[0], border_style = line.style_solid, border_width = 1, bgcolor = bearishFvgColor, border_color = color.new(color.red,100))
-    lbl = label.new(bar_index-1, math.avg(high[0], low[2]), 'FVG', style = label.style_none, textcolor = color.new(color.white,60), size = size.large, text_font_family = font.family_monospace)
-    array.push(fvgBoxes, b)
-    array.push(fvgLabels, lbl)
-    array.push(fvgTypes, false)
-    array.push(fvgState, 0)
-
-while array.size(fvgBoxes) > fvgHistoryNbr
-    box.delete(array.get(fvgBoxes, 0))
-    label.delete(array.get(fvgLabels, 0))
-    array.remove(fvgBoxes, 0)
-    array.remove(fvgLabels, 0)
-    array.remove(fvgTypes, 0)
-    array.remove(fvgState, 0)
 
 _swH = ta.pivothigh(high, structLookback, structLookback)
 _swL = ta.pivotlow(low,   structLookback, structLookback)
@@ -2076,9 +2006,9 @@ if liqSweepHigh or _cSweepEvt == 1 or _cIdmSwEvt == 1
 float _atrMss = (not na(atrValue) and atrValue > 0.0) ? atrValue : 0.0
 bool _rawBullGap = bar_index >= 2 and high[2] < low and (close[1] - open[1]) > _atrMss * 0.5
 bool _rawBearGap = bar_index >= 2 and low[2]  > high and (open[1] - close[1]) > _atrMss * 0.5
-if isBullishFVG or _rawBullGap
+if _rawBullGap
     _lastBullGapBar := bar_index
-if isBearishFVG or _rawBearGap
+if _rawBearGap
     _lastBearGapBar := bar_index
 
 bool _dispBullNow = _atrMss > 0.0 and ((close > open and (close - open) >= _atrMss * mssDispMult) or (bar_index >= 1 and close[1] > open[1] and (close[1] - open[1]) >= _atrMss * mssDispMult))
@@ -2123,7 +2053,7 @@ if _cBrkEvent != 0 and not na(_cBrkPrice)
         _brkSty          = _dimWeak ? line.style_dotted : (_isChoch ? chochLineStyle : bosLineStyle)
         int    _brkWdt   = _isQual ? math.min((_isChoch ? chochLineWidth : bosLineWidth) + 1, 5) : (_dimWeak ? 1 : (_isChoch ? chochLineWidth : bosLineWidth))
         _lblSz           = _dimWeak ? size.tiny : size.small
-        string _tipStr   = (_isBullB ? 'Bullish ' : 'Bearish ') + _brkTxt + ' (' + str.tostring(_mScore) + '/3)' + '\nSweep: ' + (_hasSw ? '✔' : '✖') + ' | Disp: ' + (_hasDp ? '✔' : '✖') + ' | FVG: ' + (_hasFg ? '✔' : '✖')
+        string _tipStr   = (_isBullB ? 'Bullish ' : 'Bearish ') + _brkTxt + ' (' + str.tostring(_mScore) + '/3)' + '\nSweep: ' + (_hasSw ? '✔' : '✖') + ' | Disp: ' + (_hasDp ? '✔' : '✖') + ' | Gap: ' + (_hasFg ? '✔' : '✖')
         array.push(structureLines,  line.new(_safeBrkX, _cBrkPrice, bar_index, _cBrkPrice, xloc = xloc.bar_index, extend = extend.none, color = _brkClr, style = _brkSty, width = _brkWdt))
         array.push(structureLabels, label.new(_midX, _cBrkPrice, text = _brkTxt, style = label.style_none, textcolor = _brkClr, size = _lblSz, tooltip = _tipStr))
 
@@ -2605,7 +2535,7 @@ CONFL = math.round(confidenceIndex)
 
 _tech_cur = f_computeTechRaw(structureDirection, _rollingHH, _rollingHL, _rollingLL, _rollingLH,
      _emaBull, _emaBear, isGoldMode, dispIsBullish, dispIsBearish, dispRatio,
-     liqSweepHigh, liqSweepLow, fvgFactor, breakUpStrength, breakDnStrength)
+     liqSweepHigh, liqSweepLow, breakUpStrength, breakDnStrength)
 
 [lb_cur, sb_cur] = f_finalizeBias(_tech_cur, isGoldMode, _isBtcChart,
      dxyUp, us10yUp, vixUp, tUp_cur, bUp_cur, uUp_cur, aUp_cur)
@@ -2619,8 +2549,8 @@ isDiscount = not na(midPoint) and price <= midPoint
 
 
 
-_setupBullCont   = trendState == "Bull"       and isDiscount  and (liqSweepLow  or fvgBullBiasRaw) and confidenceIndex >= 60 and _macroAllowLong_cur
-_setupBearCont   = trendState == "Bear"       and isPremium   and (liqSweepHigh or fvgBearBiasRaw) and confidenceIndex >= 60 and _macroAllowShort_cur
+_setupBullCont   = trendState == "Bull"       and isDiscount  and liqSweepLow and confidenceIndex >= 60 and _macroAllowLong_cur
+_setupBearCont   = trendState == "Bear"       and isPremium   and liqSweepHigh and confidenceIndex >= 60 and _macroAllowShort_cur
 _setupRangeLong  = trendState == "Range"      and liqSweepLow  and isDiscount  and confidenceIndex >= 52
 _setupRangeShort = trendState == "Range"      and liqSweepHigh and isPremium   and confidenceIndex >= 52
 _setupTransBull  = trendState == "Transition" and dispIsBullish and liqSweepLow  and confidenceIndex >= 55
@@ -3011,159 +2941,11 @@ if barstate.islast
         label.delete(htfAnchorWarning)
         htfAnchorWarning := na
 
-_fvgI = 0
-while _fvgI < array.size(fvgBoxes)
-    _b      = array.get(fvgBoxes,  _fvgI)
-    _lbl    = array.get(fvgLabels, _fvgI)
-    _isBull = array.get(fvgTypes,  _fvgI)
-    _st     = array.get(fvgState,  _fvgI)
-    _top    = box.get_top(_b)
-    _bot    = box.get_bottom(_b)
-    _mid    = (_top + _bot) / 2
-    _left   = box.get_left(_b)
-    _rem    = false
-    if _isBull
-        if low <= _bot
-            box.delete(_b)
-            label.delete(_lbl)
-            array.remove(fvgBoxes, _fvgI)
-            array.remove(fvgLabels, _fvgI)
-            array.remove(fvgTypes,  _fvgI)
-            array.remove(fvgState,  _fvgI)
-            _rem := true
-        else
-            if low < _top and _st < 1
-                _st := 1
-                array.set(fvgState, _fvgI, 1)
-            if low <= _mid and _st < 2
-                _st := 2
-                box.set_bgcolor(_b, color.new(color.orange, 60))
-                array.set(fvgState, _fvgI, 2)
-            if isMitigatedFvgToReduce and _st >= 1 and low < _top
-                _top := low
-                box.set_top(_b, _top)
-                _mid := (_top + _bot) / 2.0
-            box.set_right(_b, bar_index)
-            label.set_xy(_lbl, int(math.round((_left + bar_index) / 2.0)), _mid)
-    else
-        if high >= _top
-            box.delete(_b)
-            label.delete(_lbl)
-            array.remove(fvgBoxes, _fvgI)
-            array.remove(fvgLabels, _fvgI)
-            array.remove(fvgTypes,  _fvgI)
-            array.remove(fvgState,  _fvgI)
-            _rem := true
-        else
-            if high > _bot and _st < 1
-                _st := 1
-                array.set(fvgState, _fvgI, 1)
-            if high >= _mid and _st < 2
-                _st := 2
-                box.set_bgcolor(_b, color.new(color.orange, 60))
-                array.set(fvgState, _fvgI, 2)
-            if isMitigatedFvgToReduce and _st >= 1 and high > _bot
-                _bot := high
-                box.set_bottom(_b, _bot)
-                _mid := (_top + _bot) / 2.0
-            box.set_right(_b, bar_index)
-            label.set_xy(_lbl, int(math.round((_left + bar_index) / 2.0)), _mid)
-    if not _rem
-        _fvgI += 1
-
-ob_get_line_style(style) =>
-    switch style
-        '⎯⎯⎯' => line.style_solid
-        '----' => line.style_dashed
-        '····' => line.style_dotted
-        =>        line.style_solid
-
-ob_get_coordinates(condition, top, btm, ob_val, int max_keep) =>
-    var ob_top  = array.new_float(0)
-    var ob_btm  = array.new_float(0)
-    var ob_avg  = array.new_float(0)
-    var ob_left = array.new_int(0)
-    float ob = na
-    if condition
-        avg = math.avg(top, btm)
-        array.unshift(ob_top,  top)
-        array.unshift(ob_btm,  btm)
-        array.unshift(ob_avg,  avg)
-        array.unshift(ob_left, math.max(bar_index - ob_length, 0))
-        while array.size(ob_top) > max_keep
-            array.pop(ob_top)
-            array.pop(ob_btm)
-            array.pop(ob_avg)
-            array.pop(ob_left)
-        ob := ob_val
-    [ob_top, ob_btm, ob_avg, ob_left, ob]
 
 
-ob_set_order_blocks(ob_top, ob_btm, ob_left, ob_avg, ext_last, bg_css, border_css, lvl_css) =>
-    var ob_box = array.new_box(0)
-    var ob_lvl = array.new_line(0)
-    var ob_lbl = array.new_label(0)
-    if barstate.isfirst
-        for i = 0 to ext_last - 1 by 1
-            array.unshift(ob_box, box.new(int(na), float(na), int(na), float(na), xloc = xloc.bar_index, extend = extend.right, bgcolor = bg_css, border_color = color.new(border_css, 70)))
-            array.unshift(ob_lvl, line.new(int(na), float(na), int(na), float(na), xloc = xloc.bar_index, extend = extend.right, color = lvl_css, style = ob_get_line_style(ob_line_style), width = ob_line_width))
-            array.unshift(ob_lbl, label.new(int(na), float(na), '', style = label.style_none, textcolor = color.new(color.white, 60), size = size.large, text_font_family = font.family_monospace))
-    if barstate.islast
-        for i = 0 to ext_last - 1 by 1
-            get_box = array.get(ob_box, i)
-            get_lvl = array.get(ob_lvl, i)
-            get_lbl = array.get(ob_lbl, i)
-            bool _has = i < array.size(ob_top)
-            int _left = bar_index
-            float _top_val = float(na)
-            float _btm_val = float(na)
-            float _avg_val = float(na)
-            if _has
-                _left := array.get(ob_left, i)
-                _top_val := array.get(ob_top, i)
-                _btm_val := array.get(ob_btm, i)
-                _avg_val := array.get(ob_avg, i)
-            int _safeLeft = _has ? math.max(_left, bar_index - MAX_HIST) : int(na)
-            box.set_lefttop     (get_box, _safeLeft, _top_val)
-            box.set_rightbottom (get_box, _has ? bar_index : int(na), _btm_val)
-            box.set_bgcolor     (get_box, _has ? bg_css : color.new(color.white, 100))
-            box.set_border_color(get_box, _has ? color.new(border_css, 70) : color.new(color.white, 100))
-            line.set_xy1        (get_lvl, _safeLeft, _avg_val)
-            line.set_xy2        (get_lvl, _has ? bar_index : int(na), _avg_val)
-            line.set_color      (get_lvl, _has ? lvl_css : color.new(color.white, 100))
-            label.set_xy        (get_lbl, _has ? int(math.round((_safeLeft + bar_index) / 2.0)) : int(na), _avg_val)
-            label.set_text      (get_lbl, _has ? 'OB' : '')
-
-var ob_os = 0
-
-volSrc = (na(volume) or volume <= 0.0) ? (allowObRangeFallback ? high - low : na) : volume
-
-upper       = ta.highest(ob_length)
-lower       = ta.lowest(ob_length)
-closeLow    = ta.lowest(close, ob_length)
-closeHigh   = ta.highest(close, ob_length)
-target_bull = ob_mitigation == 'Close' ? closeLow  : lower
-target_bear = ob_mitigation == 'Close' ? closeHigh : upper
-
-ob_os   := high[ob_length] > upper ? 0 : low[ob_length] < lower ? 1 : ob_os[1]
-phv      = ta.pivothigh(volSrc, ob_length, ob_length)
-_hasPhv  = not na(phv) and phv > 0.0
-
-_bullObCond = _hasPhv and ob_os == 1 and target_bull >= low[ob_length]
-_bearObCond = _hasPhv and ob_os == 0 and target_bear <= high[ob_length]
-
-_bullCap = math.max(bull_ext_last * 5, 50)
-_bearCap = math.max(bear_ext_last * 5, 50)
-
-[bull_top, bull_btm, bull_avg, bull_left, bull_ob] = ob_get_coordinates(_bullObCond, hl2[ob_length],  low[ob_length],  low[ob_length],  _bullCap)
-[bear_top, bear_btm, bear_avg, bear_left, bear_ob] = ob_get_coordinates(_bearObCond, high[ob_length], hl2[ob_length],  high[ob_length], _bearCap)
 
 
-ob_set_order_blocks(bull_top, bull_btm, bull_left, bull_avg, bull_ext_last, bg_bull_css, bull_css, bull_avg_css)
-ob_set_order_blocks(bear_top, bear_btm, bear_left, bear_avg, bear_ext_last, bg_bear_css, bear_css, bear_avg_css)
 
-plot(bull_ob, 'Bull OB', bull_css, 2, plot.style_linebr, offset = -ob_length, display = display.none)
-plot(bear_ob, 'Bear OB', bear_css, 2, plot.style_linebr, offset = -ob_length, display = display.none)
 
 
 
