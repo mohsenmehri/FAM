@@ -150,6 +150,10 @@ class AccuracyPanelChecks(unittest.TestCase):
         self.assertIn('_regimeVolatile =', S)
         self.assertIn('range: reversals only', S)
 
+    def test_f_px_helper_not_recursive(self):
+        self.assertIn('f_px(float v) =>\n    str.tostring(v, format.mintick)', S)
+        self.assertNotIn('f_px(float v) =>\n    f_px(v)', S)
+
     def test_no_new_request_security_sites(self):
         self.assertEqual(len(re.findall(r'\brequest\.security\(', S)), 26)
 
