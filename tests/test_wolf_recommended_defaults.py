@@ -29,8 +29,8 @@ class RecommendedDefaults(unittest.TestCase):
         self.assertIn("dualSwingPbBars    = input.int(4,", S)
         self.assertIn("enableMssPresets   = input.bool(true", S)
 
-    def test_htf_fibo_lock_on_by_default_anchored_15m(self):
-        self.assertEqual(first_arg('htfSwingLock'), 'true')
+    def test_htf_fibo_lock_off_by_default_anchored_15m(self):
+        self.assertEqual(first_arg('htfSwingLock'), 'false')
         self.assertEqual(first_arg('htfSwingTF'), "'15'")
         # Lock only activates strictly above the chart TF (inert on 15m+ charts).
         self.assertIn('_htfLockActive = htfSwingLock and _htfSwSec > _htfChartSec', S)
