@@ -50,6 +50,9 @@ class ReviewFixes(unittest.TestCase):
         self.assertIn('_fibTimeLocked', SRC)
         self.assertIn('_mMono1', SRC)
         self.assertEqual(SRC.count('f_tfState()'), 5)
+        self.assertIn('_mTOk = array.from(_mMono1 and _mDir1 != 0', SRC)
+        for _decl in ('bool[] _mTOk', 'float[] _mTS', 'float[] _mTL', 'int[] _mTD', 'int[] _mTST', 'int[] _mTLT', 'string[] _mTT'):
+            self.assertNotIn(_decl, SRC)
 
     def test_htf_anchor_search_runs_once_per_anchor(self):
         self.assertNotIn('or na(_htfA1ChartIdx))', SRC)
