@@ -98,6 +98,10 @@ class ReviewFixes(unittest.TestCase):
         self.assertIn('f_findHtfAnchorBar(fibA1Time', SRC)
         self.assertIn('_fibTcA1Idx', SRC)
         self.assertNotIn('fibA1Idx   := 0', SRC)
+        # Confirmed-leg latch must release when that TF's current direction
+        # reverses away from the fib direction (no stale fib after reversal).
+        self.assertIn('_mTCurDir', SRC)
+        self.assertIn('_latchDirOk', SRC)
 
     def test_htf_anchor_search_runs_once_per_anchor(self):
         self.assertNotIn('or na(_htfA1ChartIdx))', SRC)
