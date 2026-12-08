@@ -151,6 +151,25 @@ class WolfV44MTFFibTests(unittest.TestCase):
         self.assertIn('f_findHtfAnchorBar(fibA1Time', SRC)
         self.assertIn('f_findHtfAnchorBar(fibA0Time', SRC)
 
+    def test_input_minvals_and_autodetect_fixes(self):
+        # Review hardening: minval guards on degenerate inputs.
+        self.assertIn("'Strong bars to confirm direction', minval = 1", SRC)
+        self.assertIn("'Weak or opposite bars before WAIT', minval = 1", SRC)
+        self.assertIn("'Maximum macro age in hours', minval = 0", SRC)
+        self.assertIn("'Volatility body multiple (xATR)', minval = 0.1", SRC)
+        self.assertIn("'Label spacing in ATR', minval = 0.0", SRC)
+        self.assertEqual(SRC.count('minval = 1, maxval = 500'), 2)
+        self.assertIn('minval = 1, maxval = 200', SRC)
+        self.assertIn('minval = 0, maxval = 3', SRC)
+        # str.pos(x) == 0 only matches at position 0; use str.contains.
+        self.assertNotIn('str.pos(', SRC)
+        self.assertIn("str.contains(_autoTicker, 'PAXG')", SRC)
+        self.assertIn("str.contains(_autoTicker, 'BTC')", SRC)
+        self.assertIn('str.contains(_tkrUp, "BTCUSD")', SRC)
+        # Dead single-option style input removed (Violet path was unconditional).
+        self.assertNotIn('matrixStyle', SRC)
+        self.assertIn('f_r1(float v)', SRC)
+
     def test_context_anchor_times_use_ring_buffer_not_time_history(self):
         # Security-context `time` buffers can be smaller than the 3000 guard
         # ("beyond the historical buffer" runtime error, image-55).
