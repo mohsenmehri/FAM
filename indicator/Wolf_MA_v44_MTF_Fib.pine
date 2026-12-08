@@ -2224,7 +2224,7 @@ _la4 = _tfSec4 > _chartSec ? barmerge.lookahead_on : barmerge.lookahead_off
 [_f1Da, _f1Db, _f1Dc, _f1Dd, _f1De, _m1DDir, _m1DSP, _m1DLP, _m1DST, _m1DLT, _m1DMn, _c1DDir, _c1DSP, _c1DLP, _c1DST, _c1DLT, _c1DMn, _m1DRun, _c1DRun] = request.security(syminfo.tickerid, 86400 > _chartSec ? 'D' : timeframe.period, f_tfState(), lookahead = barmerge.lookahead_on, calc_bars_count = 3000)
 [_fWa, _fWb, _fWc, _fWd, _fWe, _mWDir, _mWSP, _mWLP, _mWST, _mWLT, _mWMn, _cWDir, _cWSP, _cWLP, _cWST, _cWLT, _cWMn, _mWRun, _cWRun] = request.security(syminfo.tickerid, 604800 > _chartSec ? 'W' : timeframe.period, f_tfState(), lookahead = barmerge.lookahead_on, calc_bars_count = 3000)
 
-// Rung validity for the Smart Source Latch (v44): a ladder rung is valid when
+// Rung validity (v44): a ladder rung is valid when
 // its current leg is valid, or its confirmed leg is valid AND agrees with the
 // rung's current direction. Agreement is strict (D5 correction): the
 // confirmed direction must be non-zero and exactly equal to the current
@@ -2265,32 +2265,31 @@ if _effFibMode == 'Mono-Color Wave (Auto TF)'
     _mTRun = array.from(_m3Run, _c3Run, _mRun1, _cfRun1, _mRun2, _cfRun2, _m30Run, _c30Run, _m45Run, _c45Run, _mRun3, _cfRun3, _m2HRun, _c2HRun, _m3HRun, _c3HRun, _mRun4, _cfRun4, _m12HRun, _c12HRun, _m1DRun, _c1DRun, _mWRun, _cWRun)
     _mTT = array.from('3', '3', ticker1TFCustom, ticker1TFCustom, ticker2TFCustom, ticker2TFCustom, '30', '30', '45', '45', ticker3TFCustom, ticker3TFCustom, '120', '120', '180', '180', ticker4TFCustom, ticker4TFCustom, '720', '720', 'D', 'D', 'W', 'W')
     _rungSec = array.from(_chartSec, 180, _tfSec1, _tfSec2, 1800, 2700, _tfSec3, 7200, 10800, _tfSec4, 43200, 86400, 604800)
-    // Smart Source Latch (v44 D4/D5): the latch unit is the ladder rung
-    // (timeframe), not an individual candidate. A rung is valid when its
-    // current leg is valid, or its confirmed leg is valid AND agrees with
-    // the rung's current direction. The latched source rung is held while
-    // it stays valid - a lower rung becoming valid never replaces it.
-    // Acquisition scans rungs upward from the chart rung only; rungs below
-    // the chart timeframe are never eligible (no lower-TF fib on a higher
-    // chart). On release, acquisition rescans from the chart rung upward.
+    // Source selection (v44, immediate priority - user decision superseding
+    // the Smart Latch hold): every bar, scan rungs upward from the chart
+    // rung and take the FIRST valid rung. A lower rung becoming valid takes
+    // over immediately; there is no hold. Rungs below the chart timeframe
+    // are never eligible (no lower-TF fib on a higher chart). A rung is
+    // valid when its current leg is valid, or its confirmed leg is valid
+    // AND agrees with the rung's current direction (D5). The reason chain
+    // is rebuilt each bar up to the selected rung.
     // Rung map: 0=chart, 1='3', 2=slot1, 3=slot2, 4='30', 5='45', 6=slot3,
     // 7='120', 8='180', 9=slot4, 10='720', 11='D', 12='W'.
     // Candidate indices: rung r -> current = 2*r, confirmed = 2*r+1.
-    if _srcRung < 0 or not f_rungValid(_srcRung, _mOkAll, _mTDir, _mTCurDir, _cDir[1], _confFibDir[1])
-        _srcRung := -1
-        string _chain = ""
-        for _r = 0 to 12
-            if _srcRung == -1
-                int _rsec = array.get(_rungSec, _r)
-                bool _elig = _r == 0 or (not na(_rsec) and _rsec >= _chartSec)
-                if _elig
-                    string _lab = _r == 0 ? currentTFLabel : getTFLabel(array.get(_mTT, 2 * (_r - 1)))
-                    if f_rungValid(_r, _mOkAll, _mTDir, _mTCurDir, _cDir[1], _confFibDir[1])
-                        _srcRung := _r
-                        _chain += (_chain == "" ? "" : "·") + _lab + "✓"
-                    else
-                        _chain += (_chain == "" ? "" : "·") + _lab + "✗"
-        _fibReason := _srcRung >= 0 ? _chain : "— none valid"
+    _srcRung := -1
+    string _chain = ""
+    for _r = 0 to 12
+        if _srcRung == -1
+            int _rsec = array.get(_rungSec, _r)
+            bool _elig = _r == 0 or (not na(_rsec) and _rsec >= _chartSec)
+            if _elig
+                string _lab = _r == 0 ? currentTFLabel : getTFLabel(array.get(_mTT, 2 * (_r - 1)))
+                if f_rungValid(_r, _mOkAll, _mTDir, _mTCurDir, _cDir[1], _confFibDir[1])
+                    _srcRung := _r
+                    _chain += (_chain == "" ? "" : "·") + _lab + "✓"
+                else
+                    _chain += (_chain == "" ? "" : "·") + _lab + "✗"
+    _fibReason := _srcRung >= 0 ? _chain : "— none valid"
     int _dispCand = -1
     if _srcRung >= 0
         _dispCand := array.get(_mOkAll, 2 * _srcRung) ? 2 * _srcRung : 2 * _srcRung + 1
