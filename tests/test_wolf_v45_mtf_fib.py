@@ -144,6 +144,25 @@ class WolfV45Tests(unittest.TestCase):
         # Fields still delivered by the UDT (design contract unchanged).
         self.assertEqual(len(type_fields('TfState')), 29)
 
+    def test_ce10117_live_code_reduction(self):
+        # The first CE10117 fix removed only dead code, which the Pine
+        # compiler eliminates before token counting (count stayed 100631).
+        # This cut removes LIVE display-only code instead: the optional
+        # Early fib fallback (default off), its _qCur* arrays, the mono-field
+        # chart extractions that fed only that fallback, and the panel
+        # record-text lookup loop. Core slots/score/registry are unchanged.
+        self.assertNotIn('_earlyShown', SRC)
+        self.assertNotIn('_qCurDirA', SRC)
+        self.assertNotIn('qShowEarly', SRC)
+        self.assertNotIn('_recTxt', SRC)
+        self.assertNotIn('_mDir0 = na(', SRC)
+        self.assertNotIn('_m3Dir = na(', SRC)
+        self.assertNotIn('_mWDir = na(', SRC)
+        # Core paths still present.
+        self.assertIn('bool _qcAct = false', SRC)
+        self.assertIn('f_qFive(', SRC)
+        self.assertIn('_qSelAct = qSelMethod ==', SRC)
+
     def test_no_legacy_tuple_destructuring_for_tfstate(self):
         self.assertNotIn('[_trend[1], math.round(_conf[1])', SRC)
         self.assertNotIn('_cfOSP', SRC)
