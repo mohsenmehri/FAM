@@ -102,6 +102,10 @@ class ReviewFixes(unittest.TestCase):
         # reverses away from the fib direction (no stale fib after reversal).
         self.assertIn('_mTCurDir', SRC)
         self.assertIn('_latchDirOk', SRC)
+        # Mono result for fixed anchor indices is immutable; cache it so the
+        # 500-bar scan does not rerun on every bar (Replay timeout safety).
+        self.assertIn('var int _c1t', SRC)
+        self.assertIn('var int _c2t', SRC)
 
     def test_htf_anchor_search_runs_once_per_anchor(self):
         self.assertNotIn('or na(_htfA1ChartIdx))', SRC)

@@ -1549,13 +1549,36 @@ f_finalizeBias(float _techRaw, bool _isGold, bool _isBtcSym,
 
 f_monoBetween(int _dir, int _from, int _to) =>
     bool _ok = false
-    if _dir != 0 and _to - _from >= 2 and _to - _from <= 500 and _to <= bar_index and bar_index - _from <= 3000
+    bool _guard = _dir != 0 and _to - _from >= 2 and _to - _from <= 500 and _to <= bar_index and bar_index - _from <= 3000
+    var int _c1d = 0
+    var int _c1f = -1
+    var int _c1t = -1
+    var bool _c1v = false
+    var int _c2d = 0
+    var int _c2f = -1
+    var int _c2t = -1
+    var bool _c2v = false
+    if _guard and _dir == _c1d and _from == _c1f and _to == _c1t
+        _ok := _c1v
+    else if _guard and _dir == _c2d and _from == _c2f and _to == _c2t
+        _ok := _c2v
+    else if _guard
         _ok := true
         for _k = 1 to _to - _from - 1
             int _off = bar_index - _to + _k
             if na(close[_off]) or (_dir == 2 ? close[_off] < open[_off] : close[_off] > open[_off])
                 _ok := false
                 break
+        if _c2t == -1
+            _c2d := _dir
+            _c2f := _from
+            _c2t := _to
+            _c2v := _ok
+        else
+            _c1d := _dir
+            _c1f := _from
+            _c1t := _to
+            _c1v := _ok
     _ok
 
 f_monoRunStart(int _dir, int _legIdx) =>
