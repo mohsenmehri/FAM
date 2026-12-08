@@ -95,12 +95,19 @@ class WolfV44MTFFibTests(unittest.TestCase):
         self.assertIn('bool _dOk = _cdir != 0 and _tcur == _cdir', SRC)
         self.assertNotIn('_tcur == 0 or _tcur == _cdir', SRC)
         self.assertNotIn('_chartDir1 == 0 or _chartDir1 == _confDir1', SRC)
+        # Origin-break rule: close beyond the origin (1.0) anchor invalidates.
+        self.assertIn('_cfMonoRun[1], close[1]', SRC)
+        self.assertIn('float[] _tOrgPx, float[] _tClose', SRC)
+        self.assertIn('_clx < _orgC', SRC)
+        self.assertIn('_clx > _orgC', SRC)
+        self.assertIn('_chartClose1 < _chartCurOrg', SRC)
+        self.assertIn('_mTClose = array.from', SRC)
 
     def test_d5_direction_truth_table(self):
         # Mirror of f_rungValid (TF-rung branch) after the D5 correction.
-        def rung_valid(cur_ok, conf_ok, cdir, tcur):
+        def rung_valid(cur_ok, conf_ok, cdir, tcur, brk_cur=False, brk_conf=False):
             d_ok = (cdir != 0) and (tcur == cdir)
-            return cur_ok or (conf_ok and d_ok)
+            return (cur_ok and not brk_cur) or (conf_ok and d_ok and not brk_conf)
         # Current direction undefined (0): confirmed leg must NOT validate.
         self.assertFalse(rung_valid(False, True, 2, 0))
         self.assertFalse(rung_valid(False, True, 1, 0))
@@ -114,6 +121,12 @@ class WolfV44MTFFibTests(unittest.TestCase):
         self.assertFalse(rung_valid(False, True, 0, 0))
         # A valid current leg stands alone regardless of the confirmed leg.
         self.assertTrue(rung_valid(True, False, 0, 0))
+        # Origin break: broken current leg falls through to the confirmed leg.
+        self.assertTrue(rung_valid(True, True, 2, 2, brk_cur=True))
+        # Origin break on both legs: rung invalid despite valid waves.
+        self.assertFalse(rung_valid(True, True, 2, 2, brk_cur=True, brk_conf=True))
+        self.assertFalse(rung_valid(True, False, 2, 2, brk_cur=True))
+        self.assertFalse(rung_valid(True, True, 1, 1, brk_cur=True, brk_conf=True))
 
     def test_fixed_contexts_lookahead_on_uniform_confirmation(self):
         # f_tfState returns only [1]-shifted values, so lookahead_on aligns
