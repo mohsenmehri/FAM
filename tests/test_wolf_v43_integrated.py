@@ -41,11 +41,16 @@ class IntegratedV43Checks(unittest.TestCase):
     def test_original_inputs_retained_with_documented_label_and_tooltip_changes(self):
         original, merged = inputs(BASE), inputs(NEW)
         # sepColor/displayMode were dead inputs (only used by the removed
-        # Original v4.3 style / never read); deleted for CE10117 headroom.
-        removed_dead_inputs = {'sepColor', 'displayMode'}
+        # Original v4.3 style / never read); the Order Block + FVG input groups
+        # were removed entirely per user request (OB/FVG systems deleted).
+        removed_dead_inputs = {'sepColor', 'displayMode', 'confirmOnClose',
+                               'ob_length', 'bull_ext_last', 'bg_bull_css', 'bull_css', 'bull_avg_css',
+                               'bear_ext_last', 'bg_bear_css', 'bear_css', 'bear_avg_css',
+                               'ob_line_style', 'ob_line_width', 'ob_mitigation',
+                               'isFvgToShow', 'bullishFvgColor', 'bearishFvgColor',
+                               'fvgHistoryNbr', 'isMitigatedFvgToReduce'}
         self.assertEqual(original.keys() - merged.keys(), removed_dead_inputs)
-        changed = {'marketMode', 'enableMssCustom', 'structPbBars', 'structMinPbAtr', 'sweepUpdatesTarget',
-                   'confirmOnClose'}
+        changed = {'marketMode', 'enableMssCustom', 'structPbBars', 'structMinPbAtr', 'sweepUpdatesTarget'}
         # Intentional recommended-default changes (see FA guide / test_wolf_recommended_defaults.py):
         # TF defaults now target a 1m chart (5/15/60/240); per user order the HTF fibo lock
         # defaults off and Fibo Anchor Mode defaults to Mono-Color Wave (Auto TF).

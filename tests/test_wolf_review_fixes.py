@@ -66,6 +66,8 @@ class ReviewFixes(unittest.TestCase):
         self.assertLess(SRC.index('_la1 = _tfSec1'), SRC.index('_cfMono1] = request.security'))
         self.assertLess(SRC.index('_chartSec = timeframe.in_seconds()'), _iMono)
         self.assertIn('int _off = bar_index - _to + _k', SRC)
+        # Direction convention must match f_stepStructure: 2=bullish, 1=bearish.
+        self.assertIn('_dir == 2 ? close[_off] < open[_off] : close[_off] > open[_off]', SRC)
         self.assertIn('bar_index - _from <= 3000', SRC)
         self.assertNotIn('close[_bi]', SRC)
         self.assertIn("input.string('Mono-Color Wave (Auto TF)', 'Fibo Anchor Mode'", SRC)
@@ -115,11 +117,13 @@ class ReviewFixes(unittest.TestCase):
         self.assertIn('table.delete(violetMatrix)', SRC)
         self.assertIn('deskPos == pos1 and Stable1', SRC)
 
-    def test_ema_unconditional_and_volume_fallback_opt_in(self):
+    def test_ema_unconditional(self):
         self.assertIn('_curSlot4RawUp = f_upFlag(_rawSlot4)', SRC)
         self.assertNotIn('isGoldMode ? false : f_upFlag(_rawSlot4)', SRC)
-        self.assertIn('allowObRangeFallback ? high - low : na', SRC)
-        self.assertIn("allowObRangeFallback = input.bool(false", SRC)
+        # Order Block system (incl. its volume-range fallback) removed per user request.
+        self.assertNotIn('allowObRangeFallback', SRC)
+        self.assertNotIn('ob_set_order_blocks', SRC)
+        self.assertNotIn('fvgBoxes', SRC)
 
     def test_original_alert_ids_preserved_and_warning_visible(self):
         for name in ('AI Long Signal', 'AI Short Signal', 'Bullish BOS', 'Bullish OB Formed'):

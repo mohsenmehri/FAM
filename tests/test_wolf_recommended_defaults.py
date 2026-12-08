@@ -53,7 +53,8 @@ class RecommendedDefaults(unittest.TestCase):
         self.assertEqual(first_arg('deskConfirmBars'), '3')
         self.assertEqual(first_arg('deskExitBars'), '3')
         self.assertEqual(first_arg('deskMaxAge'), '1')
-        self.assertEqual(first_arg('confirmOnClose'), 'true')
+        # confirmOnClose input removed: its only consumer (_barConfirmed) was dead code.
+        self.assertNotIn('confirmOnClose = input', S)
         self.assertEqual(first_arg('matrixStyle'), "'Violet Emerald'")
         self.assertEqual(first_arg('deskPosInput'), "'Bottom Left'")
 
