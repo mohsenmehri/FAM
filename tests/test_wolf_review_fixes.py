@@ -55,6 +55,8 @@ class ReviewFixes(unittest.TestCase):
         self.assertEqual(SRC.count('f_monoState()'), 7)
         self.assertIn("'720', f_monoState()", SRC)
         self.assertEqual(SRC.count('f_monoState(), lookahead = barmerge.lookahead_off'), 6)
+        _msBody = SRC[SRC.index('f_monoState() =>'):SRC.index('f_tfState() =>')]
+        self.assertNotIn('f_stepStructure(', _msBody)
         self.assertIn('_monoLatch <= 21', SRC)
         self.assertIn('for _mi = 1 to 21', SRC)
         for _decl in ('bool[] _mTOk', 'float[] _mTS', 'float[] _mTL', 'int[] _mTD', 'int[] _mTST', 'int[] _mTLT', 'string[] _mTT'):
@@ -120,7 +122,9 @@ class ReviewFixes(unittest.TestCase):
         self.assertIn("allowObRangeFallback = input.bool(false", SRC)
 
     def test_original_alert_ids_preserved_and_warning_visible(self):
-        for name in ('AI Long Signal', 'AI Short Signal', 'Decision Desk LONG confirmed', 'Decision Desk SHORT confirmed'):
+        for name in ('AI Long Signal', 'AI Short Signal', 'Bullish BOS', 'Bullish OB Formed'):
+            self.assertNotIn("'" + name + "'", SRC)
+        for name in ('Decision Desk LONG confirmed', 'Decision Desk SHORT confirmed'):
             self.assertIn("'" + name + "'", SRC)
         self.assertIn('legacy alerts raw', SRC)
         self.assertEqual(len(re.findall(r'\brequest\.security\(', SRC)), 32)

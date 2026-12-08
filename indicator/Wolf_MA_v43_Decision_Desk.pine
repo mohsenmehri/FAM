@@ -1587,34 +1587,67 @@ f_monoBetween(int _dir, int _from, int _to) =>
     _ok
 
 f_monoState() =>
-    _atr = ta.atr(atrLen)
-    _bodySz = math.abs(close - open)
-    _disp = not na(_atr) and _atr > 0.0 and _bodySz > _atr * displacementMult
-    _vol20 = ta.sma(volume, 20)
-    _rv = na(volume) or na(_vol20) or _vol20 <= 0.0 ? 1.0 : volume / _vol20
-    _imp = f_safeDiv(_bodySz, _atr)
-    [_d, _sP, _sI, _lP, _lI, _sB, _lB, _wC, _bT, _bTi, _x1, _x2, _x3, _x4, _x5, _x6, _x7, _x8, _x9, _x10, _x11] = f_stepStructure(
-         _atr, _disp, _rv, _imp,
-         _effSwPivL, _effSwPivR, _effSwPbBars, _effSwPbPct, _effSwPbAtr,
-         _effSwIsPivot, _effIdmOn, _effSweepShift, useDisplacementFilter, useBreakQuality)
-    bool _mn = f_monoBetween(_d, math.min(_sI, _lI), math.max(_sI, _lI))
-    int _sT = _d != 0 and _sI >= 0 and _sI <= bar_index ? time[bar_index - _sI] : na
-    int _lT = _d != 0 and _lI >= 0 and _lI <= bar_index ? time[bar_index - _lI] : na
-    var float _cP1 = na
-    var int _cI1 = 0
-    var float _cP2 = na
-    var int _cI2 = 0
+    float _ph = ta.pivothigh(high, _effSwPivL, _effSwPivR)
+    float _pl = ta.pivotlow(low, _effSwPivL, _effSwPivR)
+    var int _dir = 0
+    var float _oP = na
+    var int _oI = 0
+    var float _lP = na
+    var int _lI = 0
     var int _cD = 0
-    if _wC and _d != 0 and not na(_sP) and not na(_bT)
-        _cD := _d
-        _cP1 := _sP
-        _cI1 := _sI
-        _cP2 := _bT
-        _cI2 := _bTi
-    bool _cm = f_monoBetween(_cD, math.min(_cI1, _cI2), math.max(_cI1, _cI2))
-    int _csT = _cD != 0 and _cI1 >= 0 and _cI1 <= bar_index ? time[bar_index - _cI1] : na
-    int _clT = _cD != 0 and _cI2 >= 0 and _cI2 <= bar_index ? time[bar_index - _cI2] : na
-    [_d[1], _sP[1], _lP[1], _sT[1], _lT[1], _mn[1], _cD[1], _cP1[1], _cP2[1], _csT[1], _clT[1], _cm[1]]
+    var float _cOP = na
+    var int _cOI = 0
+    var float _cLP = na
+    var int _cLI = 0
+    if _dir == 1
+        if high > _lP
+            _lP := high
+            _lI := bar_index
+        if not na(_pl) and _pl < _oP
+            _cD := 1
+            _cOP := _oP
+            _cOI := _oI
+            _cLP := _lP
+            _cLI := _lI
+            _dir := 2
+            _oP := _lP
+            _oI := _lI
+            _lP := _pl
+            _lI := bar_index - _effSwPivR
+    else if _dir == 2
+        if low < _lP
+            _lP := low
+            _lI := bar_index
+        if not na(_ph) and _ph > _oP
+            _cD := 2
+            _cOP := _oP
+            _cOI := _oI
+            _cLP := _lP
+            _cLI := _lI
+            _dir := 1
+            _oP := _lP
+            _oI := _lI
+            _lP := _ph
+            _lI := bar_index - _effSwPivR
+    else if not na(_ph)
+        _dir := 2
+        _oP := _ph
+        _oI := bar_index - _effSwPivR
+        _lP := _ph
+        _lI := bar_index - _effSwPivR
+    else if not na(_pl)
+        _dir := 1
+        _oP := _pl
+        _oI := bar_index - _effSwPivR
+        _lP := _pl
+        _lI := bar_index - _effSwPivR
+    bool _mn = f_monoBetween(_dir, math.min(_oI, _lI), math.max(_oI, _lI))
+    bool _cm = f_monoBetween(_cD, math.min(_cOI, _cLI), math.max(_cOI, _cLI))
+    int _sT = _dir != 0 and _oI >= 0 and _oI <= bar_index and bar_index - _oI <= 3000 ? time[bar_index - _oI] : na
+    int _lT = _dir != 0 and _lI >= 0 and _lI <= bar_index and bar_index - _lI <= 3000 ? time[bar_index - _lI] : na
+    int _csT = _cD != 0 and _cOI >= 0 and _cOI <= bar_index and bar_index - _cOI <= 3000 ? time[bar_index - _cOI] : na
+    int _clT = _cD != 0 and _cLI >= 0 and _cLI <= bar_index and bar_index - _cLI <= 3000 ? time[bar_index - _cLI] : na
+    [_dir[1], _oP[1], _lP[1], _sT[1], _lT[1], _mn[1], _cD[1], _cOP[1], _cLP[1], _csT[1], _clT[1], _cm[1]]
 
 f_tfState() =>
     _swH = ta.pivothigh(high, structLookback, structLookback)
@@ -2425,15 +2458,11 @@ trendState = getTrendState()
 
 _computeConfidenceIndex(_state) =>
     float _s = 50.0
-    if _state == "Bull"
-        _raw = (_structBullStrong ? 25.0 : _structBull ? 10.0 : 0.0) +
-               (_emaCoherentBull ? 15.0 : _emaCompressed ? 3.0 : 0.0) +
-               (dispIsBullish ? 10.0 : dispIsBearish ? -5.0 : 0.0)
-        _s   := 50.0 + _raw * 0.6
-    else if _state == "Bear"
-        _raw = (_structBearStrong ? 25.0 : _structBear ? 10.0 : 0.0) +
-               (_emaCoherentBear ? 15.0 : _emaCompressed ? 3.0 : 0.0) +
-               (dispIsBearish ? 10.0 : dispIsBullish ? -5.0 : 0.0)
+    if _state == "Bull" or _state == "Bear"
+        bool _isB = _state == "Bull"
+        _raw = ((_isB ? _structBullStrong : _structBearStrong) ? 25.0 : (_isB ? _structBull : _structBear) ? 10.0 : 0.0) +
+               ((_isB ? _emaCoherentBull : _emaCoherentBear) ? 15.0 : _emaCompressed ? 3.0 : 0.0) +
+               ((_isB ? dispIsBullish : dispIsBearish) ? 10.0 : (_isB ? dispIsBearish : dispIsBullish) ? -5.0 : 0.0)
         _s   := 50.0 + _raw * 0.6
     else if _state == "Range"
         _rc = (_emaCompressed ? 15.0 : 0.0) + (_lowVol ? 12.0 : 0.0) + (_noClearStruct ? 12.0 : 0.0)
@@ -3175,10 +3204,6 @@ ob_set_order_blocks(bear_top, bear_btm, bear_left, bear_avg, bear_ext_last, bg_b
 plot(bull_ob, 'Bull OB', bull_css, 2, plot.style_linebr, offset = -ob_length, display = display.none)
 plot(bear_ob, 'Bear OB', bear_css, 2, plot.style_linebr, offset = -ob_length, display = display.none)
 
-alertcondition(not na(bull_ob) and _barConfirmed and _legacyVolOk, 'Bullish OB Formed',    'Bullish order block detected')
-alertcondition(not na(bear_ob) and _barConfirmed and _legacyVolOk, 'Bearish OB Formed',    'Bearish order block detected')
-alertcondition(mitigated_bull  and _barConfirmed and _legacyVolOk, 'Bullish OB Mitigated', 'Bullish order block mitigated')
-alertcondition(mitigated_bear  and _barConfirmed and _legacyVolOk, 'Bearish OB Mitigated', 'Bearish order block mitigated')
 
 f_getAltStatusCrypto(_r) =>
     _r == "AltSeason"    ? "Bull 🟢"     :
@@ -3770,14 +3795,10 @@ if shouldRender and Stable1 and matrixStyle == 'Violet Emerald' and not na(viole
     f_violetCell(4, 7, "RATE", _nameTxtEff, _hdrBgEff)
     f_violetCell(5, 7, "•", _hdrTxtEff, _hdrBgEff)
 
-_sigLongCur   = sig_cur == "🟢 LONG"  and barstate.isconfirmed and _deskDataOkEff
-_sigShortCur  = sig_cur == "🔴 SHORT" and barstate.isconfirmed and _deskDataOkEff
 _deskAiLong = _aiLongRaw and barstate.isconfirmed and _deskDataOkEff
 _deskAiShort = _aiShortRaw and barstate.isconfirmed and _deskDataOkEff
 _aiLongEdge   = _deskAiLong and not _deskAiLong[1]
 _aiShortEdge  = _deskAiShort and not _deskAiShort[1]
-_sigLongEdge  = _sigLongCur  and not _sigLongCur[1]
-_sigShortEdge = _sigShortCur and not _sigShortCur[1]
 
 deskNewLong = barstate.isconfirmed and _deskDataOkEff and deskState == 1 and deskState[1] != 1
 deskNewShort = barstate.isconfirmed and _deskDataOkEff and deskState == -1 and deskState[1] != -1
@@ -3799,18 +3820,6 @@ if deskNewWait
 if (deskEarlyLong or deskEarlyShort) and not na(deskEarlySL)
     alert('🐺 DESK EARLY ' + (deskEarlyLong ? 'LONG' : 'SHORT') + ' (' + deskEarlyKind + ') | ' + syminfo.ticker + ' | ' + currentTFLabel + ' | entry≈' + f_px(deskEarlyEntry) + ' | SL=' + f_px(deskEarlySL) + ' | TP1=' + f_px(deskEarlyTP1) + ' | TP2=' + f_px(deskEarlyTP2) + ' | NOT CONFIRMED', alert.freq_once_per_bar_close)
 
-alertcondition(_aiLongEdge and _legacyVolOk,                       'AI Long Signal',          'Rule-based long condition')
-alertcondition(_aiShortEdge and _legacyVolOk,                      'AI Short Signal',         'Rule-based short condition')
-alertcondition(_sigLongEdge and _legacyVolOk,                      'Signal Long Current TF',  'سیگنال LONG در TF فعلی')
-alertcondition(_sigShortEdge and _legacyVolOk,                     'Signal Short Current TF', 'سیگنال SHORT در TF فعلی')
-alertcondition(chartBullBos      and _barConfirmed and _legacyVolOk, 'Bullish BOS',             'Bullish Break of Structure confirmed')
-alertcondition(chartBearBos      and _barConfirmed and _legacyVolOk, 'Bearish BOS',             'Bearish Break of Structure confirmed')
-alertcondition(chartBullChoch    and _barConfirmed and _legacyVolOk, 'Bullish CHoCH',           'Bullish Change of Character confirmed')
-alertcondition(chartBearChoch    and _barConfirmed and _legacyVolOk, 'Bearish CHoCH',           'Bearish Change of Character confirmed')
-alertcondition(chartBullMss      and _barConfirmed and _legacyVolOk, 'Bullish MSS ★',           'High-conviction Bullish Market Structure Shift (Sweep/Disp/FVG)')
-alertcondition(chartBearMss      and _barConfirmed and _legacyVolOk, 'Bearish MSS ★',           'High-conviction Bearish Market Structure Shift (Sweep/Disp/FVG)')
-alertcondition(chartBullIdmSweep and _barConfirmed and _legacyVolOk, 'Bullish IDM Swept',       'Inducement low swept — Bullish BOS target validated')
-alertcondition(chartBearIdmSweep and _barConfirmed and _legacyVolOk, 'Bearish IDM Swept',       'Inducement high swept — Bearish BOS target validated')
 
 _atrSafe = (not na(atrValue) and atrValue > 0.0) ? atrValue : math.max(high - low, syminfo.mintick)
 _riskL   = math.max(close - (nz(structureLow, low) - 0.5 * _atrSafe), 0.5 * _atrSafe)

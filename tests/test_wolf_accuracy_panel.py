@@ -163,7 +163,7 @@ class AccuracyPanelChecks(unittest.TestCase):
         self.assertIn('var string deskEarlyKind', S)
         self.assertIn('deskEarlyKind :=', S)
         self.assertIn('_legacyVolOk = not deskVolGateLegacy or not _regimeVolatile', S)
-        self.assertEqual(S.count('and _legacyVolOk'), 17)  # 16 legacy alertconditions + 1 unified RULE alert if
+        self.assertEqual(S.count('and _legacyVolOk'), 1)  # only unified RULE alert if remains; 16 legacy alertconditions removed for CE10117 (104893 > 100256)
 
     def test_directional_gold_macro_and_risk_range_gate(self):
         self.assertIn('_macro == "RiskOff" ? -20.0', S)
