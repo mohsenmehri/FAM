@@ -1672,9 +1672,11 @@ f_tfState() =>
         _trend := "Bear"
 
     float _conf = 50.0
-    if _trend == "Bull" or _trend == "Bear"
-        bool _isB2 = _trend == "Bull"
-        _rawC = ((_isB2 ? _sbsT : _sbrsT) ? 25.0 : (_isB2 ? _sbT : _sbrT) ? 10.0 : 0.0) + ((_isB2 ? _eCB : _eCSr) ? 15.0 : _eCo ? 3.0 : 0.0) + ((_isB2 ? _dispB : _dispS) ? 10.0 : (_isB2 ? _dispS : _dispB) ? -5.0 : 0.0)
+    if _trend == "Bull"
+        _rawC = (_sbsT ? 25.0 : _sbT ? 10.0 : 0.0) + (_eCB ? 15.0 : _eCo ? 3.0 : 0.0) + (_dispB ? 10.0 : _dispS ? -5.0 : 0.0)
+        _conf := math.max(0.0, math.min(100.0, math.round(50.0 + _rawC * 0.6)))
+    else if _trend == "Bear"
+        _rawC = (_sbrsT ? 25.0 : _sbrT ? 10.0 : 0.0) + (_eCSr ? 15.0 : _eCo ? 3.0 : 0.0) + (_dispS ? 10.0 : _dispB ? -5.0 : 0.0)
         _conf := math.max(0.0, math.min(100.0, math.round(50.0 + _rawC * 0.6)))
     else if _trend == "Range"
         _rcC = (_eCo ? 15.0 : 0.0) + (_lV ? 12.0 : 0.0) + (_nC ? 12.0 : 0.0)
@@ -2477,68 +2479,53 @@ _macroAllowShort_cur = f_macroAllowShort(isGoldMode, dxyUp, us10yUp, vixUp, tUp_
 
 
 
-f_slotReq(_sym, _tf, _la) =>
-    request.security(_sym, _tf, [f_deskDirection(close)[1], time_close[1]], lookahead = _la, ignore_invalid_symbol = true)
-
-[_md1_1, _mt1_1] = f_slotReq(_symSlot1, ticker1TFCustom, _la1)
+[_md1_1, _mt1_1] = request.security(_symSlot1, ticker1TFCustom, [f_deskDirection(close)[1], time_close[1]], lookahead = _la1, ignore_invalid_symbol = true)
 slot1Up_tf1 = _md1_1 == 1
-[_md2_1, _mt2_1] = f_slotReq(_symSlot2, ticker1TFCustom, _la1)
+[_md2_1, _mt2_1] = request.security(_symSlot2, ticker1TFCustom, [f_deskDirection(close)[1], time_close[1]], lookahead = _la1, ignore_invalid_symbol = true)
 slot2Up_tf1 = _md2_1 == 1
-[_md3_1, _mt3_1] = f_slotReq(_symSlot3, ticker1TFCustom, _la1)
+[_md3_1, _mt3_1] = request.security(_symSlot3, ticker1TFCustom, [f_deskDirection(close)[1], time_close[1]], lookahead = _la1, ignore_invalid_symbol = true)
 slot3Up_tf1 = _md3_1 == 1
-[_md4_1, _mt4_1] = f_slotReq(_symSlot4, ticker1TFCustom, _la1)
+[_md4_1, _mt4_1] = request.security(_symSlot4, ticker1TFCustom, [f_deskDirection(close)[1], time_close[1]], lookahead = _la1, ignore_invalid_symbol = true)
 slot4Up_tf1 = _md4_1 == 1
 
-[_md1_2, _mt1_2] = f_slotReq(_symSlot1, ticker2TFCustom, _la2)
+[_md1_2, _mt1_2] = request.security(_symSlot1, ticker2TFCustom, [f_deskDirection(close)[1], time_close[1]], lookahead = _la2, ignore_invalid_symbol = true)
 slot1Up_tf2 = _md1_2 == 1
-[_md2_2, _mt2_2] = f_slotReq(_symSlot2, ticker2TFCustom, _la2)
+[_md2_2, _mt2_2] = request.security(_symSlot2, ticker2TFCustom, [f_deskDirection(close)[1], time_close[1]], lookahead = _la2, ignore_invalid_symbol = true)
 slot2Up_tf2 = _md2_2 == 1
-[_md3_2, _mt3_2] = f_slotReq(_symSlot3, ticker2TFCustom, _la2)
+[_md3_2, _mt3_2] = request.security(_symSlot3, ticker2TFCustom, [f_deskDirection(close)[1], time_close[1]], lookahead = _la2, ignore_invalid_symbol = true)
 slot3Up_tf2 = _md3_2 == 1
-[_md4_2, _mt4_2] = f_slotReq(_symSlot4, ticker2TFCustom, _la2)
+[_md4_2, _mt4_2] = request.security(_symSlot4, ticker2TFCustom, [f_deskDirection(close)[1], time_close[1]], lookahead = _la2, ignore_invalid_symbol = true)
 slot4Up_tf2 = _md4_2 == 1
 
-[_md1_3, _mt1_3] = f_slotReq(_symSlot1, ticker3TFCustom, _la3)
+[_md1_3, _mt1_3] = request.security(_symSlot1, ticker3TFCustom, [f_deskDirection(close)[1], time_close[1]], lookahead = _la3, ignore_invalid_symbol = true)
 slot1Up_tf3 = _md1_3 == 1
-[_md2_3, _mt2_3] = f_slotReq(_symSlot2, ticker3TFCustom, _la3)
+[_md2_3, _mt2_3] = request.security(_symSlot2, ticker3TFCustom, [f_deskDirection(close)[1], time_close[1]], lookahead = _la3, ignore_invalid_symbol = true)
 slot2Up_tf3 = _md2_3 == 1
-[_md3_3, _mt3_3] = f_slotReq(_symSlot3, ticker3TFCustom, _la3)
+[_md3_3, _mt3_3] = request.security(_symSlot3, ticker3TFCustom, [f_deskDirection(close)[1], time_close[1]], lookahead = _la3, ignore_invalid_symbol = true)
 slot3Up_tf3 = _md3_3 == 1
-[_md4_3, _mt4_3] = f_slotReq(_symSlot4, ticker3TFCustom, _la3)
+[_md4_3, _mt4_3] = request.security(_symSlot4, ticker3TFCustom, [f_deskDirection(close)[1], time_close[1]], lookahead = _la3, ignore_invalid_symbol = true)
 slot4Up_tf3 = _md4_3 == 1
 
-[_md1_4, _mt1_4] = f_slotReq(_symSlot1, ticker4TFCustom, _la4)
+[_md1_4, _mt1_4] = request.security(_symSlot1, ticker4TFCustom, [f_deskDirection(close)[1], time_close[1]], lookahead = _la4, ignore_invalid_symbol = true)
 slot1Up_tf4 = _md1_4 == 1
-[_md2_4, _mt2_4] = f_slotReq(_symSlot2, ticker4TFCustom, _la4)
+[_md2_4, _mt2_4] = request.security(_symSlot2, ticker4TFCustom, [f_deskDirection(close)[1], time_close[1]], lookahead = _la4, ignore_invalid_symbol = true)
 slot2Up_tf4 = _md2_4 == 1
-[_md3_4, _mt3_4] = f_slotReq(_symSlot3, ticker4TFCustom, _la4)
+[_md3_4, _mt3_4] = request.security(_symSlot3, ticker4TFCustom, [f_deskDirection(close)[1], time_close[1]], lookahead = _la4, ignore_invalid_symbol = true)
 slot3Up_tf4 = _md3_4 == 1
-[_md4_4, _mt4_4] = f_slotReq(_symSlot4, ticker4TFCustom, _la4)
+[_md4_4, _mt4_4] = request.security(_symSlot4, ticker4TFCustom, [f_deskDirection(close)[1], time_close[1]], lookahead = _la4, ignore_invalid_symbol = true)
 slot4Up_tf4 = _md4_4 == 1
 
 f_matrixFresh(int stamp, float tfSeconds) =>
     not na(stamp) and not na(f_ageReference()) and not na(tfSeconds) and f_ageReference() - stamp <= math.max(deskMaxAge * 3600000.0, tfSeconds * 3000.0)
 
-_aMd1 = array.from(_md1_1, _md1_2, _md1_3, _md1_4)
-_aMd2 = array.from(_md2_1, _md2_2, _md2_3, _md2_4)
-_aMd3 = array.from(_md3_1, _md3_2, _md3_3, _md3_4)
-_aMd4 = array.from(_md4_1, _md4_2, _md4_3, _md4_4)
-_aMt1 = array.from(_mt1_1, _mt1_2, _mt1_3, _mt1_4)
-_aMt2 = array.from(_mt2_1, _mt2_2, _mt2_3, _mt2_4)
-_aMt3 = array.from(_mt3_1, _mt3_2, _mt3_3, _mt3_4)
-_aMt4 = array.from(_mt4_1, _mt4_2, _mt4_3, _mt4_4)
-_aTfSec = array.from(_tfSec1, _tfSec2, _tfSec3, _tfSec4)
-_aReady = array.new_bool(0)
-_aHigher = array.new_bool(0)
-for _ri = 0 to 3
-    float _sec = array.get(_aTfSec, _ri)
-    bool _hi2 = not na(_chartSec) and not na(_sec) and _sec > _chartSec
-    array.push(_aHigher, _hi2)
-    bool _ok1 = not na(array.get(_aMd1, _ri)) and array.get(_aMd1, _ri) != 0 and f_matrixFresh(array.get(_aMt1, _ri), _sec)
-    bool _ok2 = not na(array.get(_aMd2, _ri)) and array.get(_aMd2, _ri) != 0 and f_matrixFresh(array.get(_aMt2, _ri), _sec)
-    bool _ok3 = not na(array.get(_aMd3, _ri)) and array.get(_aMd3, _ri) != 0 and f_matrixFresh(array.get(_aMt3, _ri), _sec)
-    bool _ok4 = not na(array.get(_aMd4, _ri)) and array.get(_aMd4, _ri) != 0 and f_matrixFresh(array.get(_aMt4, _ri), _sec)
-    array.push(_aReady, _deskMarketOk and _hi2 and _ok1 and _ok2 and _ok3 and (isGoldMode or _ok4))
+_matrixHigher1 = not na(_chartSec) and not na(_tfSec1) and _tfSec1 > _chartSec
+_matrixReady1 = _deskMarketOk and _matrixHigher1 and (not na(_md1_1) and _md1_1 != 0 and f_matrixFresh(_mt1_1, _tfSec1)) and (not na(_md2_1) and _md2_1 != 0 and f_matrixFresh(_mt2_1, _tfSec1)) and (not na(_md3_1) and _md3_1 != 0 and f_matrixFresh(_mt3_1, _tfSec1)) and (isGoldMode or (not na(_md4_1) and _md4_1 != 0 and f_matrixFresh(_mt4_1, _tfSec1)))
+_matrixHigher2 = not na(_chartSec) and not na(_tfSec2) and _tfSec2 > _chartSec
+_matrixReady2 = _deskMarketOk and _matrixHigher2 and (not na(_md1_2) and _md1_2 != 0 and f_matrixFresh(_mt1_2, _tfSec2)) and (not na(_md2_2) and _md2_2 != 0 and f_matrixFresh(_mt2_2, _tfSec2)) and (not na(_md3_2) and _md3_2 != 0 and f_matrixFresh(_mt3_2, _tfSec2)) and (isGoldMode or (not na(_md4_2) and _md4_2 != 0 and f_matrixFresh(_mt4_2, _tfSec2)))
+_matrixHigher3 = not na(_chartSec) and not na(_tfSec3) and _tfSec3 > _chartSec
+_matrixReady3 = _deskMarketOk and _matrixHigher3 and (not na(_md1_3) and _md1_3 != 0 and f_matrixFresh(_mt1_3, _tfSec3)) and (not na(_md2_3) and _md2_3 != 0 and f_matrixFresh(_mt2_3, _tfSec3)) and (not na(_md3_3) and _md3_3 != 0 and f_matrixFresh(_mt3_3, _tfSec3)) and (isGoldMode or (not na(_md4_3) and _md4_3 != 0 and f_matrixFresh(_mt4_3, _tfSec3)))
+_matrixHigher4 = not na(_chartSec) and not na(_tfSec4) and _tfSec4 > _chartSec
+_matrixReady4 = _deskMarketOk and _matrixHigher4 and (not na(_md1_4) and _md1_4 != 0 and f_matrixFresh(_mt1_4, _tfSec4)) and (not na(_md2_4) and _md2_4 != 0 and f_matrixFresh(_mt2_4, _tfSec4)) and (not na(_md3_4) and _md3_4 != 0 and f_matrixFresh(_mt3_4, _tfSec4)) and (isGoldMode or (not na(_md4_4) and _md4_4 != 0 and f_matrixFresh(_mt4_4, _tfSec4)))
 
 
 
@@ -2839,10 +2826,12 @@ f_drawFiboLines(startIdx) =>
             _sty = array.get(_fstArr, _fi)
             _wdt = array.get(_fwArr,  _fi)
             _prc = calcFib(_lvl)
-            if _sho and not na(_prc)
-                line.set_xy1(_ln, startIdx, _prc)
-                line.set_xy2(_ln, bar_index, _prc)
-                line.set_color(_ln, _clr)
+            bool _vis = _sho and not na(_prc)
+            float _py = _vis ? _prc : float(na)
+            line.set_xy1(_ln, _vis ? startIdx : int(na), _py)
+            line.set_xy2(_ln, _vis ? bar_index : int(na), _py)
+            line.set_color(_ln, _vis ? _clr : color.new(color.white, 100))
+            if _vis
                 line.set_style(_ln, _sty)
                 line.set_width(_ln, _wdt)
                 bool _labelOk = true
@@ -2857,9 +2846,6 @@ f_drawFiboLines(startIdx) =>
                 if _labelOk
                     array.push(_shownPrices, _prc)
             else
-                line.set_xy1(_ln, int(na), float(na))
-                line.set_xy2(_ln, int(na), float(na))
-                line.set_color(_ln, color.new(color.white, 100))
                 label.set_xy(_lb2, int(na), float(na))
                 label.set_text(_lb2, "")
 
@@ -2930,12 +2916,8 @@ if isCurrentStructToShow and fibDir != 0 and not na(fibHigh) and not na(fibLow) 
                 _gT2   := int(_cT2)
                 _gP1   := fibA1Price + _slope * (_cT1 - fibA1Time)
                 _gP2   := fibA1Price + _slope * (_cT2 - fibA1Time)
-            if _gVis
-                line.set_xy1(fiboAnchorLine, _gT1, _gP1)
-                line.set_xy2(fiboAnchorLine, _gT2, _gP2)
-            else
-                line.set_xy1(fiboAnchorLine, int(na), float(na))
-                line.set_xy2(fiboAnchorLine, int(na), float(na))
+            line.set_xy1(fiboAnchorLine, _gVis ? _gT1 : int(na), _gVis ? _gP1 : float(na))
+            line.set_xy2(fiboAnchorLine, _gVis ? _gT2 : int(na), _gVis ? _gP2 : float(na))
             line.set_color(fiboAnchorLine, color.new(currentStructColor, 35))
             label.set_xy(fiboAnchor1Dot, fibA1Time, fibA1Price)
             label.set_color(fiboAnchor1Dot, _a1Col)
@@ -3101,31 +3083,26 @@ ob_set_order_blocks(ob_top, ob_btm, ob_left, ob_avg, ext_last, bg_css, border_cs
             get_box = array.get(ob_box, i)
             get_lvl = array.get(ob_lvl, i)
             get_lbl = array.get(ob_lbl, i)
-            if i < array.size(ob_top)
-                _left     = array.get(ob_left, i)
-                _top_val  = array.get(ob_top,  i)
-                _btm_val  = array.get(ob_btm,  i)
-                _avg_val  = array.get(ob_avg,  i)
-                _safeLeft = math.max(_left, bar_index - MAX_HIST)
-                box.set_lefttop     (get_box, _safeLeft, _top_val)
-                box.set_rightbottom (get_box, bar_index, _btm_val)
-                box.set_bgcolor     (get_box, bg_css)
-                box.set_border_color(get_box, color.new(border_css, 70))
-                line.set_xy1        (get_lvl, _safeLeft, _avg_val)
-                line.set_xy2        (get_lvl, bar_index, _avg_val)
-                line.set_color      (get_lvl, lvl_css)
-                label.set_xy        (get_lbl, int(math.round((_safeLeft + bar_index) / 2.0)), _avg_val)
-                label.set_text      (get_lbl, 'OB')
-            else
-                box.set_lefttop     (get_box, int(na), float(na))
-                box.set_rightbottom (get_box, int(na), float(na))
-                box.set_bgcolor     (get_box, color.new(color.white, 100))
-                box.set_border_color(get_box, color.new(color.white, 100))
-                line.set_xy1        (get_lvl, int(na), float(na))
-                line.set_xy2        (get_lvl, int(na), float(na))
-                line.set_color      (get_lvl, color.new(color.white, 100))
-                label.set_xy        (get_lbl, int(na), float(na))
-                label.set_text      (get_lbl, '')
+            bool _has = i < array.size(ob_top)
+            int _left = bar_index
+            float _top_val = float(na)
+            float _btm_val = float(na)
+            float _avg_val = float(na)
+            if _has
+                _left := array.get(ob_left, i)
+                _top_val := array.get(ob_top, i)
+                _btm_val := array.get(ob_btm, i)
+                _avg_val := array.get(ob_avg, i)
+            int _safeLeft = _has ? math.max(_left, bar_index - MAX_HIST) : int(na)
+            box.set_lefttop     (get_box, _safeLeft, _top_val)
+            box.set_rightbottom (get_box, _has ? bar_index : int(na), _btm_val)
+            box.set_bgcolor     (get_box, _has ? bg_css : color.new(color.white, 100))
+            box.set_border_color(get_box, _has ? color.new(border_css, 70) : color.new(color.white, 100))
+            line.set_xy1        (get_lvl, _safeLeft, _avg_val)
+            line.set_xy2        (get_lvl, _has ? bar_index : int(na), _avg_val)
+            line.set_color      (get_lvl, _has ? lvl_css : color.new(color.white, 100))
+            label.set_xy        (get_lbl, _has ? int(math.round((_safeLeft + bar_index) / 2.0)) : int(na), _avg_val)
+            label.set_text      (get_lbl, _has ? 'OB' : '')
 
 var ob_os = 0
 
@@ -3743,8 +3720,10 @@ if shouldRender and Stable1 and matrixStyle == 'Violet Emerald' and not na(viole
     f_violetCell(3, 1, "T-IDX", _nameTxtEff, _nameBgEff)
     f_violetCell(4, 1, "MACRO", _nameTxtEff, _nameBgEff)
     f_violetCell(5, 1, "SIGNAL", _nameTxtEff, _nameBgEff)
-    for _vi = 0 to 3
-        f_violetRow(2 + _vi, getTFLabel(array.get(_aTf, _vi)), array.get(_aReady, _vi), array.get(_aHigher, _vi), array.get(_aCT, _vi), array.get(_aLB, _vi), array.get(_aSB, _vi), array.get(_aCONF, _vi), array.get(_aMacro, _vi), array.get(_aSig, _vi), array.get(_aSigCol, _vi), array.get(_aSigBg, _vi))
+    f_violetRow(2, getTFLabel(ticker1TFCustom), _matrixReady1, _matrixHigher1, CT1, lb_tf1, sb_tf1, CONF1, macro_tf1, sig_tf1, sigCol_tf1, sigBg_tf1)
+    f_violetRow(3, getTFLabel(ticker2TFCustom), _matrixReady2, _matrixHigher2, CT2, lb_tf2, sb_tf2, CONF2, macro_tf2, sig_tf2, sigCol_tf2, sigBg_tf2)
+    f_violetRow(4, getTFLabel(ticker3TFCustom), _matrixReady3, _matrixHigher3, CT3, lb_tf3, sb_tf3, CONF3, macro_tf3, sig_tf3, sigCol_tf3, sigBg_tf3)
+    f_violetRow(5, getTFLabel(ticker4TFCustom), _matrixReady4, _matrixHigher4, CT4, lb_tf4, sb_tf4, CONF4, macro_tf4, sig_tf4, sigCol_tf4, sigBg_tf4)
     f_violetRow(6, currentTFLabel + " •", deskDataOkClosed, true, deskClosedTrendState, deskClosedL, deskClosedS, deskClosedScore, deskClosedMacro, deskDecision, deskFg, deskBg)
     f_violetCell(0, 7, "RULE", _nameTxtEff, _hdrBgEff)
     f_violetCell(1, 7, "INDEX", _nameTxtEff, _hdrBgEff)
@@ -3775,16 +3754,12 @@ alertcondition(deskEarlyLong and deskEarlyKind == "STREAK", 'Decision Desk EARLY
 alertcondition(deskEarlyShort and deskEarlyKind == "SETUP", 'Decision Desk EARLY SHORT SETUP', 'Sweep+displacement+internal break SHORT (not confirmed)')
 alertcondition(deskEarlyShort and deskEarlyKind == "STREAK", 'Decision Desk EARLY SHORT STREAK', 'First strong closed bar SHORT (not confirmed)')
 
-if deskNewLong and not na(deskSL)
-    alert('🐺 DESK LONG | ' + syminfo.ticker + ' | ' + currentTFLabel + ' | entry≈' + f_px(deskEntry) + ' | SL=' + f_px(deskSL) + ' | TP1=' + f_px(deskTP1) + ' | TP2=' + f_px(deskTP2), alert.freq_once_per_bar_close)
-if deskNewShort and not na(deskSL)
-    alert('🐺 DESK SHORT | ' + syminfo.ticker + ' | ' + currentTFLabel + ' | entry≈' + f_px(deskEntry) + ' | SL=' + f_px(deskSL) + ' | TP1=' + f_px(deskTP1) + ' | TP2=' + f_px(deskTP2), alert.freq_once_per_bar_close)
+if (deskNewLong or deskNewShort) and not na(deskSL)
+    alert('🐺 DESK ' + (deskNewLong ? 'LONG' : 'SHORT') + ' | ' + syminfo.ticker + ' | ' + currentTFLabel + ' | entry≈' + f_px(deskEntry) + ' | SL=' + f_px(deskSL) + ' | TP1=' + f_px(deskTP1) + ' | TP2=' + f_px(deskTP2), alert.freq_once_per_bar_close)
 if deskNewWait
     alert('🐺 DESK WAIT | ' + syminfo.ticker + ' | ' + currentTFLabel + ' | stable state ended on close', alert.freq_once_per_bar_close)
-if deskEarlyLong and not na(deskEarlySL)
-    alert('🐺 DESK EARLY LONG (' + deskEarlyKind + ') | ' + syminfo.ticker + ' | ' + currentTFLabel + ' | entry≈' + f_px(deskEarlyEntry) + ' | SL=' + f_px(deskEarlySL) + ' | TP1=' + f_px(deskEarlyTP1) + ' | TP2=' + f_px(deskEarlyTP2) + ' | NOT CONFIRMED', alert.freq_once_per_bar_close)
-if deskEarlyShort and not na(deskEarlySL)
-    alert('🐺 DESK EARLY SHORT (' + deskEarlyKind + ') | ' + syminfo.ticker + ' | ' + currentTFLabel + ' | entry≈' + f_px(deskEarlyEntry) + ' | SL=' + f_px(deskEarlySL) + ' | TP1=' + f_px(deskEarlyTP1) + ' | TP2=' + f_px(deskEarlyTP2) + ' | NOT CONFIRMED', alert.freq_once_per_bar_close)
+if (deskEarlyLong or deskEarlyShort) and not na(deskEarlySL)
+    alert('🐺 DESK EARLY ' + (deskEarlyLong ? 'LONG' : 'SHORT') + ' (' + deskEarlyKind + ') | ' + syminfo.ticker + ' | ' + currentTFLabel + ' | entry≈' + f_px(deskEarlyEntry) + ' | SL=' + f_px(deskEarlySL) + ' | TP1=' + f_px(deskEarlyTP1) + ' | TP2=' + f_px(deskEarlyTP2) + ' | NOT CONFIRMED', alert.freq_once_per_bar_close)
 
 alertcondition(_aiLongEdge and _legacyVolOk,                       'AI Long Signal',          'Rule-based long condition')
 alertcondition(_aiShortEdge and _legacyVolOk,                      'AI Short Signal',         'Rule-based short condition')
@@ -3803,10 +3778,10 @@ _atrSafe = (not na(atrValue) and atrValue > 0.0) ? atrValue : math.max(high - lo
 _riskL   = math.max(close - (nz(structureLow, low) - 0.5 * _atrSafe), 0.5 * _atrSafe)
 _riskS   = math.max((nz(structureHigh, high) + 0.5 * _atrSafe) - close, 0.5 * _atrSafe)
 
-if _aiLongEdge and _legacyVolOk
-    alert('🐺 RULE LONG | ' + syminfo.ticker + ' | ' + currentTFLabel + ' | entry≈' + f_px(close) + ' | SL=' + f_px(close - _riskL) + ' | TP1=' + f_px(close + _riskL) + ' | TP2=' + f_px(close + 2 * _riskL), alert.freq_once_per_bar_close)
-if _aiShortEdge and _legacyVolOk
-    alert('🐺 RULE SHORT | ' + syminfo.ticker + ' | ' + currentTFLabel + ' | entry≈' + f_px(close) + ' | SL=' + f_px(close + _riskS) + ' | TP1=' + f_px(close - _riskS) + ' | TP2=' + f_px(close - 2 * _riskS), alert.freq_once_per_bar_close)
+if (_aiLongEdge or _aiShortEdge) and _legacyVolOk
+    float _rNow = _aiLongEdge ? _riskL : _riskS
+    float _sgnR = _aiLongEdge ? -1.0 : 1.0
+    alert('🐺 RULE ' + (_aiLongEdge ? 'LONG' : 'SHORT') + ' | ' + syminfo.ticker + ' | ' + currentTFLabel + ' | entry≈' + f_px(close) + ' | SL=' + f_px(close + _sgnR * _rNow) + ' | TP1=' + f_px(close - _sgnR * _rNow) + ' | TP2=' + f_px(close - 2.0 * _sgnR * _rNow), alert.freq_once_per_bar_close)
 
 deskPos = deskPosInput == 'Top Left' ? position.top_left : deskPosInput == 'Top Center' ? position.top_center : deskPosInput == 'Top Right' ? position.top_right : deskPosInput == 'Bottom Left' ? position.bottom_left : deskPosInput == 'Bottom Center' ? position.bottom_center : position.bottom_right
 deskPos := deskPos == pos1 and Stable1 ? (pos1 == position.top_left ? position.bottom_right : position.top_left) : deskPos

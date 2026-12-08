@@ -69,10 +69,10 @@ class AccuracyPanelChecks(unittest.TestCase):
         self.assertIn('" • discount zone"', S)
 
     def test_desk_transition_alerts_carry_plan_prices(self):
-        self.assertIn("alert('🐺 DESK LONG | '", S)
-        self.assertIn("alert('🐺 DESK SHORT | '", S)
+        self.assertIn("'🐺 DESK ' + (deskNewLong ? 'LONG' : 'SHORT')", S)
+        self.assertIn('if (deskNewLong or deskNewShort) and not na(deskSL)', S)
         self.assertIn("alert('🐺 DESK WAIT | '", S)
-        self.assertIn('if deskNewLong and not na(deskSL)', S)
+        self.assertIn('if (deskEarlyLong or deskEarlyShort) and not na(deskEarlySL)', S)
 
     def test_drawings_clamped_to_safe_buffer(self):
         # 4500 caused runtime errors in Replay (historical buffer limit ~3417):
@@ -99,7 +99,7 @@ class AccuracyPanelChecks(unittest.TestCase):
         # Anchor search depth must cover multi-day legs on a 1m chart (was 480 bars = 8h).
         self.assertIn('ANCHOR_SEARCH_BARS = 3000', S)
         self.assertIn('int _lim = math.min(bar_index, ANCHOR_SEARCH_BARS)', S)
-        self.assertIn('line.set_xy1(fiboAnchorLine, _gT1, _gP1)', S)
+        self.assertIn('line.set_xy1(fiboAnchorLine, _gVis ? _gT1 : int(na), _gVis ? _gP1 : float(na))', S)
         self.assertIn('float _gP1   = fibA1Price + _slope * (_gT1 - fibA1Time)', S)
         self.assertIn('label.set_xy(fiboAnchor1Dot, fibA1Time, fibA1Price)', S)
         self.assertIn('fibA1Time   := _htfStrongT', S)
@@ -163,7 +163,7 @@ class AccuracyPanelChecks(unittest.TestCase):
         self.assertIn('var string deskEarlyKind', S)
         self.assertIn('deskEarlyKind :=', S)
         self.assertIn('_legacyVolOk = not deskVolGateLegacy or not _regimeVolatile', S)
-        self.assertEqual(S.count('and _legacyVolOk'), 18)
+        self.assertEqual(S.count('and _legacyVolOk'), 17)  # 16 legacy alertconditions + 1 unified RULE alert if
 
     def test_directional_gold_macro_and_risk_range_gate(self):
         self.assertIn('_macro == "RiskOff" ? -20.0', S)
@@ -185,9 +185,10 @@ class AccuracyPanelChecks(unittest.TestCase):
         self.assertNotIn('f_px(float v) =>\n    f_px(v)', S)
 
     def test_no_new_request_security_sites(self):
-        # 16 macro-slot calls share the f_slotReq helper (1 textual site);
-        # total request.security executions remain 26 (no TF/request cuts).
-        self.assertEqual(len(re.findall(r'\brequest\.security\(', S)) - 1 + S.count('= f_slotReq('), 26)
+        # 26 request.security executions (no TF/request cuts); loops/helpers
+        # inflated compiled IL (CE10117), so calls stay unrolled/direct.
+        self.assertEqual(len(re.findall(r'\brequest\.security\(', S)), 26)
+        self.assertNotIn('f_slotReq', S)
 
 
 if __name__ == '__main__':
