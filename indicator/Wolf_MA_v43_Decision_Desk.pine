@@ -2156,6 +2156,22 @@ string fibTfSuffix = ''
 bool   _fibTimeLocked = false
 var int _monoLatch    = -1
 
+_chartSec = timeframe.in_seconds()
+_tfSec1   = timeframe.in_seconds(ticker1TFCustom)
+_tfSec2   = timeframe.in_seconds(ticker2TFCustom)
+_tfSec3   = timeframe.in_seconds(ticker3TFCustom)
+_tfSec4   = timeframe.in_seconds(ticker4TFCustom)
+
+_la1 = _tfSec1 > _chartSec ? barmerge.lookahead_on : barmerge.lookahead_off
+_la2 = _tfSec2 > _chartSec ? barmerge.lookahead_on : barmerge.lookahead_off
+_la3 = _tfSec3 > _chartSec ? barmerge.lookahead_on : barmerge.lookahead_off
+_la4 = _tfSec4 > _chartSec ? barmerge.lookahead_on : barmerge.lookahead_off
+
+[CT1, CONF1, _tech_tf1, _alLB_tf1, _alSB_tf1, _mDir1, _mSP1, _mLP1, _mST1, _mLT1, _mMono1] = request.security(syminfo.tickerid, ticker1TFCustom, f_tfState(), lookahead = _la1)
+[CT2, CONF2, _tech_tf2, _alLB_tf2, _alSB_tf2, _mDir2, _mSP2, _mLP2, _mST2, _mLT2, _mMono2] = request.security(syminfo.tickerid, ticker2TFCustom, f_tfState(), lookahead = _la2)
+[CT3, CONF3, _tech_tf3, _alLB_tf3, _alSB_tf3, _mDir3, _mSP3, _mLP3, _mST3, _mLT3, _mMono3] = request.security(syminfo.tickerid, ticker3TFCustom, f_tfState(), lookahead = _la3)
+[CT4, CONF4, _tech_tf4, _alLB_tf4, _alSB_tf4, _mDir4, _mSP4, _mLP4, _mST4, _mLT4, _mMono4] = request.security(syminfo.tickerid, ticker4TFCustom, f_tfState(), lookahead = _la4)
+
 if _effFibMode == 'Mono-Color Wave (Auto TF)'
     bool _mOk0 = f_monoBetween(_cDir, math.min(_cStrongIdx, _cLegIdx), math.max(_cStrongIdx, _cLegIdx)) and not na(_cStrongP) and not na(_cLegP)
     _mTOk = array.from(_mMono1 and _mDir1 != 0, _mMono2 and _mDir2 != 0, _mMono3 and _mDir3 != 0, _mMono4 and _mDir4 != 0)
@@ -2437,16 +2453,7 @@ macro_cur            = f_getMacroRegime(isGoldMode, dxyUp, us10yUp, vixUp, tUp_c
 _macroAllowLong_cur  = f_macroAllowLong(isGoldMode, dxyUp, us10yUp, vixUp, tUp_cur, bUp_cur, uUp_cur, aUp_cur, _isBtcChart)
 _macroAllowShort_cur = f_macroAllowShort(isGoldMode, dxyUp, us10yUp, vixUp, tUp_cur, bUp_cur, uUp_cur, aUp_cur, _isBtcChart)
 
-_chartSec = timeframe.in_seconds()
-_tfSec1   = timeframe.in_seconds(ticker1TFCustom)
-_tfSec2   = timeframe.in_seconds(ticker2TFCustom)
-_tfSec3   = timeframe.in_seconds(ticker3TFCustom)
-_tfSec4   = timeframe.in_seconds(ticker4TFCustom)
 
-_la1 = _tfSec1 > _chartSec ? barmerge.lookahead_on : barmerge.lookahead_off
-_la2 = _tfSec2 > _chartSec ? barmerge.lookahead_on : barmerge.lookahead_off
-_la3 = _tfSec3 > _chartSec ? barmerge.lookahead_on : barmerge.lookahead_off
-_la4 = _tfSec4 > _chartSec ? barmerge.lookahead_on : barmerge.lookahead_off
 
 [_md1_1, _mt1_1] = request.security(_symSlot1, ticker1TFCustom, [f_deskDirection(close)[1], time_close[1]], lookahead = _la1, ignore_invalid_symbol = true)
 slot1Up_tf1 = _md1_1 == 1
@@ -2496,10 +2503,7 @@ _matrixReady3 = _deskMarketOk and _matrixHigher3 and (not na(_md1_3) and _md1_3 
 _matrixHigher4 = not na(_chartSec) and not na(_tfSec4) and _tfSec4 > _chartSec
 _matrixReady4 = _deskMarketOk and _matrixHigher4 and (not na(_md1_4) and _md1_4 != 0 and f_matrixFresh(_mt1_4, _tfSec4)) and (not na(_md2_4) and _md2_4 != 0 and f_matrixFresh(_mt2_4, _tfSec4)) and (not na(_md3_4) and _md3_4 != 0 and f_matrixFresh(_mt3_4, _tfSec4)) and (isGoldMode or (not na(_md4_4) and _md4_4 != 0 and f_matrixFresh(_mt4_4, _tfSec4)))
 
-[CT1, CONF1, _tech_tf1, _alLB_tf1, _alSB_tf1, _mDir1, _mSP1, _mLP1, _mST1, _mLT1, _mMono1] = request.security(syminfo.tickerid, ticker1TFCustom, f_tfState(), lookahead = _la1)
-[CT2, CONF2, _tech_tf2, _alLB_tf2, _alSB_tf2, _mDir2, _mSP2, _mLP2, _mST2, _mLT2, _mMono2] = request.security(syminfo.tickerid, ticker2TFCustom, f_tfState(), lookahead = _la2)
-[CT3, CONF3, _tech_tf3, _alLB_tf3, _alSB_tf3, _mDir3, _mSP3, _mLP3, _mST3, _mLT3, _mMono3] = request.security(syminfo.tickerid, ticker3TFCustom, f_tfState(), lookahead = _la3)
-[CT4, CONF4, _tech_tf4, _alLB_tf4, _alSB_tf4, _mDir4, _mSP4, _mLP4, _mST4, _mLT4, _mMono4] = request.security(syminfo.tickerid, ticker4TFCustom, f_tfState(), lookahead = _la4)
+
 
 f_assembleTfMacro(float _techRaw, int _alLBase, int _alSBase, bool _s1, bool _s2, bool _s3, bool _s4) =>
     bool _s4Eff = isGoldMode ? false : _s4
