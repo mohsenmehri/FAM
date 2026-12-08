@@ -185,9 +185,9 @@ class AccuracyPanelChecks(unittest.TestCase):
         self.assertNotIn('f_px(float v) =>\n    f_px(v)', S)
 
     def test_no_new_request_security_sites(self):
-        # 26 request.security executions (no TF/request cuts); loops/helpers
-        # inflated compiled IL (CE10117), so calls stay unrolled/direct.
-        self.assertEqual(len(re.findall(r'\brequest\.security\(', S)), 26)
+        # 32 request.security executions: 26 original + 6 fixed-list mono TFs
+        # (3m/30m/2H/3H/12H/1D) added per user order; calls stay unrolled/direct.
+        self.assertEqual(len(re.findall(r'\brequest\.security\(', S)), 32)
         self.assertNotIn('f_slotReq', S)
 
 

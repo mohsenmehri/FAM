@@ -96,6 +96,6 @@ class IntegratedV43Checks(unittest.TestCase):
         self.assertIn('not deskDataOkClosed ? "WAIT" : deskState == 0 and deskEarlyDir == 1 ? "EARLY LONG (" + deskEarlyKind + ")"', NEW)
         self.assertIn('and barstate.isconfirmed and _deskDataOkEff', NEW)
         self.assertIn('f_deskStatus(deskClosedDxyDir, deskClosedDxyTime)', NEW)
-        self.assertEqual(len(re.findall(r'\brequest\.security\(', NEW)), 26)
+        self.assertEqual(len(re.findall(r'\brequest\.security\(', NEW)), 32)
 
 if __name__ == '__main__': unittest.main()
