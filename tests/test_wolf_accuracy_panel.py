@@ -119,7 +119,7 @@ class AccuracyPanelChecks(unittest.TestCase):
         self.assertIn('max_bars_back = 3000', S)
         self.assertIn('table.delete(desk)', S)
         self.assertIn("chartTheme  = input.string('Dark', 'Chart Theme'", S)
-        self.assertIn('_isLight ? color.rgb(244, 244, 248) : tblBg', S)
+        self.assertIn('_isLight ? _pc244_244_248 : tblBg', S)
         self.assertIn('deskCompact ? 11 : 13', S)
         self.assertIn('bar_index - fibA1Idx <= ANCHOR_SEARCH_BARS', S)
         self.assertNotIn('time[fibA1Idx]', S)
@@ -141,7 +141,7 @@ class AccuracyPanelChecks(unittest.TestCase):
         self.assertIn('_deskRiskLong * deskTP1Mult', S)
         self.assertIn('Risk out of range • confirmation rejected', S)
         self.assertNotIn('? :', S)
-        self.assertIn('deskDataOkClosed ? color.rgb(180, 30, 50) : deskState == 0', S)
+        self.assertIn('deskDataOkClosed ? _pc180_30_50 : deskState == 0', S)
 
     def test_soft_macro_early_setup_and_vol_guard(self):
         self.assertIn("deskMacroMode = input.string('Hard gate', 'Macro gate mode'", S)
