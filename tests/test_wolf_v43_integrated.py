@@ -42,11 +42,12 @@ class IntegratedV43Checks(unittest.TestCase):
         original, merged = inputs(BASE), inputs(NEW)
         self.assertEqual(original.keys() - merged.keys(), set())
         changed = {'marketMode', 'enableMssCustom', 'structPbBars', 'structMinPbAtr', 'sweepUpdatesTarget',
-                   'confirmOnClose', 'fiboAnchorMode'}
+                   'confirmOnClose'}
         # Intentional recommended-default changes (see FA guide / test_wolf_recommended_defaults.py):
-        # TF defaults now target a 1m chart (5/15/60/240) and the HTF fibo lock defaults on.
+        # TF defaults now target a 1m chart (5/15/60/240); per user order the HTF fibo lock
+        # defaults off and Fibo Anchor Mode defaults to Mono-Color Wave (Auto TF).
         default_changed = {'ticker1TFCustom', 'ticker2TFCustom', 'ticker3TFCustom', 'ticker4TFCustom',
-                           'htfSwingLock'}
+                           'htfSwingLock', 'fiboAnchorMode'}
         for name, value in original.items():
             if name not in changed and name not in default_changed:
                 self.assertEqual(_norm(merged[name]), _norm(value), name)

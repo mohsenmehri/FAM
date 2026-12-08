@@ -60,6 +60,8 @@ class ReviewFixes(unittest.TestCase):
         self.assertIn('int _off = bar_index - _to + _k', SRC)
         self.assertIn('bar_index - _from <= 3000', SRC)
         self.assertNotIn('close[_bi]', SRC)
+        self.assertIn("input.string('Mono-Color Wave (Auto TF)', 'Fibo Anchor Mode'", SRC)
+        self.assertIn('htfSwingLock       = input.bool(false,', SRC)
 
     def test_htf_anchor_search_runs_once_per_anchor(self):
         self.assertNotIn('or na(_htfA1ChartIdx))', SRC)
