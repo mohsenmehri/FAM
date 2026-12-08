@@ -55,7 +55,12 @@ class ReviewFixes(unittest.TestCase):
         # Fixed TFs now reuse f_tfState (same structure engine as chart/slots),
         # so a wave detected on its own chart TF latches identically from a 1m chart.
         self.assertNotIn('f_monoState', SRC)
-        self.assertIn("'720', f_tfState()", SRC)
+        self.assertIn("43200 > _chartSec ? '720' : timeframe.period, f_tfState()", SRC)
+        # Lower-TF contexts are replaced by the chart TF (memory-limit safety:
+        # a 3m context under a 1D chart has tens of thousands of bars).
+        self.assertIn("_tfSec1 > _chartSec ? ticker1TFCustom : timeframe.period, f_tfState()", SRC)
+        self.assertIn("180 > _chartSec ? '3' : timeframe.period, f_tfState()", SRC)
+        self.assertIn("_htfSwSec > _htfChartSec ? htfSwingTF : timeframe.period, f_htfSwingState()", SRC)
         self.assertEqual(SRC.count('f_tfState(), lookahead = barmerge.lookahead_off'), 6)
         self.assertIn('_monoLatch <= 21', SRC)
         self.assertIn('for _mi = 1 to 21', SRC)
