@@ -1629,6 +1629,12 @@ f_monoRunStart(int _dir, int _legIdx) =>
 f_tfState() =>
     _swH = ta.pivothigh(high, structLookback, structLookback)
     _swL = ta.pivotlow(low,   structLookback, structLookback)
+    // Anchor-time ring buffer: security-context `time` history buffers can be
+    // smaller than the 3000-bar guard (runtime "beyond the historical buffer"
+    // error), so bar times are kept in a 3001-slot ring instead of time[...]
+    // history references. Slot = bar_index % 3001; exact for offsets <= 3000.
+    var int[] _tRing = array.new(3001, na)
+    array.set(_tRing, bar_index % 3001, time)
     var float _gH = na
     var float _gL = na
     var bool _rHH = false
@@ -1731,8 +1737,8 @@ f_tfState() =>
             _monoRun := true
             _oSi := _rs
             _oSP := _rx
-    int _mxST = _sDir != 0 and _oSi >= 0 and _oSi <= bar_index and bar_index - _oSi <= ANCHOR_SEARCH_BARS ? time[bar_index - _oSi] : na
-    int _mxLT = _sDir != 0 and _tfLi >= 0 and _tfLi <= bar_index and bar_index - _tfLi <= ANCHOR_SEARCH_BARS ? time[bar_index - _tfLi] : na
+    int _mxST = _sDir != 0 and _oSi >= 0 and _oSi <= bar_index and bar_index - _oSi <= ANCHOR_SEARCH_BARS ? array.get(_tRing, _oSi % 3001) : na
+    int _mxLT = _sDir != 0 and _tfLi >= 0 and _tfLi <= bar_index and bar_index - _tfLi <= ANCHOR_SEARCH_BARS ? array.get(_tRing, _tfLi % 3001) : na
     var float _cfSP = na
     var int _cfSi = 0
     var float _cfLP = na
@@ -1756,8 +1762,8 @@ f_tfState() =>
             _cfMonoRun := true
             _cfOSi := _rs2
             _cfOSP := _rx2
-    int _cfST = _cfDir != 0 and _cfOSi >= 0 and _cfOSi <= bar_index and bar_index - _cfOSi <= ANCHOR_SEARCH_BARS ? time[bar_index - _cfOSi] : na
-    int _cfLT = _cfDir != 0 and _cfLi >= 0 and _cfLi <= bar_index and bar_index - _cfLi <= ANCHOR_SEARCH_BARS ? time[bar_index - _cfLi] : na
+    int _cfST = _cfDir != 0 and _cfOSi >= 0 and _cfOSi <= bar_index and bar_index - _cfOSi <= ANCHOR_SEARCH_BARS ? array.get(_tRing, _cfOSi % 3001) : na
+    int _cfLT = _cfDir != 0 and _cfLi >= 0 and _cfLi <= bar_index and bar_index - _cfLi <= ANCHOR_SEARCH_BARS ? array.get(_tRing, _cfLi % 3001) : na
 
     int _alLBase = ((_trend == "Bull" or _sbsT) ? 1 : 0) + (_lsl ? 1 : 0) + (_dispB ? 1 : 0)
     int _alSBase = ((_trend == "Bear" or _sbrsT) ? 1 : 0) + (_lsh ? 1 : 0) + (_dispS ? 1 : 0)
@@ -1765,6 +1771,8 @@ f_tfState() =>
     [_trend[1], math.round(_conf[1]), _techRaw[1], _alLBase[1], _alSBase[1], _sDir[1], _oSP[1], _tfLP[1], _mxST[1], _mxLT[1], _mono[1], _cfDir[1], _cfOSP[1], _cfLP[1], _cfST[1], _cfLT[1], _cfMono[1], _monoRun[1], _cfMonoRun[1]]
 
 f_htfSwingState() =>
+    var int[] _tRing = array.new(3001, na)
+    array.set(_tRing, bar_index % 3001, time)
     _hAtr  = ta.atr(atrLen)
     _hBody = math.abs(close - open)
     _hDisp = not na(_hAtr) and _hAtr > 0.0 and _hBody > _hAtr * displacementMult
@@ -1782,11 +1790,11 @@ f_htfSwingState() =>
     int _maxBack = math.min(bar_index, ANCHOR_SEARCH_BARS)
     if _hDir != 0 and _hSi != _hPrevSi
         int _offS = bar_index - _hSi
-        _hStrongT := _offS >= 0 and _offS <= _maxBack ? time[_offS] : na
+        _hStrongT := _offS >= 0 and _offS <= _maxBack ? array.get(_tRing, _hSi % 3001) : na
         _hPrevSi  := _hSi
     if _hDir != 0 and _hLi != _hPrevLi
         int _offL = bar_index - _hLi
-        _hLegT   := _offL >= 0 and _offL <= _maxBack ? time[_offL] : na
+        _hLegT   := _offL >= 0 and _offL <= _maxBack ? array.get(_tRing, _hLi % 3001) : na
         _hPrevLi := _hLi
     [_hDir[1], _hSP[1], _hLP[1], _hSB[1], _hLB[1], _hWC[1], _hBT[1], _hStrongT[1], _hLegT[1]]
 

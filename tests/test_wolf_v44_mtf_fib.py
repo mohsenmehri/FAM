@@ -126,6 +126,19 @@ class WolfV44MTFFibTests(unittest.TestCase):
         self.assertIn('f_findHtfAnchorBar(fibA1Time', SRC)
         self.assertIn('f_findHtfAnchorBar(fibA0Time', SRC)
 
+    def test_context_anchor_times_use_ring_buffer_not_time_history(self):
+        # Security-context `time` buffers can be smaller than the 3000 guard
+        # ("beyond the historical buffer" runtime error, image-55).
+        self.assertEqual(SRC.count('array.new(3001, na)'), 2)
+        self.assertNotIn('time[bar_index - _oSi]', SRC)
+        self.assertNotIn('time[bar_index - _tfLi]', SRC)
+        self.assertNotIn('time[bar_index - _cfOSi]', SRC)
+        self.assertNotIn('time[bar_index - _cfLi]', SRC)
+        self.assertNotIn('time[_offS]', SRC)
+        self.assertNotIn('time[_offL]', SRC)
+        self.assertIn('array.get(_tRing, _oSi % 3001)', SRC)
+        self.assertIn('array.get(_tRing, _hSi % 3001)', SRC)
+
 
 if __name__ == '__main__':
     unittest.main()
