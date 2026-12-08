@@ -37,9 +37,11 @@ class ReviewFixes(unittest.TestCase):
         self.assertIn('not _htfAnchorMissing', SRC)
         self.assertIn('HTF anchor guide unavailable', SRC)
 
-    def test_htf_unresolved_anchor_retried_and_missing_timestamp_clears_cache(self):
-        self.assertIn('or na(_htfA1ChartIdx))', SRC)
-        self.assertIn('or na(_htfA0ChartIdx))', SRC)
+    def test_htf_anchor_search_runs_once_per_anchor(self):
+        self.assertNotIn('or na(_htfA1ChartIdx))', SRC)
+        self.assertNotIn('or na(_htfA0ChartIdx))', SRC)
+        self.assertIn('(_dirChg or na(_prevHtfST) or _htfStrongT != _prevHtfST)', SRC)
+        self.assertIn('(_dirChg or na(_prevHtfLT) or _htfLegT != _prevHtfLT)', SRC)
         self.assertIn('if na(_htfStrongT)\n        _htfA1ChartIdx := na', SRC)
         self.assertIn('if na(_htfLegT)\n        _htfA0ChartIdx := na', SRC)
 

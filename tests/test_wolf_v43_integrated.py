@@ -68,7 +68,7 @@ class IntegratedV43Checks(unittest.TestCase):
         self.assertIn("posInput1   = input.string('Bottom Right'", NEW)
         self.assertIn('deskPos == pos1 and Stable1', NEW)
         self.assertIn('table.new(pos1, 6, 8', NEW)
-        self.assertIn('table.new(deskPos, 4, 13', NEW)
+        self.assertIn('deskCompact ? 11 : 13', NEW)
         self.assertIn("fibVisualMode = input.string('Key levels'", NEW)
         for i in range(1, 5):
             self.assertIn(f'_matrixReady{i} =', NEW)
