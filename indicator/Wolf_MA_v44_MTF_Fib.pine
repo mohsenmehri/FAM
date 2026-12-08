@@ -35,7 +35,14 @@ marketMode  = input.string('Auto', 'Market Mode', options = ['Auto', 'Crypto', '
 _autoTicker = str.upper(syminfo.ticker)
 _autoGold = str.contains(_autoTicker, 'XAU') or str.contains(_autoTicker, 'GOLD') or str.contains(_autoTicker, 'PAXG') or str.upper(syminfo.basecurrency) == 'PAXG'
 _autoCrypto = not _autoGold and (syminfo.type == 'crypto' or str.contains(_autoTicker, 'BTC') or str.contains(_autoTicker, 'XBT') or str.contains(_autoTicker, 'USDT'))
-isGoldMode = marketMode == 'Gold/Forex' or (marketMode == 'Auto' and not _autoCrypto)
+_autoForex = syminfo.type == 'forex'
+// Official v4.4 scope: Crypto + Gold/Forex. In Auto, a symbol that is none
+// of these (stocks, indices, most futures) is UNSUPPORTED: it must not be
+// silently processed with Gold/Forex rules. The desk stays blocked via
+// _deskMarketOk and the panel shows "Unsupported symbol in Auto".
+_autoSupported = _autoGold or _autoCrypto or _autoForex
+_autoUnsupported = marketMode == 'Auto' and not _autoSupported
+isGoldMode = marketMode == 'Gold/Forex' or (marketMode == 'Auto' and (_autoGold or _autoForex))
 
 deskShow = input.bool(true, 'Show decision panel', group = 'Decision Desk')
 deskPosInput = input.string('Bottom Left', 'Panel position', options = ['Top Left', 'Top Center', 'Top Right', 'Bottom Left', 'Bottom Center', 'Bottom Right'], group = 'Decision Desk')
@@ -2594,7 +2601,7 @@ _deskDir3 = f_deskDirection(_rawSlot3)
 _deskDir4 = f_deskDirection(_rawSlot4)
 [_deskDxyRaw, _deskDxyTime] = request.security(symDxy, timeframe.period, [close, time_close], ignore_invalid_symbol = true)
 _deskDxyDir = f_deskDirection(_deskDxyRaw)
-_deskMarketOk = marketMode != 'Auto' or _autoGold or _autoCrypto
+_deskMarketOk = marketMode != 'Auto' or _autoSupported
 _deskDataOk = _deskMarketOk and _deskDir1 != 0 and _deskDir2 != 0 and _deskDir3 != 0 and (isGoldMode or _deskDir4 != 0) and f_deskFresh(_deskTime1) and f_deskFresh(_deskTime2) and f_deskFresh(_deskTime3) and (isGoldMode or f_deskFresh(_deskTime4))
 _deskDataOkSoft = _deskMarketOk and _deskDir1 != 0 and _deskDir2 != 0 and _deskDir3 != 0 and (isGoldMode or _deskDir4 != 0)
 _deskDataOkIgnore = _deskMarketOk
@@ -3319,7 +3326,7 @@ if barstate.isconfirmed
 
 bool deskHolding = deskDataOkClosed and deskState != 0 and deskRaw != deskState
 string deskDecision = not deskDataOkClosed ? "WAIT" : deskState == 0 and deskEarlyDir == 1 ? "EARLY LONG (" + deskEarlyKind + ")" : deskState == 0 and deskEarlyDir == -1 ? "EARLY SHORT (" + deskEarlyKind + ")" : deskState == 0 ? "WAIT" : deskState == 1 ? (deskHolding ? "HOLD LONG" : "LONG") : (deskHolding ? "HOLD SHORT" : "SHORT")
-string deskWhyBase = not deskDataOkClosed ? (_deskMarketOk ? "Macro mixed, stale or missing" : "Choose the correct market") : deskHolding ? "Previous state only; no new entry" : deskState != 0 ? "Direction confirmed on closed bars" : deskCandidate != 0 and deskStreak >= deskConfirmBars and not deskRiskOkClosed ? "Risk out of range • confirmation rejected" : deskEarlyDir != 0 ? "EARLY " + deskEarlyKind + " • not confirmed (needs " + str.tostring(deskConfirmBars) + " strong closes)" : deskCandidate != 0 ? "Confirming " + str.tostring(deskStreak) + "/" + str.tostring(deskConfirmBars) : "No confirmed direction"
+string deskWhyBase = not deskDataOkClosed ? (_deskMarketOk ? "Macro mixed, stale or missing" : "Unsupported symbol in Auto") : deskHolding ? "Previous state only; no new entry" : deskState != 0 ? "Direction confirmed on closed bars" : deskCandidate != 0 and deskStreak >= deskConfirmBars and not deskRiskOkClosed ? "Risk out of range • confirmation rejected" : deskEarlyDir != 0 ? "EARLY " + deskEarlyKind + " • not confirmed (needs " + str.tostring(deskConfirmBars) + " strong closes)" : deskCandidate != 0 ? "Confirming " + str.tostring(deskStreak) + "/" + str.tostring(deskConfirmBars) : "No confirmed direction"
 string deskWhy = deskWhyBase + (deskState != 0 and deskDataOkClosed and deskClosedHtf == "CONFLICT" ? " • vs HTF" : "") + (deskState == 1 and deskDataOkClosed and deskClosedZone == "PREMIUM" ? " • premium zone" : deskState == -1 and deskDataOkClosed and deskClosedZone == "DISCOUNT" ? " • discount zone" : "") + (deskRangeGuard and deskDataOkClosed and deskClosedTrendState == "Range" ? " • range: reversals only" : "") + (deskMacroMode == 'Ignore macro' and deskState != 0 and not _deskDataOkSoft ? " • macro ignored" : "")
 float deskCurR = deskState == 1 and not na(deskEntry) and not na(deskRisk) and deskRisk > 0 ? (close - deskEntry) / deskRisk : deskState == -1 and not na(deskEntry) and not na(deskRisk) and deskRisk > 0 ? (deskEntry - close) / deskRisk : na
 color deskRiskColor = _isLight ? (not na(deskCurR) and deskCurR <= -1 ? color.rgb(190, 30, 50) : color.rgb(90, 80, 120)) : (not na(deskCurR) and deskCurR <= -1 ? _pcRose : _pc174_159_199)
@@ -3434,9 +3441,9 @@ if barstate.islast and deskShow and not na(desk)
     f_deskCell(0, 4, "HIGHER TF", labelColor, background)
     f_deskCell(1, 4, deskClosedHtf, labelColor, background)
     f_deskCell(0, 5, "MACRO • CLOSE", labelColor, background)
-    f_deskCell(1, 5, deskDataOkClosed ? deskClosedMacro : "UNAVAILABLE", _deskGold, background)
+    f_deskCell(1, 5, _autoUnsupported ? "Unsupported symbol in Auto" : deskDataOkClosed ? deskClosedMacro : "UNAVAILABLE", _deskGold, background)
     f_deskCell(0, 6, "DATA • CLOSE", labelColor, background)
-    f_deskCell(1, 6, deskDataOkClosed ? "CURRENT MACRO READY" : "MIXED / STALE / MISSING", _deskVal, background)
+    f_deskCell(1, 6, _autoUnsupported ? "UNSUPPORTED SYMBOL" : deskDataOkClosed ? "CURRENT MACRO READY" : "MIXED / STALE / MISSING", _deskVal, background)
     int _rPlan = deskCompact ? 9 : 11
     int _rRisk = deskCompact ? 10 : 12
     int _rCau  = deskCompact ? 11 : 13

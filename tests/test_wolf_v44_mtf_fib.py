@@ -170,6 +170,18 @@ class WolfV44MTFFibTests(unittest.TestCase):
         self.assertNotIn('matrixStyle', SRC)
         self.assertIn('f_r1(float v)', SRC)
 
+    def test_auto_unsupported_symbol_is_neutral_not_gold(self):
+        # v4.4 scope is Crypto + Gold/Forex; other symbols in Auto must not
+        # silently fall back to Gold/Forex rules.
+        self.assertIn("_autoForex = syminfo.type == 'forex'", SRC)
+        self.assertIn('_autoSupported = _autoGold or _autoCrypto or _autoForex', SRC)
+        self.assertIn("marketMode == 'Auto' and (_autoGold or _autoForex)", SRC)
+        self.assertNotIn("(marketMode == 'Auto' and not _autoCrypto)", SRC)
+        self.assertIn("_deskMarketOk = marketMode != 'Auto' or _autoSupported", SRC)
+        self.assertIn('Unsupported symbol in Auto', SRC)
+        self.assertIn('UNSUPPORTED SYMBOL', SRC)
+        self.assertNotIn('Choose the correct market', SRC)
+
     def test_context_anchor_times_use_ring_buffer_not_time_history(self):
         # Security-context `time` buffers can be smaller than the 3000 guard
         # ("beyond the historical buffer" runtime error, image-55).
