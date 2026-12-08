@@ -1688,11 +1688,25 @@ f_tfState() =>
     bool _mono = f_monoBetween(_sDir, math.min(_tfSi, _tfLi), math.max(_tfSi, _tfLi))
     int _mxST = _sDir != 0 and _tfSi >= 0 and _tfSi <= bar_index ? time[bar_index - _tfSi] : na
     int _mxLT = _sDir != 0 and _tfLi >= 0 and _tfLi <= bar_index ? time[bar_index - _tfLi] : na
+    var float _cfSP = na
+    var int _cfSi = 0
+    var float _cfLP = na
+    var int _cfLi = 0
+    var int _cfDir = 0
+    if _tfWC and _sDir != 0 and not na(_tfSP) and not na(_tfBT)
+        _cfDir := _sDir
+        _cfSP := _tfSP
+        _cfSi := _tfSi
+        _cfLP := _tfBT
+        _cfLi := _tfBTi
+    bool _cfMono = f_monoBetween(_cfDir, math.min(_cfSi, _cfLi), math.max(_cfSi, _cfLi))
+    int _cfST = _cfDir != 0 and _cfSi >= 0 and _cfSi <= bar_index ? time[bar_index - _cfSi] : na
+    int _cfLT = _cfDir != 0 and _cfLi >= 0 and _cfLi <= bar_index ? time[bar_index - _cfLi] : na
 
     int _alLBase = ((_trend == "Bull" or _sbsT) ? 1 : 0) + (_lsl ? 1 : 0) + (_dispB ? 1 : 0)
     int _alSBase = ((_trend == "Bear" or _sbrsT) ? 1 : 0) + (_lsh ? 1 : 0) + (_dispS ? 1 : 0)
 
-    [_trend[1], math.round(_conf[1]), _techRaw[1], _alLBase[1], _alSBase[1], _sDir[1], _tfSP[1], _tfLP[1], _mxST[1], _mxLT[1], _mono[1]]
+    [_trend[1], math.round(_conf[1]), _techRaw[1], _alLBase[1], _alSBase[1], _sDir[1], _tfSP[1], _tfLP[1], _mxST[1], _mxLT[1], _mono[1], _cfDir[1], _cfSP[1], _cfLP[1], _cfST[1], _cfLT[1], _cfMono[1]]
 
 f_htfSwingState() =>
     _hAtr  = ta.atr(atrLen)
@@ -2167,32 +2181,35 @@ _la2 = _tfSec2 > _chartSec ? barmerge.lookahead_on : barmerge.lookahead_off
 _la3 = _tfSec3 > _chartSec ? barmerge.lookahead_on : barmerge.lookahead_off
 _la4 = _tfSec4 > _chartSec ? barmerge.lookahead_on : barmerge.lookahead_off
 
-[CT1, CONF1, _tech_tf1, _alLB_tf1, _alSB_tf1, _mDir1, _mSP1, _mLP1, _mST1, _mLT1, _mMono1] = request.security(syminfo.tickerid, ticker1TFCustom, f_tfState(), lookahead = _la1)
-[CT2, CONF2, _tech_tf2, _alLB_tf2, _alSB_tf2, _mDir2, _mSP2, _mLP2, _mST2, _mLT2, _mMono2] = request.security(syminfo.tickerid, ticker2TFCustom, f_tfState(), lookahead = _la2)
-[CT3, CONF3, _tech_tf3, _alLB_tf3, _alSB_tf3, _mDir3, _mSP3, _mLP3, _mST3, _mLT3, _mMono3] = request.security(syminfo.tickerid, ticker3TFCustom, f_tfState(), lookahead = _la3)
-[CT4, CONF4, _tech_tf4, _alLB_tf4, _alSB_tf4, _mDir4, _mSP4, _mLP4, _mST4, _mLT4, _mMono4] = request.security(syminfo.tickerid, ticker4TFCustom, f_tfState(), lookahead = _la4)
+[CT1, CONF1, _tech_tf1, _alLB_tf1, _alSB_tf1, _mDir1, _mSP1, _mLP1, _mST1, _mLT1, _mMono1, _cfDir1, _cfSP1, _cfLP1, _cfST1, _cfLT1, _cfMono1] = request.security(syminfo.tickerid, ticker1TFCustom, f_tfState(), lookahead = _la1)
+[CT2, CONF2, _tech_tf2, _alLB_tf2, _alSB_tf2, _mDir2, _mSP2, _mLP2, _mST2, _mLT2, _mMono2, _cfDir2, _cfSP2, _cfLP2, _cfST2, _cfLT2, _cfMono2] = request.security(syminfo.tickerid, ticker2TFCustom, f_tfState(), lookahead = _la2)
+[CT3, CONF3, _tech_tf3, _alLB_tf3, _alSB_tf3, _mDir3, _mSP3, _mLP3, _mST3, _mLT3, _mMono3, _cfDir3, _cfSP3, _cfLP3, _cfST3, _cfLT3, _cfMono3] = request.security(syminfo.tickerid, ticker3TFCustom, f_tfState(), lookahead = _la3)
+[CT4, CONF4, _tech_tf4, _alLB_tf4, _alSB_tf4, _mDir4, _mSP4, _mLP4, _mST4, _mLT4, _mMono4, _cfDir4, _cfSP4, _cfLP4, _cfST4, _cfLT4, _cfMono4] = request.security(syminfo.tickerid, ticker4TFCustom, f_tfState(), lookahead = _la4)
 
 if _effFibMode == 'Mono-Color Wave (Auto TF)'
     bool _mOk0 = f_monoBetween(_cDir, math.min(_cStrongIdx, _cLegIdx), math.max(_cStrongIdx, _cLegIdx)) and not na(_cStrongP) and not na(_cLegP)
-    _mTOk = array.from(_mMono1 and _mDir1 != 0, _mMono2 and _mDir2 != 0, _mMono3 and _mDir3 != 0, _mMono4 and _mDir4 != 0)
-    if not (_monoLatch == 0 ? _mOk0 : _monoLatch > 0 ? array.get(_mTOk, _monoLatch - 1) : false)
-        _monoLatch := 0
-        for _mi = 0 to 3
-            if not _mOk0 and _monoLatch == 0 and array.get(_mTOk, _mi)
-                _monoLatch := _mi + 1
-    int _li = math.max(_monoLatch - 1, 0)
-    _mTS = array.from(_mSP1, _mSP2, _mSP3, _mSP4)
-    _mTL = array.from(_mLP1, _mLP2, _mLP3, _mLP4)
-    _mTD = array.from(_mDir1, _mDir2, _mDir3, _mDir4)
-    _mTST = array.from(_mST1, _mST2, _mST3, _mST4)
-    _mTLT = array.from(_mLT1, _mLT2, _mLT3, _mLT4)
-    _mTT = array.from(ticker1TFCustom, ticker2TFCustom, ticker3TFCustom, ticker4TFCustom)
-    float _sp = _monoLatch == 0 ? (_useBodyFib ? _cStrongBody : _cStrongP) : array.get(_mTS, _li)
-    float _lp = _monoLatch == 0 ? (_useBodyFib ? _cLegBody : _cLegP) : array.get(_mTL, _li)
-    int _mdir = _monoLatch == 0 ? _cDir : array.get(_mTD, _li)
+    bool _mOkC0 = f_monoBetween(_confFibDir, math.min(_confStrongIdx, _confWeakIdx), math.max(_confStrongIdx, _confWeakIdx)) and not na(_confStrongP) and not na(_confWeakP)
+    _mOkAll = array.from(_mOk0, _mOkC0, _mMono1 and _mDir1 != 0, _cfMono1 and _cfDir1 != 0, _mMono2 and _mDir2 != 0, _cfMono2 and _cfDir2 != 0, _mMono3 and _mDir3 != 0, _cfMono3 and _cfDir3 != 0, _mMono4 and _mDir4 != 0, _cfMono4 and _cfDir4 != 0)
+    if not (_monoLatch >= 0 and _monoLatch <= 9 ? array.get(_mOkAll, _monoLatch) : false)
+        _monoLatch := _mOk0 ? 0 : -1
+        for _mi = 1 to 9
+            if _monoLatch == -1 and array.get(_mOkAll, _mi)
+                _monoLatch := _mi
+        if _monoLatch == -1
+            _monoLatch := 0
+    _mTDir = array.from(_mDir1, _cfDir1, _mDir2, _cfDir2, _mDir3, _cfDir3, _mDir4, _cfDir4)
+    _mTSP = array.from(_mSP1, _cfSP1, _mSP2, _cfSP2, _mSP3, _cfSP3, _mSP4, _cfSP4)
+    _mTLP = array.from(_mLP1, _cfLP1, _mLP2, _cfLP2, _mLP3, _cfLP3, _mLP4, _cfLP4)
+    _mTST = array.from(_mST1, _cfST1, _mST2, _cfST2, _mST3, _cfST3, _mST4, _cfST4)
+    _mTLT = array.from(_mLT1, _cfLT1, _mLT2, _cfLT2, _mLT3, _cfLT3, _mLT4, _cfLT4)
+    _mTT = array.from(ticker1TFCustom, ticker1TFCustom, ticker2TFCustom, ticker2TFCustom, ticker3TFCustom, ticker3TFCustom, ticker4TFCustom, ticker4TFCustom)
+    int _ti = _monoLatch - 2
+    float _sp = _monoLatch == 0 ? (_useBodyFib ? _cStrongBody : _cStrongP) : _monoLatch == 1 ? (_useBodyFib ? _confStrongBody : _confStrongP) : array.get(_mTSP, _ti)
+    float _lp = _monoLatch == 0 ? (_useBodyFib ? _cLegBody : _cLegP) : _monoLatch == 1 ? (_useBodyFib ? _confWeakBody : _confWeakP) : array.get(_mTLP, _ti)
+    int _mdir = _monoLatch == 0 ? _cDir : _monoLatch == 1 ? _confFibDir : array.get(_mTDir, _ti)
     float _hi = math.max(_sp, _lp)
     float _lo = math.min(_sp, _lp)
-    if _hi > _lo and (_monoLatch == 0 or _mdir != 0)
+    if _hi > _lo and (_monoLatch <= 1 or _mdir != 0)
         fibDir     := _mdir
         fibHigh    := _hi
         fibLow     := _lo
@@ -2202,14 +2219,18 @@ if _effFibMode == 'Mono-Color Wave (Auto TF)'
             fibA1Idx   := _cStrongIdx
             fibA0Idx   := _cLegIdx
             fibTipConf := _cWeakConf
+        else if _monoLatch == 1
+            fibA1Idx   := _confStrongIdx
+            fibA0Idx   := _confWeakIdx
+            fibTipConf := true
         else
-            fibA1Time  := _mdir == 2 ? array.get(_mTLT, _li) : array.get(_mTST, _li)
-            fibA0Time  := _mdir == 2 ? array.get(_mTST, _li) : array.get(_mTLT, _li)
+            fibA1Time  := _mdir == 2 ? array.get(_mTLT, _ti) : array.get(_mTST, _ti)
+            fibA0Time  := _mdir == 2 ? array.get(_mTST, _ti) : array.get(_mTLT, _ti)
             fibA1Idx   := 0
             fibA0Idx   := 0
             fibTipConf := true
             _fibTimeLocked := true
-            fibTfSuffix := ' [' + getTFLabel(array.get(_mTT, _li)) + ']'
+            fibTfSuffix := ' [' + getTFLabel(array.get(_mTT, _ti)) + ']'
 else if _htfLockActive and not na(_htfDir) and _htfDir != 0 and not na(_htfSP) and not na(_htfLP)
     float _hsp = _useBodyFib ? _htfSB : _htfSP
     float _hlp = _useBodyFib ? _htfLB : _htfLP
