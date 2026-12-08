@@ -37,6 +37,13 @@ class ReviewFixes(unittest.TestCase):
         self.assertIn('not _htfAnchorMissing', SRC)
         self.assertIn('HTF anchor guide unavailable', SRC)
 
+    def test_guide_fallback_true_slope_clamped_to_window(self):
+        self.assertIn('float _gP1   = fibA1Price + _slope * (_gT1 - fibA1Time)', SRC)
+        self.assertIn('ta.highest(high, MAX_DRAW_HIST)', SRC)
+        self.assertIn('ta.lowest(low, MAX_DRAW_HIST)', SRC)
+        self.assertIn('float _tAtHi = fibA1Time + (_winHi - fibA1Price) / _slope', SRC)
+        self.assertNotIn('_gP1   = _inWin ? fibA1Price + _slope * (_gT1 - fibA1Time) : fibA1Price', SRC)
+
     def test_htf_anchor_search_runs_once_per_anchor(self):
         self.assertNotIn('or na(_htfA1ChartIdx))', SRC)
         self.assertNotIn('or na(_htfA0ChartIdx))', SRC)

@@ -2834,10 +2834,27 @@ if isCurrentStructToShow and fibDir != 0 and not na(fibHigh) and not na(fibLow) 
             bool _inWin  = _segHiT > _segLoT
             int _gT1     = _inWin ? _segLoT : _winT
             int _gT2     = _inWin ? _segHiT : time
-            float _gP1   = _inWin ? fibA1Price + _slope * (_gT1 - fibA1Time) : fibA1Price
-            float _gP2   = _inWin ? fibA1Price + _slope * (_gT2 - fibA1Time) : fibA0Price
-            line.set_xy1(fiboAnchorLine, _gT1, _gP1)
-            line.set_xy2(fiboAnchorLine, _gT2, _gP2)
+            float _gP1   = fibA1Price + _slope * (_gT1 - fibA1Time)
+            float _gP2   = fibA1Price + _slope * (_gT2 - fibA1Time)
+            bool _gVis   = true
+            if not _inWin
+                float _winHi = ta.highest(high, MAX_DRAW_HIST)
+                float _winLo = ta.lowest(low, MAX_DRAW_HIST)
+                float _tAtHi = fibA1Time + (_winHi - fibA1Price) / _slope
+                float _tAtLo = fibA1Time + (_winLo - fibA1Price) / _slope
+                float _cT1   = math.max(float(_gT1), math.min(_tAtLo, _tAtHi))
+                float _cT2   = math.min(float(_gT2), math.max(_tAtLo, _tAtHi))
+                _gVis  := _cT2 > _cT1
+                _gT1   := int(_cT1)
+                _gT2   := int(_cT2)
+                _gP1   := fibA1Price + _slope * (_cT1 - fibA1Time)
+                _gP2   := fibA1Price + _slope * (_cT2 - fibA1Time)
+            if _gVis
+                line.set_xy1(fiboAnchorLine, _gT1, _gP1)
+                line.set_xy2(fiboAnchorLine, _gT2, _gP2)
+            else
+                line.set_xy1(fiboAnchorLine, int(na), float(na))
+                line.set_xy2(fiboAnchorLine, int(na), float(na))
             line.set_color(fiboAnchorLine, color.new(currentStructColor, 35))
             label.set_xy(fiboAnchor1Dot, fibA1Time, fibA1Price)
             label.set_color(fiboAnchor1Dot, _a1Col)
