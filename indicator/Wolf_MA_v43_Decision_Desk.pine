@@ -2198,21 +2198,19 @@ if _effFibMode == 'Mono-Color Wave (Auto TF)'
         for _mi = 1 to 9
             if _monoLatch == -1 and array.get(_mOkAll, _mi)
                 _monoLatch := _mi
-        if _monoLatch == -1
-            _monoLatch := 0
     _mTDir = array.from(_mDir1, _cfDir1, _mDir2, _cfDir2, _mDir3, _cfDir3, _mDir4, _cfDir4)
     _mTSP = array.from(_mSP1, _cfSP1, _mSP2, _cfSP2, _mSP3, _cfSP3, _mSP4, _cfSP4)
     _mTLP = array.from(_mLP1, _cfLP1, _mLP2, _cfLP2, _mLP3, _cfLP3, _mLP4, _cfLP4)
     _mTST = array.from(_mST1, _cfST1, _mST2, _cfST2, _mST3, _cfST3, _mST4, _cfST4)
     _mTLT = array.from(_mLT1, _cfLT1, _mLT2, _cfLT2, _mLT3, _cfLT3, _mLT4, _cfLT4)
     _mTT = array.from(ticker1TFCustom, ticker1TFCustom, ticker2TFCustom, ticker2TFCustom, ticker3TFCustom, ticker3TFCustom, ticker4TFCustom, ticker4TFCustom)
-    int _ti = _monoLatch - 2
+    int _ti = math.max(_monoLatch - 2, 0)
     float _sp = _monoLatch == 0 ? (_useBodyFib ? _cStrongBody : _cStrongP) : _monoLatch == 1 ? (_useBodyFib ? _confStrongBody : _confStrongP) : array.get(_mTSP, _ti)
     float _lp = _monoLatch == 0 ? (_useBodyFib ? _cLegBody : _cLegP) : _monoLatch == 1 ? (_useBodyFib ? _confWeakBody : _confWeakP) : array.get(_mTLP, _ti)
     int _mdir = _monoLatch == 0 ? _cDir : _monoLatch == 1 ? _confFibDir : array.get(_mTDir, _ti)
     float _hi = math.max(_sp, _lp)
     float _lo = math.min(_sp, _lp)
-    if _hi > _lo and (_monoLatch <= 1 or _mdir != 0)
+    if _monoLatch >= 0 and _hi > _lo and (_monoLatch <= 1 or _mdir != 0)
         fibDir     := _mdir
         fibHigh    := _hi
         fibLow     := _lo
@@ -2222,7 +2220,7 @@ if _effFibMode == 'Mono-Color Wave (Auto TF)'
             fibA1Idx   := _cStrongIdx
             fibA0Idx   := _cLegIdx
             fibTipConf := _cWeakConf
-            fibTfSuffix := _mOk0 ? ' [mono:chart]' : ' [mono:none]'
+            fibTfSuffix := ' [mono:chart]'
         else if _monoLatch == 1
             fibA1Idx   := _confStrongIdx
             fibA0Idx   := _confWeakIdx
@@ -2236,6 +2234,8 @@ if _effFibMode == 'Mono-Color Wave (Auto TF)'
             fibTipConf := true
             _fibTimeLocked := true
             fibTfSuffix := ' [' + getTFLabel(array.get(_mTT, _ti)) + ']'
+    else
+        fibDir := 0
 else if _htfLockActive and not na(_htfDir) and _htfDir != 0 and not na(_htfSP) and not na(_htfLP)
     float _hsp = _useBodyFib ? _htfSB : _htfSP
     float _hlp = _useBodyFib ? _htfLB : _htfLP

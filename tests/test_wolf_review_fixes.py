@@ -68,7 +68,10 @@ class ReviewFixes(unittest.TestCase):
         self.assertIn('_monoLatch <= 1 or _mdir != 0', SRC)
         self.assertIn('fibA1Time  := array.get(_mTST, _ti)', SRC)
         self.assertIn('fibA0Time  := array.get(_mTLT, _ti)', SRC)
-        self.assertIn("' [mono:chart]' : ' [mono:none]'", SRC)
+        self.assertIn("fibTfSuffix := ' [mono:chart]'", SRC)
+        self.assertNotIn('[mono:none]', SRC)
+        self.assertNotIn('_monoLatch := 0', SRC)
+        self.assertIn('_monoLatch >= 0 and _hi > _lo', SRC)
         self.assertIn("fibTfSuffix := ' [mono:conf]'", SRC)
 
     def test_htf_anchor_search_runs_once_per_anchor(self):
