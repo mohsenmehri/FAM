@@ -131,6 +131,19 @@ class WolfV45Tests(unittest.TestCase):
         # Background touches are log-only (obs flag), never terminal state=2.
         self.assertIn('array.set(_rObs, _bi, true)', SRC)
 
+    def test_ce10117_token_reductions(self):
+        # TV run: CE10117 at 100631 tokens (limit 100256). Unused chart-side
+        # extractions and the dead f_rungValid helper were removed; the UDT
+        # fields themselves (29) and in-context logic are unchanged.
+        self.assertNotIn('f_rungValid(int _r', SRC)
+        for var in ('_eScore0', '_cEv0', '_cOrgIdx0', '_mRun0', '_cfRun0',
+                    '_eScore3m', '_m3Run', '_c3Run', '_mWRun', '_cWRun'):
+            self.assertNotIn(var + ' = na(', SRC)
+        self.assertNotIn('_qOrgIdxA = array.from(', SRC)
+        self.assertNotIn('_fibTcA1T', SRC)
+        # Fields still delivered by the UDT (design contract unchanged).
+        self.assertEqual(len(type_fields('TfState')), 29)
+
     def test_no_legacy_tuple_destructuring_for_tfstate(self):
         self.assertNotIn('[_trend[1], math.round(_conf[1])', SRC)
         self.assertNotIn('_cfOSP', SRC)
