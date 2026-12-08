@@ -1586,6 +1586,36 @@ f_monoBetween(int _dir, int _from, int _to) =>
                 break
     _ok
 
+f_monoState() =>
+    _atr = ta.atr(atrLen)
+    _bodySz = math.abs(close - open)
+    _disp = not na(_atr) and _atr > 0.0 and _bodySz > _atr * displacementMult
+    _vol20 = ta.sma(volume, 20)
+    _rv = na(volume) or na(_vol20) or _vol20 <= 0.0 ? 1.0 : volume / _vol20
+    _imp = f_safeDiv(_bodySz, _atr)
+    [_d, _sP, _sI, _lP, _lI, _sB, _lB, _wC, _bT, _bTi, _x1, _x2, _x3, _x4, _x5, _x6, _x7, _x8, _x9, _x10, _x11] = f_stepStructure(
+         _atr, _disp, _rv, _imp,
+         _effSwPivL, _effSwPivR, _effSwPbBars, _effSwPbPct, _effSwPbAtr,
+         _effSwIsPivot, _effIdmOn, _effSweepShift, useDisplacementFilter, useBreakQuality)
+    bool _mn = f_monoBetween(_d, math.min(_sI, _lI), math.max(_sI, _lI))
+    int _sT = _d != 0 and _sI >= 0 and _sI <= bar_index ? time[bar_index - _sI] : na
+    int _lT = _d != 0 and _lI >= 0 and _lI <= bar_index ? time[bar_index - _lI] : na
+    var float _cP1 = na
+    var int _cI1 = 0
+    var float _cP2 = na
+    var int _cI2 = 0
+    var int _cD = 0
+    if _wC and _d != 0 and not na(_sP) and not na(_bT)
+        _cD := _d
+        _cP1 := _sP
+        _cI1 := _sI
+        _cP2 := _bT
+        _cI2 := _bTi
+    bool _cm = f_monoBetween(_cD, math.min(_cI1, _cI2), math.max(_cI1, _cI2))
+    int _csT = _cD != 0 and _cI1 >= 0 and _cI1 <= bar_index ? time[bar_index - _cI1] : na
+    int _clT = _cD != 0 and _cI2 >= 0 and _cI2 <= bar_index ? time[bar_index - _cI2] : na
+    [_d[1], _sP[1], _lP[1], _sT[1], _lT[1], _mn[1], _cD[1], _cP1[1], _cP2[1], _csT[1], _clT[1], _cm[1]]
+
 f_tfState() =>
     _swH = ta.pivothigh(high, structLookback, structLookback)
     _swL = ta.pivotlow(low,   structLookback, structLookback)
@@ -2188,22 +2218,28 @@ _la4 = _tfSec4 > _chartSec ? barmerge.lookahead_on : barmerge.lookahead_off
 [CT2, CONF2, _tech_tf2, _alLB_tf2, _alSB_tf2, _mDir2, _mSP2, _mLP2, _mST2, _mLT2, _mMono2, _cfDir2, _cfSP2, _cfLP2, _cfST2, _cfLT2, _cfMono2] = request.security(syminfo.tickerid, ticker2TFCustom, f_tfState(), lookahead = _la2)
 [CT3, CONF3, _tech_tf3, _alLB_tf3, _alSB_tf3, _mDir3, _mSP3, _mLP3, _mST3, _mLT3, _mMono3, _cfDir3, _cfSP3, _cfLP3, _cfST3, _cfLT3, _cfMono3] = request.security(syminfo.tickerid, ticker3TFCustom, f_tfState(), lookahead = _la3)
 [CT4, CONF4, _tech_tf4, _alLB_tf4, _alSB_tf4, _mDir4, _mSP4, _mLP4, _mST4, _mLT4, _mMono4, _cfDir4, _cfSP4, _cfLP4, _cfST4, _cfLT4, _cfMono4] = request.security(syminfo.tickerid, ticker4TFCustom, f_tfState(), lookahead = _la4)
+[_m3Dir, _m3SP, _m3LP, _m3ST, _m3LT, _m3Mn, _c3Dir, _c3SP, _c3LP, _c3ST, _c3LT, _c3Mn] = request.security(syminfo.tickerid, '3', f_monoState(), lookahead = lookahead_off)
+[_m30Dir, _m30SP, _m30LP, _m30ST, _m30LT, _m30Mn, _c30Dir, _c30SP, _c30LP, _c30ST, _c30LT, _c30Mn] = request.security(syminfo.tickerid, '30', f_monoState(), lookahead = lookahead_off)
+[_m2HDir, _m2HSP, _m2HLP, _m2HST, _m2HLT, _m2HMn, _c2HDir, _c2HSP, _c2HLP, _c2HST, _c2HLT, _c2HMn] = request.security(syminfo.tickerid, '120', f_monoState(), lookahead = lookahead_off)
+[_m3HDir, _m3HSP, _m3HLP, _m3HST, _m3HLT, _m3HMn, _c3HDir, _c3HSP, _c3HLP, _c3HST, _c3HLT, _c3HMn] = request.security(syminfo.tickerid, '180', f_monoState(), lookahead = lookahead_off)
+[_m12HDir, _m12HSP, _m12HLP, _m12HST, _m12HLT, _m12HMn, _c12HDir, _c12HSP, _c12HLP, _c12HST, _c12HLT, _c12HMn] = request.security(syminfo.tickerid, '720', f_monoState(), lookahead = lookahead_off)
+[_m1DDir, _m1DSP, _m1DLP, _m1DST, _m1DLT, _m1DMn, _c1DDir, _c1DSP, _c1DLP, _c1DST, _c1DLT, _c1DMn] = request.security(syminfo.tickerid, 'D', f_monoState(), lookahead = lookahead_off)
 
 if _effFibMode == 'Mono-Color Wave (Auto TF)'
     bool _mOk0 = f_monoBetween(_cDir, math.min(_cStrongIdx, _cLegIdx), math.max(_cStrongIdx, _cLegIdx)) and not na(_cStrongP) and not na(_cLegP)
     bool _mOkC0 = f_monoBetween(_confFibDir, math.min(_confStrongIdx, _confWeakIdx), math.max(_confStrongIdx, _confWeakIdx)) and not na(_confStrongP) and not na(_confWeakP)
-    _mOkAll = array.from(_mOk0, _mOkC0, _mMono1 and _mDir1 != 0, _cfMono1 and _cfDir1 != 0, _mMono2 and _mDir2 != 0, _cfMono2 and _cfDir2 != 0, _mMono3 and _mDir3 != 0, _cfMono3 and _cfDir3 != 0, _mMono4 and _mDir4 != 0, _cfMono4 and _cfDir4 != 0)
-    if not (_monoLatch >= 0 and _monoLatch <= 9 ? array.get(_mOkAll, _monoLatch) : false)
+    _mOkAll = array.from(_mOk0, _mOkC0, _m3Mn and _m3Dir != 0 and 180 > _chartSec, _c3Mn and _c3Dir != 0 and 180 > _chartSec, _mMono1 and _mDir1 != 0 and _tfSec1 > _chartSec, _cfMono1 and _cfDir1 != 0 and _tfSec1 > _chartSec, _mMono2 and _mDir2 != 0 and _tfSec2 > _chartSec, _cfMono2 and _cfDir2 != 0 and _tfSec2 > _chartSec, _m30Mn and _m30Dir != 0 and 1800 > _chartSec, _c30Mn and _c30Dir != 0 and 1800 > _chartSec, _mMono3 and _mDir3 != 0 and _tfSec3 > _chartSec, _cfMono3 and _cfDir3 != 0 and _tfSec3 > _chartSec, _m2HMn and _m2HDir != 0 and 7200 > _chartSec, _c2HMn and _c2HDir != 0 and 7200 > _chartSec, _m3HMn and _m3HDir != 0 and 10800 > _chartSec, _c3HMn and _c3HDir != 0 and 10800 > _chartSec, _mMono4 and _mDir4 != 0 and _tfSec4 > _chartSec, _cfMono4 and _cfDir4 != 0 and _tfSec4 > _chartSec, _m12HMn and _m12HDir != 0 and 43200 > _chartSec, _c12HMn and _c12HDir != 0 and 43200 > _chartSec, _m1DMn and _m1DDir != 0 and 86400 > _chartSec, _c1DMn and _c1DDir != 0 and 86400 > _chartSec)
+    if not (_monoLatch >= 0 and _monoLatch <= 21 ? array.get(_mOkAll, _monoLatch) : false)
         _monoLatch := _mOk0 ? 0 : -1
-        for _mi = 1 to 9
+        for _mi = 1 to 21
             if _monoLatch == -1 and array.get(_mOkAll, _mi)
                 _monoLatch := _mi
-    _mTDir = array.from(_mDir1, _cfDir1, _mDir2, _cfDir2, _mDir3, _cfDir3, _mDir4, _cfDir4)
-    _mTSP = array.from(_mSP1, _cfSP1, _mSP2, _cfSP2, _mSP3, _cfSP3, _mSP4, _cfSP4)
-    _mTLP = array.from(_mLP1, _cfLP1, _mLP2, _cfLP2, _mLP3, _cfLP3, _mLP4, _cfLP4)
-    _mTST = array.from(_mST1, _cfST1, _mST2, _cfST2, _mST3, _cfST3, _mST4, _cfST4)
-    _mTLT = array.from(_mLT1, _cfLT1, _mLT2, _cfLT2, _mLT3, _cfLT3, _mLT4, _cfLT4)
-    _mTT = array.from(ticker1TFCustom, ticker1TFCustom, ticker2TFCustom, ticker2TFCustom, ticker3TFCustom, ticker3TFCustom, ticker4TFCustom, ticker4TFCustom)
+    _mTDir = array.from(_m3Dir, _c3Dir, _mDir1, _cfDir1, _mDir2, _cfDir2, _m30Dir, _c30Dir, _mDir3, _cfDir3, _m2HDir, _c2HDir, _m3HDir, _c3HDir, _mDir4, _cfDir4, _m12HDir, _c12HDir, _m1DDir, _c1DDir)
+    _mTSP = array.from(_m3SP, _c3SP, _mSP1, _cfSP1, _mSP2, _cfSP2, _m30SP, _c30SP, _mSP3, _cfSP3, _m2HSP, _c2HSP, _m3HSP, _c3HSP, _mSP4, _cfSP4, _m12HSP, _c12HSP, _m1DSP, _c1DSP)
+    _mTLP = array.from(_m3LP, _c3LP, _mLP1, _cfLP1, _mLP2, _cfLP2, _m30LP, _c30LP, _mLP3, _cfLP3, _m2HLP, _c2HLP, _m3HLP, _c3HLP, _mLP4, _cfLP4, _m12HLP, _c12HLP, _m1DLP, _c1DLP)
+    _mTST = array.from(_m3ST, _c3ST, _mST1, _cfST1, _mST2, _cfST2, _m30ST, _c30ST, _mST3, _cfST3, _m2HST, _c2HST, _m3HST, _c3HST, _mST4, _cfST4, _m12HST, _c12HST, _m1DST, _c1DST)
+    _mTLT = array.from(_m3LT, _c3LT, _mLT1, _cfLT1, _mLT2, _cfLT2, _m30LT, _c30LT, _mLT3, _cfLT3, _m2HLT, _c2HLT, _m3HLT, _c3HLT, _mLT4, _cfLT4, _m12HLT, _c12HLT, _m1DLT, _c1DLT)
+    _mTT = array.from('3', '3', ticker1TFCustom, ticker1TFCustom, ticker2TFCustom, ticker2TFCustom, '30', '30', ticker3TFCustom, ticker3TFCustom, '120', '120', '180', '180', ticker4TFCustom, ticker4TFCustom, '720', '720', 'D', 'D')
     int _ti = math.max(_monoLatch - 2, 0)
     float _sp = _monoLatch == 0 ? (_useBodyFib ? _cStrongBody : _cStrongP) : _monoLatch == 1 ? (_useBodyFib ? _confStrongBody : _confStrongP) : array.get(_mTSP, _ti)
     float _lp = _monoLatch == 0 ? (_useBodyFib ? _cLegBody : _cLegP) : _monoLatch == 1 ? (_useBodyFib ? _confWeakBody : _confWeakP) : array.get(_mTLP, _ti)

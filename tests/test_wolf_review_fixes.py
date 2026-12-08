@@ -50,7 +50,12 @@ class ReviewFixes(unittest.TestCase):
         self.assertIn('_fibTimeLocked', SRC)
         self.assertIn('_mMono1', SRC)
         self.assertEqual(SRC.count('f_tfState()'), 5)
-        self.assertIn('_mOkAll = array.from(_mOk0, _mOkC0, _mMono1 and _mDir1 != 0', SRC)
+        self.assertIn('_mOkAll = array.from(_mOk0, _mOkC0, _m3Mn and _m3Dir != 0 and 180 > _chartSec', SRC)
+        self.assertIn('_mMono1 and _mDir1 != 0 and _tfSec1 > _chartSec', SRC)
+        self.assertEqual(SRC.count('f_monoState()'), 7)
+        self.assertIn("'720', f_monoState()", SRC)
+        self.assertIn('_monoLatch <= 21', SRC)
+        self.assertIn('for _mi = 1 to 21', SRC)
         for _decl in ('bool[] _mTOk', 'float[] _mTS', 'float[] _mTL', 'int[] _mTD', 'int[] _mTST', 'int[] _mTLT', 'string[] _mTT'):
             self.assertNotIn(_decl, SRC)
         _iMono = SRC.index("if _effFibMode == 'Mono-Color Wave (Auto TF)'")
@@ -117,6 +122,6 @@ class ReviewFixes(unittest.TestCase):
         for name in ('AI Long Signal', 'AI Short Signal', 'Decision Desk LONG confirmed', 'Decision Desk SHORT confirmed'):
             self.assertIn("'" + name + "'", SRC)
         self.assertIn('legacy alerts raw', SRC)
-        self.assertEqual(len(re.findall(r'\brequest\.security\(', SRC)), 26)
+        self.assertEqual(len(re.findall(r'\brequest\.security\(', SRC)), 32)
 
 if __name__ == '__main__': unittest.main()
