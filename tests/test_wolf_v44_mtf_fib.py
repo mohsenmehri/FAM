@@ -160,7 +160,7 @@ class WolfV44MTFFibTests(unittest.TestCase):
         self.assertIn("'Label spacing in ATR', minval = 0.0", SRC)
         self.assertEqual(SRC.count('minval = 1, maxval = 500'), 2)
         self.assertIn('minval = 1, maxval = 200', SRC)
-        self.assertIn('minval = 0, maxval = 3', SRC)
+        self.assertIn('minval = 1, maxval = 3', SRC)
         # str.pos(x) == 0 only matches at position 0; use str.contains.
         self.assertNotIn('str.pos(', SRC)
         self.assertIn("str.contains(_autoTicker, 'PAXG')", SRC)
