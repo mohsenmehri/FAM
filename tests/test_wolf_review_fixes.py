@@ -53,6 +53,10 @@ class ReviewFixes(unittest.TestCase):
         self.assertIn('_mTOk = array.from(_mMono1 and _mDir1 != 0', SRC)
         for _decl in ('bool[] _mTOk', 'float[] _mTS', 'float[] _mTL', 'int[] _mTD', 'int[] _mTST', 'int[] _mTLT', 'string[] _mTT'):
             self.assertNotIn(_decl, SRC)
+        _iMono = SRC.index("if _effFibMode == 'Mono-Color Wave (Auto TF)'")
+        self.assertLess(SRC.index('_mMono1] = request.security'), _iMono)
+        self.assertLess(SRC.index('_la1 = _tfSec1'), SRC.index('_mMono1] = request.security'))
+        self.assertLess(SRC.index('_chartSec = timeframe.in_seconds()'), _iMono)
 
     def test_htf_anchor_search_runs_once_per_anchor(self):
         self.assertNotIn('or na(_htfA1ChartIdx))', SRC)
