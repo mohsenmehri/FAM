@@ -129,7 +129,7 @@ class WolfV44MTFFibTests(unittest.TestCase):
     def test_context_anchor_times_use_ring_buffer_not_time_history(self):
         # Security-context `time` buffers can be smaller than the 3000 guard
         # ("beyond the historical buffer" runtime error, image-55).
-        self.assertEqual(SRC.count('array.new(3001, na)'), 2)
+        self.assertEqual(SRC.count('array.new<int>(3001, na)'), 2)
         self.assertNotIn('time[bar_index - _oSi]', SRC)
         self.assertNotIn('time[bar_index - _tfLi]', SRC)
         self.assertNotIn('time[bar_index - _cfOSi]', SRC)
