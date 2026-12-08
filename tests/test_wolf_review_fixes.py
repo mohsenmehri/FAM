@@ -49,14 +49,14 @@ class ReviewFixes(unittest.TestCase):
         self.assertIn('var int _monoLatch', SRC)
         self.assertIn('_fibTimeLocked', SRC)
         self.assertIn('_mMono1', SRC)
-        self.assertEqual(SRC.count('f_tfState()'), 5)
+        self.assertEqual(SRC.count('f_tfState()'), 11)
         self.assertIn('_mOkAll = array.from(_mOk0, _mOkC0, _m3Mn and _m3Dir != 0 and 180 > _chartSec', SRC)
         self.assertIn('_mMono1 and _mDir1 != 0 and _tfSec1 > _chartSec', SRC)
-        self.assertEqual(SRC.count('f_monoState()'), 7)
-        self.assertIn("'720', f_monoState()", SRC)
-        self.assertEqual(SRC.count('f_monoState(), lookahead = barmerge.lookahead_off'), 6)
-        _msBody = SRC[SRC.index('f_monoState() =>'):SRC.index('f_tfState() =>')]
-        self.assertNotIn('f_stepStructure(', _msBody)
+        # Fixed TFs now reuse f_tfState (same structure engine as chart/slots),
+        # so a wave detected on its own chart TF latches identically from a 1m chart.
+        self.assertNotIn('f_monoState', SRC)
+        self.assertIn("'720', f_tfState()", SRC)
+        self.assertEqual(SRC.count('f_tfState(), lookahead = barmerge.lookahead_off'), 6)
         self.assertIn('_monoLatch <= 21', SRC)
         self.assertIn('for _mi = 1 to 21', SRC)
         for _decl in ('bool[] _mTOk', 'float[] _mTS', 'float[] _mTL', 'int[] _mTD', 'int[] _mTST', 'int[] _mTLT', 'string[] _mTT'):

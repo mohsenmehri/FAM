@@ -1571,82 +1571,6 @@ f_monoRunStart(int _dir, int _legIdx) =>
             _s := _idx
     _s
 
-f_monoState() =>
-    float _ph = ta.pivothigh(high, _effSwPivL, _effSwPivR)
-    float _pl = ta.pivotlow(low, _effSwPivL, _effSwPivR)
-    var int _dir = 0
-    var float _oP = na
-    var int _oI = 0
-    var float _lP = na
-    var int _lI = 0
-    var int _cD = 0
-    var float _cOP = na
-    var int _cOI = 0
-    var float _cLP = na
-    var int _cLI = 0
-    if _dir == 2
-        if high > _lP
-            _lP := high
-            _lI := bar_index
-        if not na(_pl) and _pl < _oP
-            _cD := 2
-            _cOP := _oP
-            _cOI := _oI
-            _cLP := _lP
-            _cLI := _lI
-            _dir := 1
-            _oP := _lP
-            _oI := _lI
-            _lP := _pl
-            _lI := bar_index - _effSwPivR
-    else if _dir == 1
-        if low < _lP
-            _lP := low
-            _lI := bar_index
-        if not na(_ph) and _ph > _oP
-            _cD := 1
-            _cOP := _oP
-            _cOI := _oI
-            _cLP := _lP
-            _cLI := _lI
-            _dir := 2
-            _oP := _lP
-            _oI := _lI
-            _lP := _ph
-            _lI := bar_index - _effSwPivR
-    else if not na(_ph)
-        _dir := 1
-        _oP := _ph
-        _oI := bar_index - _effSwPivR
-        _lP := _ph
-        _lI := bar_index - _effSwPivR
-    else if not na(_pl)
-        _dir := 2
-        _oP := _pl
-        _oI := bar_index - _effSwPivR
-        _lP := _pl
-        _lI := bar_index - _effSwPivR
-    bool _mn = f_monoBetween(_dir, math.min(_oI, _lI), math.max(_oI, _lI))
-    bool _cm = f_monoBetween(_cD, math.min(_cOI, _cLI), math.max(_cOI, _cLI))
-    if not _mn and _dir != 0 and not na(_oP) and not na(_lP) and _lI > _oI and bar_index - _lI <= 3000
-        int _rs = f_monoRunStart(_dir, _lI)
-        float _rx = _dir == 2 ? low[bar_index - _rs] : high[bar_index - _rs]
-        if _lI - _rs >= 2 and _rs > _oI and math.abs(_lP - _rx) >= 0.5 * math.abs(_lP - _oP)
-            _mn := true
-            _oP := _rx
-            _oI := _rs
-    if not _cm and _cD != 0 and not na(_cOP) and not na(_cLP) and _cLI > _cOI and bar_index - _cLI <= 3000
-        int _rs2 = f_monoRunStart(_cD, _cLI)
-        float _rx2 = _cD == 2 ? low[bar_index - _rs2] : high[bar_index - _rs2]
-        if _cLI - _rs2 >= 2 and _rs2 > _cOI and math.abs(_cLP - _rx2) >= 0.5 * math.abs(_cLP - _cOP)
-            _cm := true
-            _cOP := _rx2
-            _cOI := _rs2
-    int _sT = _dir != 0 and _oI >= 0 and _oI <= bar_index and bar_index - _oI <= 3000 ? time[bar_index - _oI] : na
-    int _lT = _dir != 0 and _lI >= 0 and _lI <= bar_index and bar_index - _lI <= 3000 ? time[bar_index - _lI] : na
-    int _csT = _cD != 0 and _cOI >= 0 and _cOI <= bar_index and bar_index - _cOI <= 3000 ? time[bar_index - _cOI] : na
-    int _clT = _cD != 0 and _cLI >= 0 and _cLI <= bar_index and bar_index - _cLI <= 3000 ? time[bar_index - _cLI] : na
-    [_dir[1], _oP[1], _lP[1], _sT[1], _lT[1], _mn[1], _cD[1], _cOP[1], _cLP[1], _csT[1], _clT[1], _cm[1]]
 
 f_tfState() =>
     _swH = ta.pivothigh(high, structLookback, structLookback)
@@ -1746,8 +1670,8 @@ f_tfState() =>
     float _oSP = _tfSP
     if not _mono and _sDir != 0 and not na(_tfSP) and not na(_tfLP) and _tfLi > _tfSi and bar_index - _tfLi <= 3000
         int _rs = f_monoRunStart(_sDir, _tfLi)
-        float _rx = _sDir == 2 ? low[bar_index - _rs] : high[bar_index - _rs]
-        if _tfLi - _rs >= 2 and _rs > _tfSi and math.abs(_tfLP - _rx) >= 0.5 * math.abs(_tfLP - _tfSP)
+        float _rx = _rs >= 0 and _rs <= bar_index and bar_index - _rs <= 3000 ? (_sDir == 2 ? low[bar_index - _rs] : high[bar_index - _rs]) : na
+        if not na(_rx) and _tfLi - _rs >= 2 and _rs > _tfSi and math.abs(_tfLP - _rx) >= 0.5 * math.abs(_tfLP - _tfSP)
             _mono := true
             _oSi := _rs
             _oSP := _rx
@@ -1769,8 +1693,8 @@ f_tfState() =>
     float _cfOSP = _cfSP
     if not _cfMono and _cfDir != 0 and not na(_cfSP) and not na(_cfLP) and _cfLi > _cfSi and bar_index - _cfLi <= 3000
         int _rs2 = f_monoRunStart(_cfDir, _cfLi)
-        float _rx2 = _cfDir == 2 ? low[bar_index - _rs2] : high[bar_index - _rs2]
-        if _cfLi - _rs2 >= 2 and _rs2 > _cfSi and math.abs(_cfLP - _rx2) >= 0.5 * math.abs(_cfLP - _cfSP)
+        float _rx2 = _rs2 >= 0 and _rs2 <= bar_index and bar_index - _rs2 <= 3000 ? (_cfDir == 2 ? low[bar_index - _rs2] : high[bar_index - _rs2]) : na
+        if not na(_rx2) and _cfLi - _rs2 >= 2 and _rs2 > _cfSi and math.abs(_cfLP - _rx2) >= 0.5 * math.abs(_cfLP - _cfSP)
             _cfMono := true
             _cfOSi := _rs2
             _cfOSP := _rx2
@@ -2217,12 +2141,12 @@ _la4 = _tfSec4 > _chartSec ? barmerge.lookahead_on : barmerge.lookahead_off
 [CT2, CONF2, _tech_tf2, _alLB_tf2, _alSB_tf2, _mDir2, _mSP2, _mLP2, _mST2, _mLT2, _mMono2, _cfDir2, _cfSP2, _cfLP2, _cfST2, _cfLT2, _cfMono2] = request.security(syminfo.tickerid, ticker2TFCustom, f_tfState(), lookahead = _la2)
 [CT3, CONF3, _tech_tf3, _alLB_tf3, _alSB_tf3, _mDir3, _mSP3, _mLP3, _mST3, _mLT3, _mMono3, _cfDir3, _cfSP3, _cfLP3, _cfST3, _cfLT3, _cfMono3] = request.security(syminfo.tickerid, ticker3TFCustom, f_tfState(), lookahead = _la3)
 [CT4, CONF4, _tech_tf4, _alLB_tf4, _alSB_tf4, _mDir4, _mSP4, _mLP4, _mST4, _mLT4, _mMono4, _cfDir4, _cfSP4, _cfLP4, _cfST4, _cfLT4, _cfMono4] = request.security(syminfo.tickerid, ticker4TFCustom, f_tfState(), lookahead = _la4)
-[_m3Dir, _m3SP, _m3LP, _m3ST, _m3LT, _m3Mn, _c3Dir, _c3SP, _c3LP, _c3ST, _c3LT, _c3Mn] = request.security(syminfo.tickerid, '3', f_monoState(), lookahead = barmerge.lookahead_off)
-[_m30Dir, _m30SP, _m30LP, _m30ST, _m30LT, _m30Mn, _c30Dir, _c30SP, _c30LP, _c30ST, _c30LT, _c30Mn] = request.security(syminfo.tickerid, '30', f_monoState(), lookahead = barmerge.lookahead_off)
-[_m2HDir, _m2HSP, _m2HLP, _m2HST, _m2HLT, _m2HMn, _c2HDir, _c2HSP, _c2HLP, _c2HST, _c2HLT, _c2HMn] = request.security(syminfo.tickerid, '120', f_monoState(), lookahead = barmerge.lookahead_off)
-[_m3HDir, _m3HSP, _m3HLP, _m3HST, _m3HLT, _m3HMn, _c3HDir, _c3HSP, _c3HLP, _c3HST, _c3HLT, _c3HMn] = request.security(syminfo.tickerid, '180', f_monoState(), lookahead = barmerge.lookahead_off)
-[_m12HDir, _m12HSP, _m12HLP, _m12HST, _m12HLT, _m12HMn, _c12HDir, _c12HSP, _c12HLP, _c12HST, _c12HLT, _c12HMn] = request.security(syminfo.tickerid, '720', f_monoState(), lookahead = barmerge.lookahead_off)
-[_m1DDir, _m1DSP, _m1DLP, _m1DST, _m1DLT, _m1DMn, _c1DDir, _c1DSP, _c1DLP, _c1DST, _c1DLT, _c1DMn] = request.security(syminfo.tickerid, 'D', f_monoState(), lookahead = barmerge.lookahead_off)
+[_f3a, _f3b, _f3c, _f3d, _f3e, _m3Dir, _m3SP, _m3LP, _m3ST, _m3LT, _m3Mn, _c3Dir, _c3SP, _c3LP, _c3ST, _c3LT, _c3Mn] = request.security(syminfo.tickerid, '3', f_tfState(), lookahead = barmerge.lookahead_off)
+[_f30a, _f30b, _f30c, _f30d, _f30e, _m30Dir, _m30SP, _m30LP, _m30ST, _m30LT, _m30Mn, _c30Dir, _c30SP, _c30LP, _c30ST, _c30LT, _c30Mn] = request.security(syminfo.tickerid, '30', f_tfState(), lookahead = barmerge.lookahead_off)
+[_f2Ha, _f2Hb, _f2Hc, _f2Hd, _f2He, _m2HDir, _m2HSP, _m2HLP, _m2HST, _m2HLT, _m2HMn, _c2HDir, _c2HSP, _c2HLP, _c2HST, _c2HLT, _c2HMn] = request.security(syminfo.tickerid, '120', f_tfState(), lookahead = barmerge.lookahead_off)
+[_f3Ha, _f3Hb, _f3Hc, _f3Hd, _f3He, _m3HDir, _m3HSP, _m3HLP, _m3HST, _m3HLT, _m3HMn, _c3HDir, _c3HSP, _c3HLP, _c3HST, _c3HLT, _c3HMn] = request.security(syminfo.tickerid, '180', f_tfState(), lookahead = barmerge.lookahead_off)
+[_f12Ha, _f12Hb, _f12Hc, _f12Hd, _f12He, _m12HDir, _m12HSP, _m12HLP, _m12HST, _m12HLT, _m12HMn, _c12HDir, _c12HSP, _c12HLP, _c12HST, _c12HLT, _c12HMn] = request.security(syminfo.tickerid, '720', f_tfState(), lookahead = barmerge.lookahead_off)
+[_f1Da, _f1Db, _f1Dc, _f1Dd, _f1De, _m1DDir, _m1DSP, _m1DLP, _m1DST, _m1DLT, _m1DMn, _c1DDir, _c1DSP, _c1DLP, _c1DST, _c1DLT, _c1DMn] = request.security(syminfo.tickerid, 'D', f_tfState(), lookahead = barmerge.lookahead_off)
 
 if _effFibMode == 'Mono-Color Wave (Auto TF)'
     bool _mOk0 = f_monoBetween(_cDir, math.min(_cStrongIdx, _cLegIdx), math.max(_cStrongIdx, _cLegIdx)) and not na(_cStrongP) and not na(_cLegP)
