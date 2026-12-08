@@ -31,7 +31,7 @@ class ReviewFixes(unittest.TestCase):
         self.assertIsNone(find_anchor(times, highs, 0, 60000))
         self.assertIsNone(find_anchor(times, highs, 60000 * 700, 60000))
         self.assertEqual(find_anchor(times, highs, 60000 * 490, 60000), 9)
-        body = SRC[SRC.index('f_findHtfAnchorBar('):SRC.index('//   قواعد ماکرو')]
+        body = SRC[SRC.index('f_findHtfAnchorBar('):SRC.index('f_htfSwingState() =>')]
         self.assertIn('int _res = na', body)
         self.assertNotIn('_res := bar_index - _lim', body)
         self.assertIn('not _htfAnchorMissing', SRC)

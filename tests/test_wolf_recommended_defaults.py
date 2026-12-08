@@ -41,10 +41,13 @@ class RecommendedDefaults(unittest.TestCase):
         self.assertEqual(first_arg('ticker3TFCustom'), "'60'")
         self.assertEqual(first_arg('ticker4TFCustom'), "'240'")
 
-    def test_paste_ready_header_documents_applied_settings(self):
-        self.assertIn('PASTE-READY', S)
-        self.assertIn('HOW TO PASTE', S)
-        self.assertIn('remove the old indicator instance', S)
+    def test_comment_header_removed_for_token_limit(self):
+        # CE10117: comments do not count toward compiled tokens, but the user
+        # requested a comment-free file; only the required //@version remains.
+        # Compiled-size savings come from removed input tooltip/minval/step/inline args.
+        self.assertNotIn('PASTE-READY', S)
+        self.assertNotIn('HOW TO PASTE', S)
+        self.assertTrue(S.startswith('//@version=6'))
 
     def test_desk_defaults_match_guide(self):
         self.assertEqual(first_arg('deskConfirmBars'), '3')

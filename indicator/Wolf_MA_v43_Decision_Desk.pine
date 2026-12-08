@@ -1,85 +1,10 @@
-// This source code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
 //@version=6
-// ═══ PASTE-READY — recommended settings already applied in code ═══
-//  • Structure Profile : 1. Dual Structure (Swing + Internal)
-//  • HTF Fibo Lock     : ON @ 15m
-//  • TF table (1m chart): 5m / 15m / 1H / 4H
-//  • Market Mode       : Auto (XAUUSD + BTCUSDT auto-detected)
-//  • Decision Desk     : confirm 3 bars · exit 3 bars · macro max age 1h
-//  • Panel Bottom-Left · Table Bottom-Right · Confirm-on-close ON
-//  HOW TO PASTE: (1) remove the old indicator instance from the chart,
-//  (2) paste this WHOLE file into Pine Editor, (3) Add to chart.
-//  No settings changes needed. Full guide: Wolf_MA_v43_Decision_Desk_FA.md
-// ═══════════════════════════════════════════════════════════════════════════════
-//  HISTORICAL v4.3 change notes; claims below are not independent verification.
-//  Current candidate uses 26 request.security call sites.
-//  Wolf M-A  v4.3  |  Crypto & Gold        (پروفایل‌های ۴گانه ساختار: Dual / IDM / MSS★ / ATR-ZigZag)
-// ───────────────────────────────────────────────────────────────────────────────
-//  وضعیت نسخهٔ ۴.۱.۱ (نسبت به v4):
-//   • ماکرو ستون‌های TF: هر ستون پرچم‌های ماکرو خودِ تایم‌فریم را دارد
-//     (۲۸ درخواست مستقل + ۷ درخواست چارت + ۴ درخواست ساختار = ۳۹ ؛ زیر سقف ۴۰)
-//   • dynamic_requests = false: خروجی درخواست‌ها به‌صورت مقدار منتقل می‌شود
-//   • ری‌پینت: آفست [1] + lookahead_on در درخواست‌های TF؛ سیگنال فعلی با barstate.isconfirmed
-//   • Transition: سقف اعتماد ~56.6 و آستانهٔ ستاپ ۵۵ (قبلاً سقف ۵۳ و کد مرده بود)
-//   • Gold: DXY/US10Y/VIX در اسلات‌های slot1..3 ؛ قاعدهٔ ماکرو یک‌جا در f_macroAllowLong/Short
-//   • OB: حذف واقعی لیبل و آرایه‌های اضافی؛ پول‌های بی‌استفاده پنهان می‌شوند
-//   • سیگنال: آستانه‌ها ثابت‌های نام‌گذاری‌شده‌اند (NET_STRONG, NET_WEAK, SP_T1..4, CONF_*)
-//   • جدول: f_bullBear برای همهٔ ردیف‌های Bull/Bear؛ فرمت اعشار Bias
-//   • تشخیص BTC: فقط نمادهایی که با BTC/XBT شروع شوند (WBTC و BTC.D جدا)
-//   • برچسب تایم‌فریم: مقادیر رایج دقیقه (2, 4, 6, 7, 8, 9, 20, 25, 90) اضافه شد
-//  نسخهٔ ۴.۱.۲ (بهترین‌عمل‌ها): گیت Short طلا = دلار↑ + بازدهی↑ + بدون ترس؛ رژیم «TightUSD»
-//   • گیت Short آلت در BTC.D↑ و TOTAL2 ضعیف؛ امتیاز BTCSeason برای آلت منفی
-//   • شمارش هم‌راستایی بدون دوباره‌شماری ساختار
-//   • هشدار AI شامل SL / TP1 (1R) / TP2 (2R) بر پایه‌ی ساختار ± ۰.۵ ATR
-//  نسخهٔ ۴.۱.۳ (رفع جامع باگ‌ها و بهبودها):
-//   • رفع باگ بحرانی معکوس‌بودن علامت _macroScore برای بایاس Short + مدیریت تساوی ۵۰/۵۰
-//   • حذف تأخیر مضاعف [1]+[1] در ماکرو ستون‌های TF (جداسازی OHLC خالص از ماکرو)
-//   • رفع ری‌پینت lookahead_on روی تایم‌فریم پایین‌تر (LTF) با انتخاب تطبیقی lookahead
-//   • کاهش request.security از ۳۹ به ۲۴ (۲۰ یکتا در طلا) با اشتراک اسلات‌های نماد
-//   • جهت‌دار کردن گیت ماکرو در Setup Engine (_macroAllowLong_cur / _macroAllowShort_cur)
-//   • رفع انبساط/کش‌آمدن باکس FVG هنگام Reduce + به‌روزرسانی دقیق midpoint و حالت ۱
-//   • هماهنگی کامل رژیم و امتیاز ماکرو (طلا با US10Y + DXY↓/US10Y↓/VIX↑=RiskOff؛ کریپتو با _isBtcSym)
-//   • خنثی‌سازی سوییپ هم‌زمان سقف/کف (outside bar) و تساوی شکست دوطرفه بر اساس جهت کندل
-//   • حذف ثابت‌های +0.0001 و +1e-6 با f_safeDiv (سازگار با فارکس LTF و میم‌کوین‌ها)
-//   • رفع خود-میتیگیت OB در کندل تولد + آفست bar_index - ob_length + pool لیبل + حجم صفر + _barConfirmed
-//   • رفع قفل‌شدن شکست ساختار هنگام فعال‌بودن فیلتر Displacement / Break Quality
-//   • حذف nz() از EMAهای ماکرو (رفع پرچم کاذب پس از کندل‌های na)
-//   • یکسان‌سازی _relVol چارت با f_tfState و حذف فراخوانی شرطی ta.*
-//   • تشخیص پویا و بدون خطای HTF Conflict/Alignment بر اساس timeframe.in_seconds()
-//   • اصلاح رنگ‌بندی جدول (US10Y، موبایل، رنگ معنایی ماکرو، تساوی ۵۰/۵۰) و ساخت جدول فقط با Stable1
-//   • رفع off-by-one در f_safeHigh/Low، تلورانس پیش‌فرض eqHighTolerance (0.05%)، شرط Be Careful طلا
-//   • اصلاح بازنشانی بی‌پایان structChaseBars + var برای آرایه‌های فیبوناچی + مختصات na برای pool مخفی
-//   • آلرت‌های edge-triggered با محافظ na روی atrValue؛ حذف کد مرده و اصلاح تایپوها
-//  نسخهٔ ۴.۲ (دقت بالای شکست ساختار SMC و نقاط لنگر فیبوناچی):
-//   • موتور یکپارچهٔ O(1) شکست ساختار (f_stepStructure) بدون پنجرهٔ کور Len=25 و بدون حلقهٔ ۵۰۰تایی
-//   • حذف BOSهای کاذبِ کندل‌های متوالی در یک لگ (تأیید پولبک واقعی: زمان + شکست کندل سقف/کف + عمق % و ATR)
-//   • اصلاح شکست بدنه به close واقعی (حذف max(open,close) برای جلوگیری از BOS کاذب روی گپ و ریجکشن)
-//   • ردیابی دقیقِ Strong Swing (لنگر 1.0 فیبو) بین سوئینگ شکسته‌شده و کندل شکست (حتی در لگ‌های > ۵۰۰ کندل)
-//   • دو حالت ساختار (SMC Dealing Range و Confirmed Pivot Strict) + تفکیک سوییپ نقدینگی (×) از BOS
-//   • سه حالت لنگر فیبوناچی (Dealing Range، Confirmed Swings Only، Major Pivot ZigZag) + انتخاب Wick/Body
-//   • خط راهنمای مورّب و نقاط دقیق لنگر 1.0 ★ و 0.0 روی کندل واقعی + همگام‌سازی کامل چارت با ۴ تایم‌فریم جدول
-//   • افزودن ۴ alertcondition تأییدشده برای BOS و CHoCH صعودی/نزولی + پولیش نام _curTxtCol و prevMarket
-//  نسخهٔ ۴.۳ (پروفایل‌های ۴گانهٔ حرفه‌ای شکست ساختار و فیبوناچی):
-//   • انتخابگر پروفایل یک‌کلیکی: (1) Dual Structure، (2) Inducement SMC (IDM)، (3) Institutional MSS ★،
-//     (4) ATR ZigZag + Asymmetric Pivot، (5) All-in-One Pro (هر ۴ تا با هم)، (6) Custom (تنظیم دستی)
-//   • ۱) ساختار دولایه (Swing توپر + Internal خط‌چین با حذف تکراری) + قفل اختیاری HTF Swing/Fibo (ضد ری‌پینت)
-//   • ۲) Inducement واقعی چندکندلی (IDM) با خط زنده روی چارت و علامت IDM ✓ هنگام جارو شدن نقدینگی
-//   • ۳) تفکیک CHoCH عادی از MSS ★ نهادی (امتیاز ۰ تا ۳: Sweep اخیر + Displacement بدنه + FVG هم‌جهت) + tooltip
-//   • ۴) موتور نوسان‌محور ATR ZigZag (Directional Change) با نقطهٔ تأیید بدون ری‌پینت (●) + پیوت نامتقارن (L/R)
-//   • افزودن ۴ alertcondition جدید برای Bullish/Bearish MSS ★ و Bullish/Bearish IDM Swept
-//   • رفع کامل CE10272 (bosValid) و تمام هشدارهای تراز inline (CW10026)
-//  یادداشت: روی نمادهای طلای ۲۴/۷ (مثل PAXG/XAUT) در آخر هفته که DXY/US10Y/VIX بسته‌اند،
-//  دادهٔ فلت‌فیل‌شده باعث صاف‌شدن EMA می‌شود (ذاتیِ تفاوت ساعت بازارها).
 
-// ═══════════════════════════════════════════════════════════════
 indicator('Wolf M-A v4.3 | Decision Desk', overlay = true, max_bars_back = 3000,
      max_lines_count = 500, max_labels_count = 500, max_boxes_count = 500,
      dynamic_requests = false)
 
-// ═══════════════════════════════════════════════════════════════
-//                    MARKET MODE SELECTOR
-// ═══════════════════════════════════════════════════════════════
-marketMode  = input.string('Auto', 'Market Mode', options = ['Auto', 'Crypto', 'Gold/Forex'], group = 'Market Selection', tooltip = 'Auto supports crypto and XAU/GOLD/PAXG; other symbols require an explicit mode. Gold macro rules are not validated for other forex pairs.')
+marketMode  = input.string('Auto', 'Market Mode', options = ['Auto', 'Crypto', 'Gold/Forex'], group = 'Market Selection')
 _autoTicker = str.upper(syminfo.ticker)
 _autoGold = str.contains(_autoTicker, 'XAU') or str.contains(_autoTicker, 'GOLD') or str.pos(_autoTicker, 'PAXG') == 0 or str.upper(syminfo.basecurrency) == 'PAXG'
 _autoCrypto = not _autoGold and (syminfo.type == 'crypto' or str.pos(_autoTicker, 'BTC') == 0 or str.pos(_autoTicker, 'XBT') == 0 or str.contains(_autoTicker, 'USDT'))
@@ -87,34 +12,30 @@ isGoldMode = marketMode == 'Gold/Forex' or (marketMode == 'Auto' and not _autoCr
 displayMode = input.string('Mobile', 'Display Mode', options = ['Desktop', 'Mobile'], group = 'Market Selection')
 isMobile    = displayMode == 'Mobile'
 
-// Decision Desk is separate from the original table and structure profiles.
 deskShow = input.bool(true, 'Show decision panel', group = 'Decision Desk')
 matrixStyle = input.string('Violet Emerald', 'Multi-timeframe table style', options = ['Violet Emerald', 'Original v4.3'], group = 'Decision Desk')
 deskPosInput = input.string('Bottom Left', 'Panel position', options = ['Top Left', 'Top Center', 'Top Right', 'Bottom Left', 'Bottom Center', 'Bottom Right'], group = 'Decision Desk')
 deskSizeInput = input.string('Small', 'Panel text size', options = ['Tiny', 'Small', 'Normal'], group = 'Decision Desk')
-deskCompact = input.bool(false, 'Compact panel (mobile)', group = 'Decision Desk', tooltip = '11 rows instead of 13: macro detail rows combined into one DETAIL row. Pair with Tiny text on phones/small screens.')
-deskConfirmBars = input.int(3, 'Strong bars to confirm direction', minval = 1, maxval = 10, group = 'Decision Desk', tooltip = 'Consecutive confirmed chart candles required before a new direction becomes active.')
-deskExitBars = input.int(3, 'Weak or opposite bars before WAIT', minval = 1, maxval = 20, group = 'Decision Desk', tooltip = 'Temporarily holds the prior state during weaker signals. HOLD is not a fresh entry signal. Invalid macro data forces WAIT from the next closed bar (no intrabar flicker).')
-deskTP1Mult = input.float(1.0, 'TP1 multiple (R)', minval = 0.25, step = 0.25, group = 'Decision Desk', tooltip = 'TP1 = entry +/- risk x this multiple. Frozen at confirmation.')
-deskTP2Mult = input.float(2.0, 'TP2 multiple (R)', minval = 0.25, step = 0.25, group = 'Decision Desk', tooltip = 'TP2 = entry +/- risk x this multiple. Frozen at confirmation.')
-deskMaxRiskAtr = input.float(0.0, 'Max structure risk (ATR, 0=off)', minval = 0.0, step = 0.5, group = 'Decision Desk', tooltip = 'If set (>0), a new confirmation is rejected when the structure risk exceeds this many ATR (scalp protection; the structure stop is never moved closer artificially). WHY shows the rejection.')
-deskMacroMode = input.string('Hard gate', 'Macro gate mode', options = ['Hard gate', 'Soft (advisory)'], group = 'Decision Desk', tooltip = 'Hard: mixed/stale macro blocks the desk (WAIT). Soft: decisions allowed when macro directions are known (not mixed), freshness ignored; panel rows still show STALE/MIXED transparently. Market-mode check applies in both.')
-deskEarlySetup = input.bool(true, 'EARLY full setup (sweep+displacement+structure)', group = 'Decision Desk', tooltip = 'Adds a setup-based EARLY (liquidity sweep within 3 bars + displacement within 3 bars + internal structure break within 5 bars) on top of the first-strong-bar EARLY.')
-deskBlockVolatile = input.bool(true, 'Block entries on volatility spikes', group = 'Decision Desk', tooltip = 'Rejects new confirmations and EARLY on spike bars (body or ATR ratio beyond the thresholds below).')
-deskVolBodyMult = input.float(2.5, 'Volatility body multiple (xATR)', minval = 0.5, step = 0.25, group = 'Decision Desk')
-deskVolAtrRatio = input.float(2.0, 'Volatility ATR ratio cap', minval = 0.5, step = 0.25, group = 'Decision Desk', tooltip = 'ATR(14)/SMA50(ATR) above this = volatile regime.')
-deskRangeGuard = input.bool(true, 'Range guard (reversals only)', group = 'Decision Desk', tooltip = 'In Range trend state, the streak-based EARLY is disabled (sweep-reversal EARLY still allowed) and WHY warns. CONFIRMED logic unchanged.')
-deskMaxAge = input.int(1, 'Maximum macro age in hours', minval = 1, maxval = 720, group = 'Decision Desk', tooltip = 'Uses the larger of this value and three chart periods; mixed or stale macro data blocks the decision.')
-deskLiveClock = input.bool(true, 'Use wall clock for live data age', group = 'Decision Desk', tooltip = 'Uses timenow only on the live edge (realtime bar within one period + 1m of its close). Historical and Replay bars use bar close time, so Replay freshness is measured in replay time, not real-world time.')
-allowObRangeFallback = input.bool(false, 'Use candle range when volume missing', group = 'Order Block', tooltip = 'Off avoids volume OBs without actual volume. Range is not volume.')
-fibVisualMode = input.string('Key levels', 'Fibonacci display', options = ['Key levels', 'All enabled', 'Off'], group = 'Decision Desk', tooltip = 'All enabled restores the original visible levels; underlying anchors and calculations are unchanged.')
-fiboCustomLevels = input.string('', 'Custom fibo values (override)', group = 'Structure Fibonacci', tooltip = 'Comma-separated values override the first N per-level value inputs, e.g. 0,0.382,0.5,0.618,0.786,1. Colors/styles/widths/show toggles remain the per-level inputs. Empty = use per-level values.')
+deskCompact = input.bool(false, 'Compact panel (mobile)', group = 'Decision Desk')
+deskConfirmBars = input.int(3, 'Strong bars to confirm direction', maxval = 10, group = 'Decision Desk')
+deskExitBars = input.int(3, 'Weak or opposite bars before WAIT', maxval = 20, group = 'Decision Desk')
+deskTP1Mult = input.float(1.0, 'TP1 multiple (R)', group = 'Decision Desk')
+deskTP2Mult = input.float(2.0, 'TP2 multiple (R)', group = 'Decision Desk')
+deskMaxRiskAtr = input.float(0.0, 'Max structure risk (ATR, 0=off)', group = 'Decision Desk')
+deskMacroMode = input.string('Hard gate', 'Macro gate mode', options = ['Hard gate', 'Soft (advisory)'], group = 'Decision Desk')
+deskEarlySetup = input.bool(true, 'EARLY full setup (sweep+displacement+structure)', group = 'Decision Desk')
+deskBlockVolatile = input.bool(true, 'Block entries on volatility spikes', group = 'Decision Desk')
+deskVolBodyMult = input.float(2.5, 'Volatility body multiple (xATR)', group = 'Decision Desk')
+deskVolAtrRatio = input.float(2.0, 'Volatility ATR ratio cap', group = 'Decision Desk')
+deskRangeGuard = input.bool(true, 'Range guard (reversals only)', group = 'Decision Desk')
+deskMaxAge = input.int(1, 'Maximum macro age in hours', maxval = 720, group = 'Decision Desk')
+deskLiveClock = input.bool(true, 'Use wall clock for live data age', group = 'Decision Desk')
+allowObRangeFallback = input.bool(false, 'Use candle range when volume missing', group = 'Order Block')
+fibVisualMode = input.string('Key levels', 'Fibonacci display', options = ['Key levels', 'All enabled', 'Off'], group = 'Decision Desk')
+fiboCustomLevels = input.string('', 'Custom fibo values (override)', group = 'Structure Fibonacci')
 fibAvoidOverlap = input.bool(true, 'Reduce Fibonacci label overlap', group = 'Decision Desk')
-fibLabelSpacing = input.float(0.35, 'Label spacing in ATR', minval = 0.0, maxval = 5.0, step = 0.05, group = 'Decision Desk')
+fibLabelSpacing = input.float(0.35, 'Label spacing in ATR', maxval = 5.0, group = 'Decision Desk')
 
-// ═══════════════════════════════════════════════════════════════
-//                    INPUTS - TABLE
-// ═══════════════════════════════════════════════════════════════
 Stable1     = input.bool(true, 'Show Table Brief', group = 'Table Brief')
 posInput1   = input.string('Bottom Right', 'Position',  options = ['Bottom Left','Bottom Right','Top Left','Top Right'], group = 'Table Brief')
 sizefont1   = input.string('size small',   'Text Size', options = ['size auto','size tiny','size small','size normal','size large','size huge'], group = 'Table Brief')
@@ -127,9 +48,8 @@ hdrTxt      = input.color(color.rgb(255,215,0),  'Header Text',             grou
 nameBg      = input.color(color.rgb(25,15,50),   'Label Column Background', group = 'Table')
 nameTxt     = input.color(color.rgb(180,160,255),'Label Column Text',       group = 'Table')
 cellBg      = input.color(color.rgb(20,20,35),   'Cell Background',         group = 'Table')
-chartTheme  = input.string('Dark', 'Chart Theme', options = ['Dark', 'Light'], group = 'Table', tooltip = 'Light adapts table/panel backgrounds and text for light chart themes. Dark-mode colors below still apply in Dark mode; chart drawing colors remain their own inputs.')
+chartTheme  = input.string('Dark', 'Chart Theme', options = ['Dark', 'Light'], group = 'Table')
 _isLight    = chartTheme == 'Light'
-// Effective table colors (Light overrides the Dark-mode inputs above).
 _tblBgEff    = _isLight ? color.rgb(244, 244, 248) : tblBg
 _frameEff    = _isLight ? color.rgb(120, 90, 180) : frameColor
 _borderEff   = _isLight ? color.rgb(190, 185, 205) : borderColor
@@ -143,62 +63,40 @@ sepColor    = input.color(color.rgb(80,80,100),  'Separator Color',         grou
 textColorl  = input.color(color.rgb(0,230,80),   'Long Color',              group = 'Table')
 textColors  = input.color(color.rgb(255,65,65),  'Short Color',             group = 'Table')
 
-// ═══════════════════════════════════════════════════════════════
-//                    ORDER BLOCK INPUTS
-// ═══════════════════════════════════════════════════════════════
-ob_length     = input.int(5,   'Volume Pivot Length', minval = 1, maxval = 200,               group = 'Order Block')
-bull_ext_last = input.int(3,   'Bullish OB',          minval = 1, inline = 'bull',            group = 'Order Block')
-bg_bull_css   = input.color(color.new(#169400, 80),   '',         inline = 'bull',            group = 'Order Block')
-bull_css      = input.color(#169400,                  '',         inline = 'bull',            group = 'Order Block')
-bull_avg_css  = input.color(color.new(#9598a1, 37),   '',         inline = 'bull',            group = 'Order Block')
-bear_ext_last = input.int(3,   'Bearish OB',          minval = 1, inline = 'bear',            group = 'Order Block')
-bg_bear_css   = input.color(color.new(#ff1100, 80),   '',         inline = 'bear',            group = 'Order Block')
-bear_css      = input.color(#ff1100,                  '',         inline = 'bear',            group = 'Order Block')
-bear_avg_css  = input.color(color.new(#9598a1, 37),   '',         inline = 'bear',            group = 'Order Block')
+ob_length     = input.int(5,   'Volume Pivot Length', maxval = 200,               group = 'Order Block')
+bull_ext_last = input.int(3,   'Bullish OB',            group = 'Order Block')
+bg_bull_css   = input.color(color.new(#169400, 80),   '',            group = 'Order Block')
+bull_css      = input.color(#169400,                  '',            group = 'Order Block')
+bull_avg_css  = input.color(color.new(#9598a1, 37),   '',            group = 'Order Block')
+bear_ext_last = input.int(3,   'Bearish OB',            group = 'Order Block')
+bg_bear_css   = input.color(color.new(#ff1100, 80),   '',            group = 'Order Block')
+bear_css      = input.color(#ff1100,                  '',            group = 'Order Block')
+bear_avg_css  = input.color(color.new(#9598a1, 37),   '',            group = 'Order Block')
 ob_line_style = input.string('⎯⎯⎯', 'Average Line Style', options = ['⎯⎯⎯','----','····'], group = 'Order Block')
-ob_line_width = input.int(1,   'Average Line Width',  minval = 1,                             group = 'Order Block')
+ob_line_width = input.int(1,   'Average Line Width',                             group = 'Order Block')
 ob_mitigation = input.string('Wick', 'Mitigation Method', options = ['Wick','Close'],         group = 'Order Block')
 
-// ═══════════════════════════════════════════════════════════════
-//                    PRICE INPUTS
-// ═══════════════════════════════════════════════════════════════
 price          = input.source(close, 'Price Source')
-confirmOnClose = input.bool(true, '✅ تأیید روی بسته شدن کندل', group = 'Signal Settings', tooltip = 'Decision Desk state machine always uses barstate.isconfirmed regardless of this setting; this only affects legacy structure/FVG alerts and the raw signal label.')
+confirmOnClose = input.bool(true, '✅ تأیید روی بسته شدن کندل', group = 'Signal Settings')
 
-// ═══════════════════════════════════════════════════════════════
-//                    CONSTANTS
-// ═══════════════════════════════════════════════════════════════
-MAX_HIST      = 500          // بیشینهٔ عمق تاریخ برای OB
-MAX_DRAW_HIST = 500          // بیشینهٔ فاصلهٔ رسم خطوط افقی از کندل فعلی؛ بیشتر از این روی Replay با بافر محدود خطای runtime می‌دهد (historical buffer)
-ANCHOR_SEARCH_BARS = 3000    // عمق جستجوی کندل دقیق لنگر HTF در تاریخچهٔ چارت (روی 1m یعنی ۵۰ ساعت)
+MAX_HIST      = 500
+MAX_DRAW_HIST = 500
+ANCHOR_SEARCH_BARS = 3000
 MAX_FVG_CNT   = 20
 
-// ═══════════════════════════════════════════════════════════════
-//   تابع کمکی سبک (باید قبل از ورودی‌های استایل تعریف شود)
-// ═══════════════════════════════════════════════════════════════
 getLineStyle(lineOption) =>
     lineOption == '┈' ? line.style_dotted : lineOption == '╌' ? line.style_dashed : line.style_solid
 
-// ═══════════════════════════════════════════════════════════════
-//                    TREND ENGINE INPUTS
-// ═══════════════════════════════════════════════════════════════
-emaFastLen     = input.int(20, 'EMA Fast',           group = 'Trend Engine', minval = 1, maxval = 500)
-emaSlowLen     = input.int(50, 'EMA Slow',           group = 'Trend Engine', minval = 1, maxval = 500)
-structLookback = input.int(10, 'Structure Lookback', group = 'Trend Engine', minval = 3, maxval = 200)
+emaFastLen     = input.int(20, 'EMA Fast',           group = 'Trend Engine', maxval = 500)
+emaSlowLen     = input.int(50, 'EMA Slow',           group = 'Trend Engine', maxval = 500)
+structLookback = input.int(10, 'Structure Lookback', group = 'Trend Engine', maxval = 200)
 
-// ═══════════════════════════════════════════════════════════════
-//                    FVG INPUTS
-// ═══════════════════════════════════════════════════════════════
 isFvgToShow            = input.bool(true,                        'Display FVG',          group = 'Fair Value Gap')
 bullishFvgColor        = input.color(color.new(color.green, 50), 'Bullish FVG Color',    group = 'Fair Value Gap')
 bearishFvgColor        = input.color(color.new(color.red,   50), 'Bearish FVG Color',    group = 'Fair Value Gap')
-fvgHistoryNbr          = input.int(5,                            'Number of FVG',        minval = 1, maxval = 20, group = 'Fair Value Gap',
-     tooltip = 'تعداد FVGهای فعال اخیر که نگه داشته می‌شوند؛ در تایم‌فریم‌های بالا می‌توانید بیشتر بگذارید')
+fvgHistoryNbr          = input.int(5,                            'Number of FVG', maxval = 20, group = 'Fair Value Gap')
 isMitigatedFvgToReduce = input.bool(false,                       'Reduce mitigated FVG', group = 'Fair Value Gap')
 
-// ═══════════════════════════════════════════════════════════════
-//           STRUCTURE PROFILE SELECTOR (پروفایل‌های ۴گانه)
-// ═══════════════════════════════════════════════════════════════
 structProfile = input.string(
      '1. Dual Structure (Swing + Internal)',
      'Active Profile | پروفایل فعال',
@@ -210,117 +108,80 @@ structProfile = input.string(
          '5. All-in-One Pro (هر ۴ تا با هم)',
          '6. Custom (تنظیم دستی)'
      ],
-     group = 'Structure Profile',
-     tooltip = '1: دولایه Swing+Internal (فیبو روی Swing قفل می‌ماند) | 2: تأیید سقف/کف فقط با جاروی Inducement (IDM) | 3: برجسته‌سازی شکست‌های نهادی MSS ★ (Sweep+Disp+FVG) | 4: ATR ZigZag خودتنظیم + پیوت نامتقارن L/R | 5: ترکیب هر ۴ قابلیت | 6: تنظیم دستی کامل')
+     group = 'Structure Profile')
 
-// ── پروفایل ۱: ساختار دولایه (Swing + Internal) و قفل تایم بالاتر (HTF Lock)
-htfSwingLock       = input.bool(true,   'Lock Fibo/Swing to Higher TF',     group = '1. Dual Structure & HTF Lock',
-     tooltip = 'فعال: لنگر فیبوناچی و منطقهٔ Premium/Discount در هر پروفایلی روی تایم‌فریم بالاتر (بدون ری‌پینت) قفل می‌شود — ایده‌آل برای 1m طلا قفل‌شده روی 5m یا 15m')
-htfSwingTF         = input.timeframe('15', 'Higher TF for Fibo Lock',       group = '1. Dual Structure & HTF Lock',
-     tooltip = 'تایم‌فریم مرجع برای قفل فیبوناچی (فقط زمانی اعمال می‌شود که اکیداً بزرگ‌تر از تایم چارت باشد)')
-enableDualCustom   = input.bool(true,   'Show Internal Structure (Custom)', group = '1. Dual Structure & HTF Lock',
-     tooltip = 'فقط در حالت پروفایل 6 (Custom) اعمال می‌شود؛ در پروفایل 1 و 5 همیشه روشن است')
-dualSwingPivL      = input.int(10,      'Swing Pivot Left Bars',            minval = 2, maxval = 100, group = '1. Dual Structure & HTF Lock')
-dualSwingPivR      = input.int(6,       'Swing Pivot Right Bars',           minval = 2, maxval = 100, group = '1. Dual Structure & HTF Lock')
-dualSwingPbBars    = input.int(4,       'Swing Min Pullback Bars',          minval = 1, maxval = 50,  group = '1. Dual Structure & HTF Lock')
-dualSwingPbPct     = input.float(23.6,  'Swing Min Pullback % of Leg',      minval = 0.0, maxval = 60.0, step = 0.5, group = '1. Dual Structure & HTF Lock')
-dualSwingPbAtr     = input.float(1.5,   'Swing Min Pullback (ATR)',         minval = 0.0, maxval = 10.0, step = 0.1, group = '1. Dual Structure & HTF Lock')
-dualIntPivLen      = input.int(4,       'Internal Pivot Length',            minval = 2, maxval = 30,  group = '1. Dual Structure & HTF Lock',
-     tooltip = 'طول پیوت برای ساختار داخلی (iBOS / iCHoCH) داخل رنج اصلی Swing — سبک LuxAlgo SMC')
-dualIntMinAtr      = input.float(0.8,   'Internal Min Swing (ATR)',         minval = 0.0, maxval = 10.0, step = 0.1, group = '1. Dual Structure & HTF Lock',
-     tooltip = 'حداقل فاصلهٔ سقف تا کف داخلی بر حسب ATR برای حذف موج‌های خیلی ریز')
-internalHistoryNbr = input.int(6,       'Internal Breaks to Show',          minval = 1, maxval = 20,  group = '1. Dual Structure & HTF Lock')
+htfSwingLock       = input.bool(true,   'Lock Fibo/Swing to Higher TF',     group = '1. Dual Structure & HTF Lock')
+htfSwingTF         = input.timeframe('15', 'Higher TF for Fibo Lock',       group = '1. Dual Structure & HTF Lock')
+enableDualCustom   = input.bool(true,   'Show Internal Structure (Custom)', group = '1. Dual Structure & HTF Lock')
+dualSwingPivL      = input.int(10,      'Swing Pivot Left Bars', maxval = 100, group = '1. Dual Structure & HTF Lock')
+dualSwingPivR      = input.int(6,       'Swing Pivot Right Bars', maxval = 100, group = '1. Dual Structure & HTF Lock')
+dualSwingPbBars    = input.int(4,       'Swing Min Pullback Bars', maxval = 50,  group = '1. Dual Structure & HTF Lock')
+dualSwingPbPct     = input.float(23.6,  'Swing Min Pullback % of Leg', maxval = 60.0, group = '1. Dual Structure & HTF Lock')
+dualSwingPbAtr     = input.float(1.5,   'Swing Min Pullback (ATR)', maxval = 10.0, group = '1. Dual Structure & HTF Lock')
+dualIntPivLen      = input.int(4,       'Internal Pivot Length', maxval = 30,  group = '1. Dual Structure & HTF Lock')
+dualIntMinAtr      = input.float(0.8,   'Internal Min Swing (ATR)', maxval = 10.0, group = '1. Dual Structure & HTF Lock')
+internalHistoryNbr = input.int(6,       'Internal Breaks to Show', maxval = 20,  group = '1. Dual Structure & HTF Lock')
 intBullColor       = input.color(color.new(#26A69A, 25), 'Internal Bullish Color', group = '1. Dual Structure & HTF Lock')
 intBearColor       = input.color(color.new(#EF5350, 25), 'Internal Bearish Color', group = '1. Dual Structure & HTF Lock')
 
-// ── پروفایل ۲: Inducement (IDM) مکانیکی
-enableIdmCustom    = input.bool(false,  'Require IDM Sweep (Custom)',       group = '2. Inducement (IDM)',
-     tooltip = 'فقط در پروفایل 6 (Custom) اعمال می‌شود؛ در پروفایل 2 و 5 همیشه فعال است')
-showIdmLine        = input.bool(true,   'Show Live IDM Line',               group = '2. Inducement (IDM)',
-     tooltip = 'نمایش خط زندهٔ آخرین پولبک معتبر (Inducement) که قیمت برای تأیید سقف/کف اصلی باید جارویش کند')
+enableIdmCustom    = input.bool(false,  'Require IDM Sweep (Custom)',       group = '2. Inducement (IDM)')
+showIdmLine        = input.bool(true,   'Show Live IDM Line',               group = '2. Inducement (IDM)')
 showIdmMarks       = input.bool(true,   'Show IDM ✓ Sweep Marks',           group = '2. Inducement (IDM)')
 idmLineColor       = input.color(color.new(#FF9800, 10), 'IDM Line & Mark Color', group = '2. Inducement (IDM)')
 
-// ── پروفایل ۳: Institutional MSS ★ (Sweep + Displacement + FVG)
-enableMssCustom    = input.bool(true,   'Tag Institutional MSS ★ (Custom)', group = '3. Institutional MSS ★',
-     tooltip = 'فقط Custom؛ برای پروفایل‌های ۱ تا ۵ از گزینه Tag MSS in non-Custom profiles استفاده کنید.')
-enableMssPresets   = input.bool(true, 'Tag MSS in non-Custom profiles', group = '3. Institutional MSS ★', tooltip = 'Preserves the original default. In Custom, use Tag Institutional MSS (Custom). Turning this off disables MSS tags and MSS alerts in profiles 1–5.')
-mssSweepLookback   = input.int(12,      'MSS Sweep Lookback (bars)',        minval = 2, maxval = 60, group = '3. Institutional MSS ★',
-     tooltip = 'حداکثر فاصلهٔ کندلی از سوییپ نقدینگی اخیر (Sweep شدو / Liq Sweep / IDM)')
-mssDispMult        = input.float(1.3,   'MSS Displacement ATR Mult',        minval = 0.5, maxval = 5.0, step = 0.1, group = '3. Institutional MSS ★',
-     tooltip = 'حداقل اندازهٔ بدنهٔ کندل شکست (یا کندل ایمپالس قبلش) بر حسب ATR')
-mssFvgLookback     = input.int(3,       'MSS FVG Lookback (bars)',          minval = 1, maxval = 15, group = '3. Institutional MSS ★',
-     tooltip = 'حداکثر فاصلهٔ کندلی از تشکیل FVG هم‌جهت با شکست')
-mssMinScore        = input.int(2,       'MSS Min Score (out of 3)',         minval = 1, maxval = 3,  group = '3. Institutional MSS ★',
-     tooltip = 'تعداد شروط لازم از ۳ شرط (Sweep + Displacement + FVG) برای دریافت برچسب ★ (۳ از ۳ = ★★)')
-mssWeakDisplay     = input.string('Dim', 'Weak Non-MSS Breaks Display',     options = ['Normal', 'Dim', 'Hide'], group = '3. Institutional MSS ★',
-     tooltip = 'نحوهٔ نمایش شکست‌های ضعیف‌تر در پروفایل 3، پروفایل 5 و حالت Custom: Normal=عادی | Dim=کم‌رنگ | Hide=مخفی')
+enableMssCustom    = input.bool(true,   'Tag Institutional MSS ★ (Custom)', group = '3. Institutional MSS ★')
+enableMssPresets   = input.bool(true, 'Tag MSS in non-Custom profiles', group = '3. Institutional MSS ★')
+mssSweepLookback   = input.int(12,      'MSS Sweep Lookback (bars)', maxval = 60, group = '3. Institutional MSS ★')
+mssDispMult        = input.float(1.3,   'MSS Displacement ATR Mult', maxval = 5.0, group = '3. Institutional MSS ★')
+mssFvgLookback     = input.int(3,       'MSS FVG Lookback (bars)', maxval = 15, group = '3. Institutional MSS ★')
+mssMinScore        = input.int(2,       'MSS Min Score (out of 3)', maxval = 3,  group = '3. Institutional MSS ★')
+mssWeakDisplay     = input.string('Dim', 'Weak Non-MSS Breaks Display',     options = ['Normal', 'Dim', 'Hide'], group = '3. Institutional MSS ★')
 mssBullColor       = input.color(#00E676, 'Bullish MSS ★ Color',            group = '3. Institutional MSS ★')
 mssBearColor       = input.color(#FF1744, 'Bearish MSS ★ Color',            group = '3. Institutional MSS ★')
 
-// ── پروفایل ۴: ATR ZigZag (Directional Change) + پیوت نامتقارن (Left / Right)
-atrPivLeft         = input.int(8,       'Asymmetric Pivot Left (Profile 4)',  minval = 2, maxval = 100, group = '4. ATR ZigZag & Asymmetric Pivot',
-     tooltip = 'طول سمت چپ پیوت نامتقارن (مشابه 8L در VA-RSI)')
-atrPivRight        = input.int(5,       'Asymmetric Pivot Right (Profile 4)', minval = 2, maxval = 100, group = '4. ATR ZigZag & Asymmetric Pivot',
-     tooltip = 'طول سمت راست پیوت نامتقارن (مشابه 5R در VA-RSI — تأیید سریع‌تر از پیوت متقارن)')
-atrZzMult          = input.float(3.0,   'ATR ZigZag Reversal Mult',           minval = 0.5, maxval = 15.0, step = 0.25, group = '4. ATR ZigZag & Asymmetric Pivot',
-     tooltip = 'حداقل برگشت قیمت بر حسب ATR برای تأیید سقف/کف جدید (خودتنظیم با نوسان؛ پیشنهاد 1m طلا: 2.5 تا 4.0)')
-showAtrZzLine      = input.bool(true,   'Show ATR ZigZag Overlay',            group = '4. ATR ZigZag & Asymmetric Pivot',
-     tooltip = 'نمایش خطوط زیگزاگ نوسان‌محور در پروفایل 4، پروفایل 5 و حالت Custom')
-showAtrZzConfDot   = input.bool(true,   'Show Confirmation Dots ● (No-Repaint)', group = '4. ATR ZigZag & Asymmetric Pivot',
-     tooltip = 'نقطهٔ ● روی کندل واقعی که برگشت ATR تکمیل و پیوت بدون ری‌پینت تأیید شده است')
-atrZzHistoryNbr    = input.int(16,      'ATR ZigZag Legs to Show',            minval = 2, maxval = 40, group = '4. ATR ZigZag & Asymmetric Pivot')
+atrPivLeft         = input.int(8,       'Asymmetric Pivot Left (Profile 4)', maxval = 100, group = '4. ATR ZigZag & Asymmetric Pivot')
+atrPivRight        = input.int(5,       'Asymmetric Pivot Right (Profile 4)', maxval = 100, group = '4. ATR ZigZag & Asymmetric Pivot')
+atrZzMult          = input.float(3.0,   'ATR ZigZag Reversal Mult', maxval = 15.0, group = '4. ATR ZigZag & Asymmetric Pivot')
+showAtrZzLine      = input.bool(true,   'Show ATR ZigZag Overlay',            group = '4. ATR ZigZag & Asymmetric Pivot')
+showAtrZzConfDot   = input.bool(true,   'Show Confirmation Dots ● (No-Repaint)', group = '4. ATR ZigZag & Asymmetric Pivot')
+atrZzHistoryNbr    = input.int(16,      'ATR ZigZag Legs to Show', maxval = 40, group = '4. ATR ZigZag & Asymmetric Pivot')
 atrZzColor         = input.color(color.new(#42A5F5, 25), 'ATR ZigZag Line Color', group = '4. ATR ZigZag & Asymmetric Pivot')
 
-// ═══════════════════════════════════════════════════════════════
-//                    DISPLACEMENT / STRUCTURE INPUTS
-// ═══════════════════════════════════════════════════════════════
 structMethod            = input.string('SMC Dealing Range', 'Structure Detection Mode',
-     options = ['SMC Dealing Range', 'Confirmed Pivot (Strict)'], group = 'Structures',
-     tooltip = 'در پروفایل Custom تعیین می‌کند ساختار اصلی SMC Dealing Range باشد یا Confirmed Pivot (Strict)')
-structPivotLen          = input.int(5,    'Swing Pivot Left Bars',  minval = 2, maxval = 100, group = 'Structures',
-     tooltip = 'طول سمت چپ پیوت برای مقداردهی اولیه، پروفایل 2/3/Custom و فیبوناچی Major Pivot (ZigZag)')
-structPivotRight        = input.int(5,    'Swing Pivot Right Bars', minval = 2, maxval = 100, group = 'Structures',
-     tooltip = 'طول سمت راست پیوت برای پروفایل Custom (می‌توانید نامتقارن بگذارید، مثلاً Left=8 و Right=5)')
-structPbBars            = input.int(2,    'Min Pullback Bars',      minval = 1, maxval = 30,  group = 'Structures',
-     tooltip = 'حداقل تعداد کندل پس از ثبت سقف/کف جدید پیش از تأیید آن به‌عنوان هدف BOS (جلوگیری از BOS کاذب در کندل‌های متوالی؛ پروفایل MSS حداقل ۳ کندل و Dual/All از تنظیم Swing اختصاصی استفاده می‌کند)')
-structMinPbPct          = input.float(15.0, 'Min Pullback % of Leg', minval = 0.0, maxval = 60.0, step = 1.0, group = 'Structures',
-     tooltip = 'حداقل درصد اصلاح نسبت به طول لگ فعلی برای تأیید پولبک واقعی (پیشنهادی ۱۵ تا ۲۳.۶ درصد)')
-structMinPbAtr          = input.float(0.5,  'Min Pullback (ATR)',    minval = 0.0, maxval = 5.0,  step = 0.1, group = 'Structures',
-     tooltip = 'حداقل عمق اصلاح بر حسب ATR؛ MSS و ATR-ZigZag حداقل ۰.۸ اعمال می‌کنند و Dual/All از تنظیم Swing اختصاصی استفاده می‌کنند')
+     options = ['SMC Dealing Range', 'Confirmed Pivot (Strict)'], group = 'Structures')
+structPivotLen          = input.int(5,    'Swing Pivot Left Bars', maxval = 100, group = 'Structures')
+structPivotRight        = input.int(5,    'Swing Pivot Right Bars', maxval = 100, group = 'Structures')
+structPbBars            = input.int(2,    'Min Pullback Bars', maxval = 30,  group = 'Structures')
+structMinPbPct          = input.float(15.0, 'Min Pullback % of Leg', maxval = 60.0, group = 'Structures')
+structMinPbAtr          = input.float(0.5,  'Min Pullback (ATR)', maxval = 5.0, group = 'Structures')
 useDisplacementFilter   = input.bool(false, 'Use Displacement Filter', group = 'Structures')
-displacementMult        = input.float(1.5,  'Displacement ATR Mult',   group = 'Structures', minval = 0.1, step = 0.1)
-atrLen                  = input.int(14,     'ATR Length',              group = 'Structures', minval = 1, maxval = 200)
+displacementMult        = input.float(1.5,  'Displacement ATR Mult',   group = 'Structures')
+atrLen                  = input.int(14,     'ATR Length',              group = 'Structures', maxval = 200)
 useBreakQuality         = input.bool(false, 'استفاده از Break Quality', group = 'Structures')
-breakQualityThresh      = input.float(0.3,  'حداقل Break Strength',     group = 'Structures', minval = 0.0, step = 0.05)
+breakQualityThresh      = input.float(0.3,  'حداقل Break Strength',     group = 'Structures')
 
-isStructBodyCandleBreak = input.bool(true,  'Break with candle close',  group = 'Structures',
-     tooltip = 'فعال: شکست ساختار فقط با بسته شدن کندل (close) تأیید می‌شود و شدوها سوییپ نقدینگی محسوب می‌شوند | غیرفعال: شکست با شدو')
-sweepUpdatesTarget      = input.bool(false, 'Sweep shifts BOS target',  group = 'Structures',
-     tooltip = 'در حالت سخت‌گیرانهٔ ICT، اگر شدو سقف/کف را بزند و close داخل برگردد، سطح BOS به نوک شدوی سوییپ منتقل می‌شود؛ در IDM، MSS و All این گزینه اجباری روشن است')
-showSweepMarks          = input.bool(true,  'Show Liquidity Sweep (×)', group = 'Structures',
-     tooltip = 'نمایش علامت × روی شدوهایی که هدف BOS را زده‌اند اما کندل داخل بسته شده است')
+isStructBodyCandleBreak = input.bool(true,  'Break with candle close',  group = 'Structures')
+sweepUpdatesTarget      = input.bool(false, 'Sweep shifts BOS target',  group = 'Structures')
+showSweepMarks          = input.bool(true,  'Show Liquidity Sweep (×)', group = 'Structures')
 sweepMarkColor          = input.color(color.orange, 'Sweep Mark Color', group = 'Structures')
 isCurrentStructToShow   = input.bool(true, 'Display current structure', group = 'Structures')
 bullishBosColor         = input.color(color.silver, 'Bullish BOS Color',       group = 'Structures')
 bearishBosColor         = input.color(color.silver, 'Bearish BOS Color',       group = 'Structures')
 bosLineStyleOption      = input.string('─',         'BOS Style',               group = 'Structures', options = ['─','┈','╌'])
-bosLineWidth            = input.int(1,              'BOS Width',               group = 'Structures', minval = 1, maxval = 5)
+bosLineWidth            = input.int(1,              'BOS Width',               group = 'Structures', maxval = 5)
 bullishChochColor       = input.color(color.yellow, 'Bullish CHoCH Color',     group = 'Structures')
 bearishChochColor       = input.color(color.yellow, 'Bearish CHoCH Color',     group = 'Structures')
 chochLineStyleOption    = input.string('─',         'CHoCH Style',             group = 'Structures', options = ['─','┈','╌'])
-chochLineWidth          = input.int(1,              'CHoCH Width',             group = 'Structures', minval = 1, maxval = 5)
+chochLineWidth          = input.int(1,              'CHoCH Width',             group = 'Structures', maxval = 5)
 currentStructColor      = input.color(color.blue,   'Current Structure Color', group = 'Structures')
 currentStructLineStyleOption = input.string('─',    'Current Structure Style', group = 'Structures', options = ['─','┈','╌'])
-currentStructLineWidth  = input.int(1,              'Current Structure Width', group = 'Structures', minval = 1, maxval = 5)
-structHistoryNbr        = input.int(5,              'Number of breaks to show', minval = 1, maxval = 20, group = 'Structures')
+currentStructLineWidth  = input.int(1,              'Current Structure Width', group = 'Structures', maxval = 5)
+structHistoryNbr        = input.int(5,              'Number of breaks to show', maxval = 20, group = 'Structures')
 
-// تبدیل رشتهٔ استایل به مقدار line.style_* (پس از تعریف getLineStyle)
 bosLineStyle           = getLineStyle(bosLineStyleOption)
 chochLineStyle         = getLineStyle(chochLineStyleOption)
 currentStructLineStyle = getLineStyle(currentStructLineStyleOption)
 
-// ── حل‌کنندهٔ ساده (simple) پروفایل فعال — کاملاً سازگار با ta.pivot* و dynamic_requests = false
 _isProfDual   = structProfile == '1. Dual Structure (Swing + Internal)'
 _isProfIdm    = structProfile == '2. Inducement SMC (IDM)'
 _isProfMss    = structProfile == '3. Institutional MSS ★ (Sweep+Disp+FVG)'
@@ -342,138 +203,128 @@ _effSwIsPivot   = _isProfAtrZz ? true : _isProfCustom ? (structMethod == 'Confir
 _effSweepShift  = (_isProfIdm or _isProfMss or _isProfAll) ? true : sweepUpdatesTarget
 _effProfTag     = _isProfDual ? 'Dual' : _isProfIdm ? 'IDM' : _isProfMss ? 'MSS★' : _isProfAtrZz ? 'ATR-ZZ' : _isProfAll ? 'PRO4' : 'Custom'
 
-// ═══════════════════════════════════════════════════════════════
-//                    LIQUIDITY INPUTS
-// ═══════════════════════════════════════════════════════════════
 showLiquidity   = input.bool(true,   'Show Liquidity Levels',      group = 'Liquidity')
-eqHighTolerance = input.float(0.05,  'Equal High/Low Tolerance %', group = 'Liquidity', minval = 0.0, maxval = 5.0, step = 0.01,
-     tooltip = 'حداکثر اختلاف درصدی دو سقف/کف متوالی (مثلاً 0.05 یعنی 0.05%؛ قبلاً 0.001% معادل چند تیک بود)') / 100.0
-eqLen           = input.int(10,      'Equal H/L Lookback',         group = 'Liquidity', minval = 2, maxval = 500)
+eqHighTolerance = input.float(0.05,  'Equal High/Low Tolerance %', group = 'Liquidity', maxval = 5.0) / 100.0
+eqLen           = input.int(10,      'Equal H/L Lookback',         group = 'Liquidity', maxval = 500)
 liqColor        = input.color(color.new(color.orange, 30), 'Liquidity Color', group = 'Liquidity')
-liqMaxCount     = input.int(5,       'Max Liquidity Levels',       group = 'Liquidity', minval = 1, maxval = 15)
+liqMaxCount     = input.int(5,       'Max Liquidity Levels',       group = 'Liquidity', maxval = 15)
 
-// ═══════════════════════════════════════════════════════════════
-//                    FIBONACCI INPUTS
-// ═══════════════════════════════════════════════════════════════
 fiboAnchorMode      = input.string('Dealing Range (SMC)', 'Fibo Anchor Mode',
-     options = ['Dealing Range (SMC)', 'Confirmed Swings Only', 'Major Pivot (ZigZag)', 'ATR ZigZag (Volatility)'], group = 'Structure Fibonacci',
-     tooltip = 'Dealing Range: از Strong Swing (1.0) تا اکستریم لگ فعلی (0.0) | Confirmed Swings: فقط پس از تأیید پولبک جابه‌جا می‌شود | Major Pivot: پیوت‌های متناوب نامتقارن L/R | ATR ZigZag: خودتنظیم بر حسب k×ATR (پیش‌فرض پروفایل 4)')
-fiboPriceSource     = input.string('Wick', 'Fibo Anchor Source', options = ['Wick', 'Body'], group = 'Structure Fibonacci',
-     tooltip = 'Wick: دقیق‌ترین نوک شدو (high/low) | Body: بدنهٔ کندل (حذف شدوهای خبری)')
-showFiboAnchorGuide = input.bool(true, 'Show Anchor Diagonal & Points (1.0 → 0.0)', group = 'Structure Fibonacci',
-     tooltip = 'رسم خط راهنمای مورّب و نقاط دقیق روی دو کندل مبدأ (1.0 ★) و انتها (0.0) فیبوناچی')
-nn = input.int(3, 'Label Offset (bars)', minval = 0, maxval = 100, group = 'Structure Fibonacci')
+     options = ['Dealing Range (SMC)', 'Confirmed Swings Only', 'Major Pivot (ZigZag)', 'ATR ZigZag (Volatility)'], group = 'Structure Fibonacci')
+fiboPriceSource     = input.string('Wick', 'Fibo Anchor Source', options = ['Wick', 'Body'], group = 'Structure Fibonacci')
+showFiboAnchorGuide = input.bool(true, 'Show Anchor Diagonal & Points (1.0 → 0.0)', group = 'Structure Fibonacci')
+nn = input.int(3, 'Label Offset (bars)', maxval = 100, group = 'Structure Fibonacci')
 
-fibo1Value  = input.float(1.618, '', group = 'Structure Fibonacci', inline = 'Fibo1')
-fibo1Color  = input.color(#ffffff,     '', group = 'Structure Fibonacci', inline = 'Fibo1')
-fibo1Show   = input.bool(true,        '', group = 'Structure Fibonacci', inline = 'Fibo1')
-fibo1Style  = getLineStyle(input.string('─', '', group = 'Structure Fibonacci', options = ['─','┈','╌'], inline = 'Fibo1'))
-fibo1Width  = input.int(1, '', group = 'Structure Fibonacci', minval = 1, maxval = 5, inline = 'Fibo1')
-fibo2Value  = input.float(1.5,   '', group = 'Structure Fibonacci', inline = 'Fibo2')
-fibo2Color  = input.color(#ffffff,     '', group = 'Structure Fibonacci', inline = 'Fibo2')
-fibo2Show   = input.bool(true,        '', group = 'Structure Fibonacci', inline = 'Fibo2')
-fibo2Style  = getLineStyle(input.string('─', '', group = 'Structure Fibonacci', options = ['─','┈','╌'], inline = 'Fibo2'))
-fibo2Width  = input.int(1, '', group = 'Structure Fibonacci', minval = 1, maxval = 5, inline = 'Fibo2')
-fibo3Value  = input.float(1.414, '', group = 'Structure Fibonacci', inline = 'Fibo3')
-fibo3Color  = input.color(#ffffff,     '', group = 'Structure Fibonacci', inline = 'Fibo3')
-fibo3Show   = input.bool(true,        '', group = 'Structure Fibonacci', inline = 'Fibo3')
-fibo3Style  = getLineStyle(input.string('─', '', group = 'Structure Fibonacci', options = ['─','┈','╌'], inline = 'Fibo3'))
-fibo3Width  = input.int(1, '', group = 'Structure Fibonacci', minval = 1, maxval = 5, inline = 'Fibo3')
-fibo4Value  = input.float(1.27,  '', group = 'Structure Fibonacci', inline = 'Fibo4')
-fibo4Color  = input.color(#ea0909,     '', group = 'Structure Fibonacci', inline = 'Fibo4')
-fibo4Show   = input.bool(true,        '', group = 'Structure Fibonacci', inline = 'Fibo4')
-fibo4Style  = getLineStyle(input.string('─', '', group = 'Structure Fibonacci', options = ['─','┈','╌'], inline = 'Fibo4'))
-fibo4Width  = input.int(1, '', group = 'Structure Fibonacci', minval = 1, maxval = 5, inline = 'Fibo4')
-fibo5Value  = input.float(1.14,  '', group = 'Structure Fibonacci', inline = 'Fibo5')
-fibo5Color  = input.color(#0dc52f,     '', group = 'Structure Fibonacci', inline = 'Fibo5')
-fibo5Show   = input.bool(true,        '', group = 'Structure Fibonacci', inline = 'Fibo5')
-fibo5Style  = getLineStyle(input.string('─', '', group = 'Structure Fibonacci', options = ['─','┈','╌'], inline = 'Fibo5'))
-fibo5Width  = input.int(1, '', group = 'Structure Fibonacci', minval = 1, maxval = 5, inline = 'Fibo5')
-fibo6Value  = input.float(0.96,  '', group = 'Structure Fibonacci', inline = 'Fibo6')
-fibo6Color  = input.color(#ffffff,     '', group = 'Structure Fibonacci', inline = 'Fibo6')
-fibo6Show   = input.bool(true,        '', group = 'Structure Fibonacci', inline = 'Fibo6')
-fibo6Style  = getLineStyle(input.string('─', '', group = 'Structure Fibonacci', options = ['─','┈','╌'], inline = 'Fibo6'))
-fibo6Width  = input.int(1, '', group = 'Structure Fibonacci', minval = 1, maxval = 5, inline = 'Fibo6')
-fibo7Value  = input.float(0.9,   '', group = 'Structure Fibonacci', inline = 'Fibo7')
-fibo7Color  = input.color(#109f00,     '', group = 'Structure Fibonacci', inline = 'Fibo7')
-fibo7Show   = input.bool(true,        '', group = 'Structure Fibonacci', inline = 'Fibo7')
-fibo7Style  = getLineStyle(input.string('─', '', group = 'Structure Fibonacci', options = ['─','┈','╌'], inline = 'Fibo7'))
-fibo7Width  = input.int(1, '', group = 'Structure Fibonacci', minval = 1, maxval = 5, inline = 'Fibo7')
-fibo8Value  = input.float(0.786, '', group = 'Structure Fibonacci', inline = 'Fibo8')
-fibo8Color  = input.color(#ffffff,     '', group = 'Structure Fibonacci', inline = 'Fibo8')
-fibo8Show   = input.bool(true,        '', group = 'Structure Fibonacci', inline = 'Fibo8')
-fibo8Style  = getLineStyle(input.string('─', '', group = 'Structure Fibonacci', options = ['─','┈','╌'], inline = 'Fibo8'))
-fibo8Width  = input.int(1, '', group = 'Structure Fibonacci', minval = 1, maxval = 5, inline = 'Fibo8')
-fibo9Value  = input.float(0.707, '', group = 'Structure Fibonacci', inline = 'Fibo9')
-fibo9Color  = input.color(#00cc29,     '', group = 'Structure Fibonacci', inline = 'Fibo9')
-fibo9Show   = input.bool(true,        '', group = 'Structure Fibonacci', inline = 'Fibo9')
-fibo9Style  = getLineStyle(input.string('─', '', group = 'Structure Fibonacci', options = ['─','┈','╌'], inline = 'Fibo9'))
-fibo9Width  = input.int(1, '', group = 'Structure Fibonacci', minval = 1, maxval = 5, inline = 'Fibo9')
-fibo10Value = input.float(0.618, '', group = 'Structure Fibonacci', inline = 'Fibo10')
-fibo10Color = input.color(#ffffff,     '', group = 'Structure Fibonacci', inline = 'Fibo10')
-fibo10Show  = input.bool(true,        '', group = 'Structure Fibonacci', inline = 'Fibo10')
-fibo10Style = getLineStyle(input.string('─', '', group = 'Structure Fibonacci', options = ['─','┈','╌'], inline = 'Fibo10'))
-fibo10Width = input.int(1, '', group = 'Structure Fibonacci', minval = 1, maxval = 5, inline = 'Fibo10')
-fibo11Value = input.float(0.52,  '', group = 'Structure Fibonacci', inline = 'Fibo11')
-fibo11Color = input.color(#00e5ff,     '', group = 'Structure Fibonacci', inline = 'Fibo11')
-fibo11Show  = input.bool(true,        '', group = 'Structure Fibonacci', inline = 'Fibo11')
-fibo11Style = getLineStyle(input.string('─', '', group = 'Structure Fibonacci', options = ['─','┈','╌'], inline = 'Fibo11'))
-fibo11Width = input.int(1, '', group = 'Structure Fibonacci', minval = 1, maxval = 5, inline = 'Fibo11')
-fibo12Value = input.float(0.47,  '', group = 'Structure Fibonacci', inline = 'Fibo12')
-fibo12Color = input.color(#ffffff,     '', group = 'Structure Fibonacci', inline = 'Fibo12')
-fibo12Show  = input.bool(true,        '', group = 'Structure Fibonacci', inline = 'Fibo12')
-fibo12Style = getLineStyle(input.string('─', '', group = 'Structure Fibonacci', options = ['─','┈','╌'], inline = 'Fibo12'))
-fibo12Width = input.int(1, '', group = 'Structure Fibonacci', minval = 1, maxval = 5, inline = 'Fibo12')
-fibo13Value = input.float(0.44,  '', group = 'Structure Fibonacci', inline = 'Fibo13')
-fibo13Color = input.color(#ffffff,     '', group = 'Structure Fibonacci', inline = 'Fibo13')
-fibo13Show  = input.bool(true,        '', group = 'Structure Fibonacci', inline = 'Fibo13')
-fibo13Style = getLineStyle(input.string('─', '', group = 'Structure Fibonacci', options = ['─','┈','╌'], inline = 'Fibo13'))
-fibo13Width = input.int(1, '', group = 'Structure Fibonacci', minval = 1, maxval = 5, inline = 'Fibo13')
-fibo14Value = input.float(0.382, '', group = 'Structure Fibonacci', inline = 'Fibo14')
-fibo14Color = input.color(#ff8400,     '', group = 'Structure Fibonacci', inline = 'Fibo14')
-fibo14Show  = input.bool(true,        '', group = 'Structure Fibonacci', inline = 'Fibo14')
-fibo14Style = getLineStyle(input.string('─', '', group = 'Structure Fibonacci', options = ['─','┈','╌'], inline = 'Fibo14'))
-fibo14Width = input.int(1, '', group = 'Structure Fibonacci', minval = 1, maxval = 5, inline = 'Fibo14')
-fibo15Value = input.float(0.34,  '', group = 'Structure Fibonacci', inline = 'Fibo15')
-fibo15Color = input.color(#ffffff,     '', group = 'Structure Fibonacci', inline = 'Fibo15')
-fibo15Show  = input.bool(true,        '', group = 'Structure Fibonacci', inline = 'Fibo15')
-fibo15Style = getLineStyle(input.string('─', '', group = 'Structure Fibonacci', options = ['─','┈','╌'], inline = 'Fibo15'))
-fibo15Width = input.int(1, '', group = 'Structure Fibonacci', minval = 1, maxval = 5, inline = 'Fibo15')
-fibo16Value = input.float(0.285, '', group = 'Structure Fibonacci', inline = 'Fibo16')
-fibo16Color = input.color(#ff0303,     '', group = 'Structure Fibonacci', inline = 'Fibo16')
-fibo16Show  = input.bool(true,        '', group = 'Structure Fibonacci', inline = 'Fibo16')
-fibo16Style = getLineStyle(input.string('─', '', group = 'Structure Fibonacci', options = ['─','┈','╌'], inline = 'Fibo16'))
-fibo16Width = input.int(1, '', group = 'Structure Fibonacci', minval = 1, maxval = 5, inline = 'Fibo16')
-fibo17Value = input.float(0.27,  '', group = 'Structure Fibonacci', inline = 'Fibo17')
-fibo17Color = input.color(#ffffff,     '', group = 'Structure Fibonacci', inline = 'Fibo17')
-fibo17Show  = input.bool(true,        '', group = 'Structure Fibonacci', inline = 'Fibo17')
-fibo17Style = getLineStyle(input.string('─', '', group = 'Structure Fibonacci', options = ['─','┈','╌'], inline = 'Fibo17'))
-fibo17Width = input.int(1, '', group = 'Structure Fibonacci', minval = 1, maxval = 5, inline = 'Fibo17')
-fibo18Value = input.float(0.236, '', group = 'Structure Fibonacci', inline = 'Fibo18')
-fibo18Color = input.color(#ffffff,     '', group = 'Structure Fibonacci', inline = 'Fibo18')
-fibo18Show  = input.bool(true,        '', group = 'Structure Fibonacci', inline = 'Fibo18')
-fibo18Style = getLineStyle(input.string('─', '', group = 'Structure Fibonacci', options = ['─','┈','╌'], inline = 'Fibo18'))
-fibo18Width = input.int(1, '', group = 'Structure Fibonacci', minval = 1, maxval = 5, inline = 'Fibo18')
-fibo19Value = input.float(0.162, '', group = 'Structure Fibonacci', inline = 'Fibo19')
-fibo19Color = input.color(#f6ff00,     '', group = 'Structure Fibonacci', inline = 'Fibo19')
-fibo19Show  = input.bool(true,        '', group = 'Structure Fibonacci', inline = 'Fibo19')
-fibo19Style = getLineStyle(input.string('─', '', group = 'Structure Fibonacci', options = ['─','┈','╌'], inline = 'Fibo19'))
-fibo19Width = input.int(1, '', group = 'Structure Fibonacci', minval = 1, maxval = 5, inline = 'Fibo19')
-fibo20Value = input.float(0.08,  '', group = 'Structure Fibonacci', inline = 'Fibo20')
-fibo20Color = input.color(#ffffff,     '', group = 'Structure Fibonacci', inline = 'Fibo20')
-fibo20Show  = input.bool(true,        '', group = 'Structure Fibonacci', inline = 'Fibo20')
-fibo20Style = getLineStyle(input.string('─', '', group = 'Structure Fibonacci', options = ['─','┈','╌'], inline = 'Fibo20'))
-fibo20Width = input.int(1, '', group = 'Structure Fibonacci', minval = 1, maxval = 5, inline = 'Fibo20')
-fibo21Value = input.float(0.036, '', group = 'Structure Fibonacci', inline = 'Fibo21')
-fibo21Color = input.color(#81c784,     '', group = 'Structure Fibonacci', inline = 'Fibo21')
-fibo21Show  = input.bool(true,        '', group = 'Structure Fibonacci', inline = 'Fibo21')
-fibo21Style = getLineStyle(input.string('─', '', group = 'Structure Fibonacci', options = ['─','┈','╌'], inline = 'Fibo21'))
-fibo21Width = input.int(1, '', group = 'Structure Fibonacci', minval = 1, maxval = 5, inline = 'Fibo21')
-fibo22Value = input.float(-0.27, '', group = 'Structure Fibonacci', inline = 'Fibo22')
-fibo22Color = input.color(#64b5f6,     '', group = 'Structure Fibonacci', inline = 'Fibo22')
-fibo22Show  = input.bool(true,        '', group = 'Structure Fibonacci', inline = 'Fibo22')
-fibo22Style = getLineStyle(input.string('─', '', group = 'Structure Fibonacci', options = ['─','┈','╌'], inline = 'Fibo22'))
-fibo22Width = input.int(1, '', group = 'Structure Fibonacci', minval = 1, maxval = 5, inline = 'Fibo22')
+fibo1Value  = input.float(1.618, '', group = 'Structure Fibonacci')
+fibo1Color  = input.color(#ffffff,     '', group = 'Structure Fibonacci')
+fibo1Show   = input.bool(true,        '', group = 'Structure Fibonacci')
+fibo1Style  = getLineStyle(input.string('─', '', group = 'Structure Fibonacci', options = ['─','┈','╌']))
+fibo1Width  = input.int(1, '', group = 'Structure Fibonacci', maxval = 5)
+fibo2Value  = input.float(1.5,   '', group = 'Structure Fibonacci')
+fibo2Color  = input.color(#ffffff,     '', group = 'Structure Fibonacci')
+fibo2Show   = input.bool(true,        '', group = 'Structure Fibonacci')
+fibo2Style  = getLineStyle(input.string('─', '', group = 'Structure Fibonacci', options = ['─','┈','╌']))
+fibo2Width  = input.int(1, '', group = 'Structure Fibonacci', maxval = 5)
+fibo3Value  = input.float(1.414, '', group = 'Structure Fibonacci')
+fibo3Color  = input.color(#ffffff,     '', group = 'Structure Fibonacci')
+fibo3Show   = input.bool(true,        '', group = 'Structure Fibonacci')
+fibo3Style  = getLineStyle(input.string('─', '', group = 'Structure Fibonacci', options = ['─','┈','╌']))
+fibo3Width  = input.int(1, '', group = 'Structure Fibonacci', maxval = 5)
+fibo4Value  = input.float(1.27,  '', group = 'Structure Fibonacci')
+fibo4Color  = input.color(#ea0909,     '', group = 'Structure Fibonacci')
+fibo4Show   = input.bool(true,        '', group = 'Structure Fibonacci')
+fibo4Style  = getLineStyle(input.string('─', '', group = 'Structure Fibonacci', options = ['─','┈','╌']))
+fibo4Width  = input.int(1, '', group = 'Structure Fibonacci', maxval = 5)
+fibo5Value  = input.float(1.14,  '', group = 'Structure Fibonacci')
+fibo5Color  = input.color(#0dc52f,     '', group = 'Structure Fibonacci')
+fibo5Show   = input.bool(true,        '', group = 'Structure Fibonacci')
+fibo5Style  = getLineStyle(input.string('─', '', group = 'Structure Fibonacci', options = ['─','┈','╌']))
+fibo5Width  = input.int(1, '', group = 'Structure Fibonacci', maxval = 5)
+fibo6Value  = input.float(0.96,  '', group = 'Structure Fibonacci')
+fibo6Color  = input.color(#ffffff,     '', group = 'Structure Fibonacci')
+fibo6Show   = input.bool(true,        '', group = 'Structure Fibonacci')
+fibo6Style  = getLineStyle(input.string('─', '', group = 'Structure Fibonacci', options = ['─','┈','╌']))
+fibo6Width  = input.int(1, '', group = 'Structure Fibonacci', maxval = 5)
+fibo7Value  = input.float(0.9,   '', group = 'Structure Fibonacci')
+fibo7Color  = input.color(#109f00,     '', group = 'Structure Fibonacci')
+fibo7Show   = input.bool(true,        '', group = 'Structure Fibonacci')
+fibo7Style  = getLineStyle(input.string('─', '', group = 'Structure Fibonacci', options = ['─','┈','╌']))
+fibo7Width  = input.int(1, '', group = 'Structure Fibonacci', maxval = 5)
+fibo8Value  = input.float(0.786, '', group = 'Structure Fibonacci')
+fibo8Color  = input.color(#ffffff,     '', group = 'Structure Fibonacci')
+fibo8Show   = input.bool(true,        '', group = 'Structure Fibonacci')
+fibo8Style  = getLineStyle(input.string('─', '', group = 'Structure Fibonacci', options = ['─','┈','╌']))
+fibo8Width  = input.int(1, '', group = 'Structure Fibonacci', maxval = 5)
+fibo9Value  = input.float(0.707, '', group = 'Structure Fibonacci')
+fibo9Color  = input.color(#00cc29,     '', group = 'Structure Fibonacci')
+fibo9Show   = input.bool(true,        '', group = 'Structure Fibonacci')
+fibo9Style  = getLineStyle(input.string('─', '', group = 'Structure Fibonacci', options = ['─','┈','╌']))
+fibo9Width  = input.int(1, '', group = 'Structure Fibonacci', maxval = 5)
+fibo10Value = input.float(0.618, '', group = 'Structure Fibonacci')
+fibo10Color = input.color(#ffffff,     '', group = 'Structure Fibonacci')
+fibo10Show  = input.bool(true,        '', group = 'Structure Fibonacci')
+fibo10Style = getLineStyle(input.string('─', '', group = 'Structure Fibonacci', options = ['─','┈','╌']))
+fibo10Width = input.int(1, '', group = 'Structure Fibonacci', maxval = 5)
+fibo11Value = input.float(0.52,  '', group = 'Structure Fibonacci')
+fibo11Color = input.color(#00e5ff,     '', group = 'Structure Fibonacci')
+fibo11Show  = input.bool(true,        '', group = 'Structure Fibonacci')
+fibo11Style = getLineStyle(input.string('─', '', group = 'Structure Fibonacci', options = ['─','┈','╌']))
+fibo11Width = input.int(1, '', group = 'Structure Fibonacci', maxval = 5)
+fibo12Value = input.float(0.47,  '', group = 'Structure Fibonacci')
+fibo12Color = input.color(#ffffff,     '', group = 'Structure Fibonacci')
+fibo12Show  = input.bool(true,        '', group = 'Structure Fibonacci')
+fibo12Style = getLineStyle(input.string('─', '', group = 'Structure Fibonacci', options = ['─','┈','╌']))
+fibo12Width = input.int(1, '', group = 'Structure Fibonacci', maxval = 5)
+fibo13Value = input.float(0.44,  '', group = 'Structure Fibonacci')
+fibo13Color = input.color(#ffffff,     '', group = 'Structure Fibonacci')
+fibo13Show  = input.bool(true,        '', group = 'Structure Fibonacci')
+fibo13Style = getLineStyle(input.string('─', '', group = 'Structure Fibonacci', options = ['─','┈','╌']))
+fibo13Width = input.int(1, '', group = 'Structure Fibonacci', maxval = 5)
+fibo14Value = input.float(0.382, '', group = 'Structure Fibonacci')
+fibo14Color = input.color(#ff8400,     '', group = 'Structure Fibonacci')
+fibo14Show  = input.bool(true,        '', group = 'Structure Fibonacci')
+fibo14Style = getLineStyle(input.string('─', '', group = 'Structure Fibonacci', options = ['─','┈','╌']))
+fibo14Width = input.int(1, '', group = 'Structure Fibonacci', maxval = 5)
+fibo15Value = input.float(0.34,  '', group = 'Structure Fibonacci')
+fibo15Color = input.color(#ffffff,     '', group = 'Structure Fibonacci')
+fibo15Show  = input.bool(true,        '', group = 'Structure Fibonacci')
+fibo15Style = getLineStyle(input.string('─', '', group = 'Structure Fibonacci', options = ['─','┈','╌']))
+fibo15Width = input.int(1, '', group = 'Structure Fibonacci', maxval = 5)
+fibo16Value = input.float(0.285, '', group = 'Structure Fibonacci')
+fibo16Color = input.color(#ff0303,     '', group = 'Structure Fibonacci')
+fibo16Show  = input.bool(true,        '', group = 'Structure Fibonacci')
+fibo16Style = getLineStyle(input.string('─', '', group = 'Structure Fibonacci', options = ['─','┈','╌']))
+fibo16Width = input.int(1, '', group = 'Structure Fibonacci', maxval = 5)
+fibo17Value = input.float(0.27,  '', group = 'Structure Fibonacci')
+fibo17Color = input.color(#ffffff,     '', group = 'Structure Fibonacci')
+fibo17Show  = input.bool(true,        '', group = 'Structure Fibonacci')
+fibo17Style = getLineStyle(input.string('─', '', group = 'Structure Fibonacci', options = ['─','┈','╌']))
+fibo17Width = input.int(1, '', group = 'Structure Fibonacci', maxval = 5)
+fibo18Value = input.float(0.236, '', group = 'Structure Fibonacci')
+fibo18Color = input.color(#ffffff,     '', group = 'Structure Fibonacci')
+fibo18Show  = input.bool(true,        '', group = 'Structure Fibonacci')
+fibo18Style = getLineStyle(input.string('─', '', group = 'Structure Fibonacci', options = ['─','┈','╌']))
+fibo18Width = input.int(1, '', group = 'Structure Fibonacci', maxval = 5)
+fibo19Value = input.float(0.162, '', group = 'Structure Fibonacci')
+fibo19Color = input.color(#f6ff00,     '', group = 'Structure Fibonacci')
+fibo19Show  = input.bool(true,        '', group = 'Structure Fibonacci')
+fibo19Style = getLineStyle(input.string('─', '', group = 'Structure Fibonacci', options = ['─','┈','╌']))
+fibo19Width = input.int(1, '', group = 'Structure Fibonacci', maxval = 5)
+fibo20Value = input.float(0.08,  '', group = 'Structure Fibonacci')
+fibo20Color = input.color(#ffffff,     '', group = 'Structure Fibonacci')
+fibo20Show  = input.bool(true,        '', group = 'Structure Fibonacci')
+fibo20Style = getLineStyle(input.string('─', '', group = 'Structure Fibonacci', options = ['─','┈','╌']))
+fibo20Width = input.int(1, '', group = 'Structure Fibonacci', maxval = 5)
+fibo21Value = input.float(0.036, '', group = 'Structure Fibonacci')
+fibo21Color = input.color(#81c784,     '', group = 'Structure Fibonacci')
+fibo21Show  = input.bool(true,        '', group = 'Structure Fibonacci')
+fibo21Style = getLineStyle(input.string('─', '', group = 'Structure Fibonacci', options = ['─','┈','╌']))
+fibo21Width = input.int(1, '', group = 'Structure Fibonacci', maxval = 5)
+fibo22Value = input.float(-0.27, '', group = 'Structure Fibonacci')
+fibo22Color = input.color(#64b5f6,     '', group = 'Structure Fibonacci')
+fibo22Show  = input.bool(true,        '', group = 'Structure Fibonacci')
+fibo22Style = getLineStyle(input.string('─', '', group = 'Structure Fibonacci', options = ['─','┈','╌']))
+fibo22Width = input.int(1, '', group = 'Structure Fibonacci', maxval = 5)
 
 var _fvArr  = array.from(fibo1Value,fibo2Value,fibo3Value,fibo4Value,fibo5Value,fibo6Value,fibo7Value,fibo8Value,fibo9Value,fibo10Value,fibo11Value,fibo12Value,fibo13Value,fibo14Value,fibo15Value,fibo16Value,fibo17Value,fibo18Value,fibo19Value,fibo20Value,fibo21Value,fibo22Value)
 if barstate.isfirst and str.trim(fiboCustomLevels) != ''
@@ -487,12 +338,8 @@ var _fsArr  = array.from(fibo1Show,fibo2Show,fibo3Show,fibo4Show,fibo5Show,fibo6
 var _fstArr = array.from(fibo1Style,fibo2Style,fibo3Style,fibo4Style,fibo5Style,fibo6Style,fibo7Style,fibo8Style,fibo9Style,fibo10Style,fibo11Style,fibo12Style,fibo13Style,fibo14Style,fibo15Style,fibo16Style,fibo17Style,fibo18Style,fibo19Style,fibo20Style,fibo21Style,fibo22Style)
 var _fwArr  = array.from(fibo1Width,fibo2Width,fibo3Width,fibo4Width,fibo5Width,fibo6Width,fibo7Width,fibo8Width,fibo9Width,fibo10Width,fibo11Width,fibo12Width,fibo13Width,fibo14Width,fibo15Width,fibo16Width,fibo17Width,fibo18Width,fibo19Width,fibo20Width,fibo21Width,fibo22Width)
 
-// ═══════════════════════════════════════════════════════════════
-//                    DOMINANCE / SYMBOL INPUTS
-// ═══════════════════════════════════════════════════════════════
-domLookback = input.int(20, 'Dominance Lookback', group = 'Dominance Engine', minval = 5, maxval = 500)
-liqDecay    = input.float(0.5, 'Liq Memory Decay', group = 'Dominance Engine', minval = 0.0, maxval = 1.0, step = 0.05,
-     tooltip = 'اثر سوییپ لیکوییدیتی روی Bias تا چند کندل می‌ماند. ۱ = رفتار قبلی (محو فوری)')
+domLookback = input.int(20, 'Dominance Lookback', group = 'Dominance Engine', maxval = 500)
+liqDecay    = input.float(0.5, 'Liq Memory Decay', group = 'Dominance Engine', maxval = 1.0)
 
 symTotal   = input.symbol('CRYPTOCAP:TOTAL',   'TOTAL',   group = 'Crypto Symbols')
 symTotal2  = input.symbol('CRYPTOCAP:TOTAL2',  'TOTAL2',  group = 'Crypto Symbols')
@@ -507,12 +354,6 @@ ticker1TFCustom = input.timeframe('5',   'Time 1 • TF' , display = display.non
 ticker2TFCustom = input.timeframe('15',  'Time 2 • TF' , display = display.none)
 ticker3TFCustom = input.timeframe('60',  'Time 3 • TF' , display = display.none)
 ticker4TFCustom = input.timeframe('240', 'Time 4 • TF' , display = display.none)
-
-// ═══════════════════════════════════════════════════════════════════════════════
-//                       کتابخانهٔ توابع کمکی
-//   نکته: این توابع هیچ متغیر mutable گلوبالی را نمی‌خوانند (فقط ورودی، سری OHLC کانتکست و ورودی‌های ثابت)
-//   و بتوانند داخل کانتکست request.security اجرا شوند.
-// ═══════════════════════════════════════════════════════════════════════════════
 
 getTFLabel(string tf) =>
     string _t = tf == '' ? timeframe.period : tf
@@ -536,14 +377,6 @@ f_clampDrawIdx(int _idx) =>
 
 _norm(v) => (v - 0.5) * 2.0
 
-// ═══════════════════════════════════════════════════════════════════════════════
-//   f_stepStructure() — موتور یکپارچه و O(1) شکست ساختار SMC و لنگر دقیق فیبوناچی
-//   • مشترک بین چارت و هر ۴ تایم‌فریم جدول (بدون متغیر global قابل‌تغییر و بدون حلقه ۵۰۰تایی)
-//   • در هر کندل دقیق‌ترین Strong Swing (لنگر 1.0) و Live Extreme (لنگر 0.0) را حفظ می‌کند
-//   • brkEvent: 0=هیچ | 1=Bear BOS | -1=Bear CHoCH | 2=Bull BOS | -2=Bull CHoCH | 3=Init Bull | -3=Init Bear
-//   • sweepEvent: 0=هیچ | 1=سوییپ سقف | -1=سوییپ کف (شدو بیرون، close داخل)
-//   • idmSwEvt: 0=هیچ | 1=جاروی IDM نزولی (تأیید کف) | -1=جاروی IDM صعودی (تأیید سقف)
-// ═══════════════════════════════════════════════════════════════════════════════
 f_stepStructure(
      float _atr, bool _disp, float _rv, float _imp,
      simple int _pivL, simple int _pivR,
@@ -562,9 +395,7 @@ f_stepStructure(
     float _dnSrc = isStructBodyCandleBreak ? close : _lo
     float _minPbFrac = _pbPct / 100.0
 
-    // ── وضعیت پایدار این کانتکست (0=بدون ساختار، 1=نزولی، 2=صعودی)
     var int   _sDir       = 0
-    // ردیاب پیوت‌های اولیه پیش از اولین شکست معتبر
     var float _initH      = na
     var int   _initHi     = 0
     var float _initLowH   = na
@@ -591,7 +422,6 @@ f_stepStructure(
     var int   _initRetrLi = 0
     var float _initRetrLB = na
 
-    // ردیاب دقیق Dealing Range فعال (O(1) بدون محدودیت طول لگ)
     var float _strongP      = na
     var int   _strongIdx    = 0
     var float _strongBody   = na
@@ -616,7 +446,6 @@ f_stepStructure(
     var int   _postRetrIdx  = 0
     var float _postRetrBody = na
 
-    // ردیاب دقیقِ اکستریم مخالفِ پس از _legIdx (برای دقت ۱۰۰٪ لنگر 0.0 حتی وقتی CHoCH قبلاً سوییپ شده باشد)
     var float _slOpp        = na
     var int   _slOppIdx     = 0
     var float _slOppBar     = na
@@ -625,7 +454,6 @@ f_stepStructure(
     var int   _slBackIdx    = 0
     var float _slBackBody   = na
 
-    // ردیاب واقعی Inducement (IDM) چندکندلی در طول ایمپالس
     var float _idmP         = na
     var int   _idmIdx       = 0
 
@@ -637,7 +465,6 @@ f_stepStructure(
     int   _idmSwEvt   = 0
     float _idmSwPrice = na
 
-    // قدرت شکست نسبت به سطح فعال (هم برای Break Quality و هم Bias)
     float _upRef = _sDir == 2 ? (_weakConf ? _bosTgt : _legP) : _sDir == 1 ? _strongP : _initH
     float _dnRef = _sDir == 1 ? (_weakConf ? _bosTgt : _legP) : _sDir == 2 ? _strongP : _initL
     float _upStr = not na(_upRef) ? f_safeDiv(math.max(0.0, _upSrc - _upRef), _atr) * math.min(_rv, 2.0) * math.min(_imp, 2.0) : 0.0
@@ -648,7 +475,6 @@ f_stepStructure(
     bool _dnOk  = not _useBqFilt   or _dnStr >= breakQualityThresh
 
     if _sDir == 0
-        // به‌روزرسانی ردیاب بین آخرین پیوت تأییدشده و کندل فعلی
         if not na(_initH)
             if _lo <= _initLowH
                 _initLowH := _lo
@@ -890,7 +716,6 @@ f_stepStructure(
             _slBackBody := _bLo
 
     else if _sDir == 2
-        // ── روند صعودی فعال: strongP = Strong Low (1.0)، legP = Live High (0.0)
         bool _chochDn = _dnSrc < _strongP and bar_index > _strongIdx and _bosOk and _dnOk
         bool _bosUp   = _weakConf and _upSrc > _bosTgt and bar_index > _bosTgtIdx and _bosOk and _upOk
         bool _prefDn  = _chochDn and (not _bosUp or close < open or (close == open and _dnStr >= _upStr))
@@ -1032,11 +857,9 @@ f_stepStructure(
                 _slOppBody := math.min(_slOppBody, _bLo)
             if not _weakConf
                 if _hi >= _legP
-                    // ارتقای آخرین پولبک معتبر به سطح زندهٔ Inducement (IDM)
                     if _hi > _legP and _pbIdx > _legIdx and _pbP < _legBarOpp
                         _idmP   := _pbP
                         _idmIdx := _pbIdx
-                    // محافظ کندل بیرونی (اگر هم‌زمان کف IDM را هم جارو کرده باشد، سطح کهنه پاک می‌شود)
                     if not na(_idmP) and _lo < _idmP
                         _idmP   := na
                         _idmIdx := 0
@@ -1149,7 +972,6 @@ f_stepStructure(
                 _pbBody := math.min(_pbBody, _bLo)
 
     else
-        // ── روند نزولی فعال: strongP = Strong High (1.0)، legP = Live Low (0.0)
         bool _chochUp = _upSrc > _strongP and bar_index > _strongIdx and _bosOk and _upOk
         bool _bosDn   = _weakConf and _dnSrc < _bosTgt and bar_index > _bosTgtIdx and _bosOk and _dnOk
         bool _prefUp  = _chochUp and (not _bosDn or close > open or (close == open and _upStr >= _dnStr))
@@ -1291,7 +1113,6 @@ f_stepStructure(
                 _slOppBody := math.max(_slOppBody, _bHi)
             if not _weakConf
                 if _lo <= _legP
-                    // ارتقای آخرین پولبک معتبر نزولی به سطح زندهٔ Inducement (IDM)
                     if _lo < _legP and _pbIdx > _legIdx and _pbP > _legBarOpp
                         _idmP   := _pbP
                         _idmIdx := _pbIdx
@@ -1409,11 +1230,6 @@ f_stepStructure(
     float _idmOutP = _weakConf ? float(na) : _idmP
     [_sDir, _strongP, _strongIdx, _legP, _legIdx, _strongBody, _legBody, _weakConf, _bosTgt, _bosTgtIdx, _brkEvent, _brkFromIdx, _brkPrice, _sweepEvt, _sweepPrice, _upStr, _dnStr, _idmOutP, _idmIdx, _idmSwEvt, _idmSwPrice]
 
-// ═══════════════════════════════════════════════════════════════════════════════
-//   f_stepAtrZigZag() — زیگزاگ نوسان‌محور (Directional Change) با تأیید بدون ری‌پینت
-//   • سوئینگ سقف فقط پس از ریزش >= mult × ATR و سوئینگ کف پس از رشد >= mult × ATR تأیید می‌شود
-//   • _newConf: 0=هیچ | 1=سقف جدید تأیید شد | -1=کف جدید تأیید شد (دقیقاً روی کندل تأیید)
-// ═══════════════════════════════════════════════════════════════════════════════
 f_stepAtrZigZag(float _atr, simple float _mult) =>
     float _th  = (not na(_atr) and _atr > 0.0) ? _atr * _mult : 0.0
     float _bHi = math.max(open, close)
@@ -1531,10 +1347,6 @@ f_stepAtrZigZag(float _atr, simple float _mult) =>
 
     [_dir, _lastConf, _confH, _confHi, _confHB, _confL, _confLi, _confLB, _extP, _extIdx, _extBody, _newConf]
 
-// ═══════════════════════════════════════════════════════════════════════════════
-//   f_stepInternalStructure() — ساختار داخلی سریع (iBOS / iCHoCH) داخل رنج Swing
-//   • سبک LuxAlgo SMC: حتی هنگام پولبک/رنج داخل Dealing Range اصلی، شکست‌های ورود را می‌دهد
-// ═══════════════════════════════════════════════════════════════════════════════
 f_stepInternalStructure(float _atr, simple int _len, simple float _minAtr) =>
     float _ph    = ta.pivothigh(high, _len, _len)
     float _pl    = ta.pivotlow(low,   _len, _len)
@@ -1582,7 +1394,6 @@ f_stepInternalStructure(float _atr, simple int _len, simple float _minAtr) =>
 
     [_iDir, _evt, _fromIdx, _brkP]
 
-// نگاشت دقیقِ زمان کندل HTF به بارِ چارت (یافتن دقیق‌ترین شدوی سقف/کف داخل همان کندل HTF)
 f_findHtfAnchorBar(int _targetT, int _htfMs, bool _findHigh) =>
     int _res = na
     if not na(_targetT) and _htfMs > 0
@@ -1590,8 +1401,6 @@ f_findHtfAnchorBar(int _targetT, int _htfMs, bool _findHigh) =>
         int _endT = _targetT + _htfMs
         bool _found = false
         float _best = na
-        // If the HTF candle starts outside accessible chart history, its actual
-        // extremum cannot be located reliably; do not fabricate an anchor.
         if not na(time[_lim]) and _targetT >= time[_lim]
             for _k = 0 to _lim
                 int _tk = time[_k]
@@ -1605,15 +1414,6 @@ f_findHtfAnchorBar(int _targetT, int _htfMs, bool _findHigh) =>
                     break
     _res
 
-// ═══════════════════════════════════════════════════════════════
-//   قواعد ماکرو — تنها یک‌بار تعریف می‌شوند (ضدّ ناهماهنگی)
-// ═══════════════════════════════════════════════════════════════
-// ── قواعد ۸ حالتهٔ طلا (کاملاً مجزا و هم‌راستا با اقتصاد کلان):
-//    • RiskOff   : VIX↑ و (DXY↑ یا US10Y↓)  ← شامل قوی‌ترین حالت صعودی طلا (DXY↓ + US10Y↓ + VIX↑)
-//    • Inflation : VIX↑ و DXY↓ و US10Y↑     ← ترس تورمی / رکود تورمی
-//    • Dollar↓   : DXY↓ و US10Y↓ و VIX↓     ← تضعیف خالص دلار و بازدهی
-//    • TightUSD  : DXY↑ و US10Y↑ و VIX↓     ← دلار و بازدهی قوی بدون ترس (نزولی برای طلا)
-//    • Neutral   : (DXY↓, US10Y↑, VIX↓) یا (DXY↑, US10Y↓, VIX↓)
 f_goldRiskOff(bool _dxyUp, bool _y10Up, bool _vixUp)    => _vixUp and (_dxyUp or not _y10Up)
 f_goldInflation(bool _dxyUp, bool _y10Up, bool _vixUp)  => _vixUp and not _dxyUp and _y10Up
 f_goldDollarWeak(bool _dxyUp, bool _y10Up, bool _vixUp) => not _dxyUp and not _y10Up and not _vixUp
@@ -1661,29 +1461,26 @@ f_macroAllowShort(bool _isGold, bool _dxyUp, bool _y10Up, bool _vixUp, bool _tot
     if _isGold
         _res := f_goldTightUsd(_dxyUp, _y10Up, _vixUp)
     else
-        // (الف) بازار ریزشی و سرمایه به استیبل ⇒ Short
-        // (ب) آلت‌کوین: BTC.D بالا و TOTAL2 (آلت‌ها) ضعیف ⇒ آلت‌ها عقب‌اند ⇒ Short آلت
         _res := (not _totUp and _usdtUp) or (not _isBtcSym and _btcUp and not _tot2Up)
     _res
 
-// ── امتیاز ماکرو [0..1] هم‌راستا با رژیم و نوع نماد (BTC در برابر آلت؛ طلا با US10Y)
 f_macroFactor(bool _isGold, bool _isBtcSym, bool _ga1, bool _ga2, bool _ga3, bool _ca1, bool _ca2, bool _ca3, bool _ca4) =>
     float _mf = 0.50
     if _isGold
         if _ga3 and not _ga1 and not _ga2
-            _mf := 0.90     // RiskOff خالص (DXY↓, US10Y↓, VIX↑)
+            _mf := 0.90
         else if _ga3 and _ga1
-            _mf := 0.78     // RiskOff پناهگاه امن (DXY↑, VIX↑)
+            _mf := 0.78
         else if f_goldInflation(_ga1, _ga2, _ga3)
-            _mf := 0.75     // Inflation (DXY↓, US10Y↑, VIX↑)
+            _mf := 0.75
         else if f_goldDollarWeak(_ga1, _ga2, _ga3)
-            _mf := 0.70     // Dollar↓ (DXY↓, US10Y↓, VIX↓)
+            _mf := 0.70
         else if f_goldTightUsd(_ga1, _ga2, _ga3)
-            _mf := 0.15     // TightUSD (DXY↑, US10Y↑, VIX↓)
+            _mf := 0.15
         else if _ga1 and not _ga2 and not _ga3
-            _mf := 0.45     // Neutral با شیب خفیف دلار
+            _mf := 0.45
         else
-            _mf := 0.55     // Neutral با شیب خفیف ضعف دلار
+            _mf := 0.55
     else
         bool _isAlt = _ca1 and _ca4 and not _ca2 and not _ca3
         bool _isBtc = _ca1 and _ca2 and not _ca3 and not _isAlt
@@ -1701,10 +1498,6 @@ f_macroFactor(bool _isGold, bool _isBtcSym, bool _ga1, bool _ga2, bool _ga3, boo
             _mf := 0.35
     _mf
 
-// ═══════════════════════════════════════════════════════════════
-//   محاسبهٔ بخش تکنیکال Bias (خالص OHLCV — بدون EMA تکراری و بدون ماکرو)
-//   جداسازی باعث حذف تأخیر مضاعف [1]+[1] در ستون‌های TF می‌شود
-// ═══════════════════════════════════════════════════════════════
 f_computeTechRaw(int _sd, bool _rHH, bool _rHL, bool _rLL, bool _rLH,
                  bool _eb, bool _eber, bool _isGold,
                  bool _dispBull, bool _dispBear, float _dratio,
@@ -1716,7 +1509,6 @@ f_computeTechRaw(int _sd, bool _rHH, bool _rHL, bool _rLL, bool _rLH,
     bool _ecb    = _eb   and _sb_b
     bool _ecbr   = _eber and _sbr_b
 
-    // ── حافظهٔ لیکوییدیتی روی کندل‌های خودِ همین کانتکست (سوییپ هم‌زمان سقف/کف = خنثی)
     var float _liqMem = 0.5
     float _liqInst = (_lsl and _lsh) ? 0.5 : _lsl ? 0.85 : _lsh ? 0.15 : 0.5
     _liqMem := (_lsl != _lsh) ? _liqInst : _liqMem + (0.5 - _liqMem) * liqDecay
@@ -1733,7 +1525,6 @@ f_computeTechRaw(int _sd, bool _rHH, bool _rHL, bool _rLL, bool _rLH,
         _techRaw := _norm(_sf)*0.22 + _norm(_emf)*0.18 + _norm(_liqMem)*0.16 + _norm(_fvgf)*0.12 + _norm(_df)*0.10 + _norm(_bqf)*0.07
     _techRaw
 
-// ترکیب بخش تکنیکال با امتیاز ماکروی همان تایم‌فریم → [Long%, Short%]
 f_finalizeBias(float _techRaw, bool _isGold, bool _isBtcSym,
                bool _ga1, bool _ga2, bool _ga3, bool _ca1, bool _ca2, bool _ca3, bool _ca4) =>
     float _lbOut = na
@@ -1746,12 +1537,7 @@ f_finalizeBias(float _techRaw, bool _isGold, bool _isBtcSym,
         _sbOut    := 100.0 - _lbOut
     [_lbOut, _sbOut]
 
-// ═══════════════════════════════════════════════════════════════
-//   f_tfState() — وضعیت خالص OHLCV هر تایم‌فریم (بدون ماکرو و بدون global mutable)
-//   خروجی با آفست [1] برگردانده می‌شود تا همراه lookahead تطبیقی ری‌پینت نداشته باشد
-// ═══════════════════════════════════════════════════════════════
 f_tfState() =>
-    // ── پیوت‌ها و فلگ‌های چرخشی این کانتکست
     _swH = ta.pivothigh(high, structLookback, structLookback)
     _swL = ta.pivotlow(low,   structLookback, structLookback)
     var float _gH = na
@@ -1769,7 +1555,6 @@ f_tfState() =>
         _rLL := not na(_gL) and _swL < _gL
         _gL  := _swL
 
-    // ── ساختار (فراخوانی موتور یکپارچه و O(1) — هم‌تراز ۱۰۰٪ با چارت)
     _atr    = ta.atr(atrLen)
     _bodySz = math.abs(close - open)
     _disp   = not na(_atr) and _atr > 0.0 and _bodySz > _atr * displacementMult
@@ -1786,7 +1571,6 @@ f_tfState() =>
          _effSwPivL, _effSwPivR, _effSwPbBars, _effSwPbPct, _effSwPbAtr,
          _effSwIsPivot, _effIdmOn, _effSweepShift, useDisplacementFilter, useBreakQuality)
 
-    // ── FVG
     _fvgEma  = ta.ema(close, 50)
     _fvgBody = math.abs(close[1] - open[1])
     _fvgOk   = not na(_atr) and _atr > 0.0 and _fvgBody > _atr * 1.2
@@ -1797,13 +1581,11 @@ f_tfState() =>
     _fvgTt   = _fvgBc + _fvgSc
     _fvgF    = _fvgTt > 0 ? _fvgBc / (_fvgTt * 1.0) : 0.5
 
-    // ── لیکوییدیتی
     _h10 = ta.highest(high, eqLen)
     _l10 = ta.lowest(low,   eqLen)
     _lsh = high > _h10[1] and close < _h10[1]
     _lsl = low  < _l10[1] and close > _l10[1]
 
-    // ── روند / اعتماد
     _sbT   = _sDir == 2
     _sbrT  = _sDir == 1
     _sbsT  = _sbT  and _rHH and _rHL
@@ -1854,19 +1636,14 @@ f_tfState() =>
         _tcC = ((_lsl or _lsh) ? 15.0 : 0.0) + ((_dispB or _dispS) ? 12.0 : 0.0)
         _conf := math.max(0.0, math.min(100.0, math.round(35.0 + _tcC * 0.8)))
 
-    // ── بخش خالص OHLCV برای Bias و شمارش هم‌راستایی (ماکرو در کانتکست چارت اضافه می‌شود)
     float _techRaw = f_computeTechRaw(_sDir, _rHH, _rHL, _rLL, _rLH, _eb, _eSr, isGoldMode,
          _dispB, _dispS, _dRatio, _lsh, _lsl, _fvgF, _upStr, _dnStr)
 
     int _alLBase = ((_trend == "Bull" or _sbsT) ? 1 : 0) + (_lsl ? 1 : 0) + (_dispB ? 1 : 0)
     int _alSBase = ((_trend == "Bear" or _sbrsT) ? 1 : 0) + (_lsh ? 1 : 0) + (_dispS ? 1 : 0)
 
-    // خروجی با آفست [1] — بدون تأخیر مضاعف روی ماکرو
     [_trend[1], math.round(_conf[1]), _techRaw[1], _alLBase[1], _alSBase[1]]
 
-// ═══════════════════════════════════════════════════════════════
-//   f_htfSwingState() — خروجی Dealing Range تایم‌فریم بالاتر برای قفل فیبوناچی (ضد ری‌پینت)
-// ═══════════════════════════════════════════════════════════════
 f_htfSwingState() =>
     _hAtr  = ta.atr(atrLen)
     _hBody = math.abs(close - open)
@@ -1893,9 +1670,6 @@ f_htfSwingState() =>
         _hPrevLi := _hLi
     [_hDir[1], _hSP[1], _hLP[1], _hSB[1], _hLB[1], _hWC[1], _hBT[1], _hStrongT[1], _hLegT[1]]
 
-// ═══════════════════════════════════════════════════════════════
-//                    PRE-CALCULATIONS (CHART)
-// ═══════════════════════════════════════════════════════════════
 atrValue      = ta.atr(atrLen)
 _atrBase50 = ta.sma(atrValue, 50)
 _atrRatio  = not na(atrValue) and atrValue > 0.0 and not na(_atrBase50) and _atrBase50 > 0.0 ? atrValue / _atrBase50 : 1.0
@@ -1904,17 +1678,11 @@ highest10     = ta.highest(high, eqLen)
 lowest10      = ta.lowest(low,   eqLen)
 _barConfirmed = not confirmOnClose or barstate.isconfirmed
 
-// ═══════════════════════════════════════════════════════════════
-//                    DISPLACEMENT
-// ═══════════════════════════════════════════════════════════════
 isDisplacement = not na(atrValue) and atrValue > 0.0 and math.abs(close - open) > atrValue * displacementMult
 dispIsBullish  = isDisplacement and close > open
 dispIsBearish  = isDisplacement and close < open
 dispRatio      = math.round(f_safeDiv(math.abs(close - open), atrValue), 2)
 
-// ═══════════════════════════════════════════════════════════════
-//                    LIQUIDITY
-// ═══════════════════════════════════════════════════════════════
 isEqualHigh  = not na(high[1]) and high[1] > 0.0 and f_safeDiv(math.abs(high - high[1]), high[1]) <= eqHighTolerance and high >= highest10[1]
 isEqualLow   = not na(low[1])  and low[1]  > 0.0 and f_safeDiv(math.abs(low  - low[1]),  low[1])  <= eqHighTolerance and low  <= lowest10[1]
 liqSweepHigh = high > highest10[1] and close < highest10[1]
@@ -1964,9 +1732,6 @@ while _li < array.size(liqBoxes)
         box.set_right(_b, bar_index)
         _li += 1
 
-// ═══════════════════════════════════════════════════════════════
-//                    FVG ENGINE  (بدون محاسبهٔ تکراری EMA)
-// ═══════════════════════════════════════════════════════════════
 _fvgEma      = ta.ema(close, 50)
 _fvgBodySize = math.abs(close[1] - open[1])
 _fvgHasBody  = not na(atrValue) and atrValue > 0.0 and _fvgBodySize > atrValue * 1.2
@@ -2009,9 +1774,6 @@ while array.size(fvgBoxes) > fvgHistoryNbr
     array.remove(fvgTypes, 0)
     array.remove(fvgState, 0)
 
-// ═══════════════════════════════════════════════════════════════
-//                    PIVOT TRACKING (CHART)
-// ═══════════════════════════════════════════════════════════════
 _swH = ta.pivothigh(high, structLookback, structLookback)
 _swL = ta.pivotlow(low,   structLookback, structLookback)
 
@@ -2031,9 +1793,6 @@ if not na(_swL)
     _rollingLL := not na(_gLastLow) and _swL < _gLastLow
     _gLastLow  := _swL
 
-// ═══════════════════════════════════════════════════════════════
-//                    STRUCTURE ENGINE (CHART)
-// ═══════════════════════════════════════════════════════════════
 var array<line>  structureLines  = array.new_line(0)
 var array<label> structureLabels = array.new_label(0)
 var array<line>  internalLines   = array.new_line(0)
@@ -2048,7 +1807,7 @@ var label        idmLiveLabel    = na
 
 var float structureHigh           = na
 var float structureLow            = na
-var int   structureDirection      = 0    // 0 = بدون ساختار | 1 = نزولی | 2 = صعودی
+var int   structureDirection      = 0
 var line  structureHighLine       = na
 var line  structureLowLine        = na
 var label structureHighLabel      = na
@@ -2064,7 +1823,6 @@ var int   lastFibA0Idx            = -1
 var int   lastFibDir              = -1
 var bool  lastFibConf             = false
 
-// وضعیت آخرین ساق تأییدشده (برای حالت Confirmed Swings Only فیبوناچی)
 var int   _confFibDir     = 0
 var float _confStrongP    = na
 var int   _confStrongIdx  = 0
@@ -2073,10 +1831,9 @@ var float _confWeakP      = na
 var int   _confWeakIdx    = 0
 var float _confWeakBody   = na
 
-// ردیاب متناوب پیوت‌های اصلی با پشتیبانی از طول نامتقارن (Left / Right)
 _zzPh = ta.pivothigh(high, _effSwPivL, _effSwPivR)
 _zzPl = ta.pivotlow(low,   _effSwPivL, _effSwPivR)
-var int   _zzDir      = 0     // 2 = آخرین پیوت سقف (لگ صعودی) | 1 = آخرین پیوت کف (لگ نزولی)
+var int   _zzDir      = 0
 var float _zzHigh     = na
 var int   _zzHighIdx  = 0
 var float _zzHighBody = na
@@ -2121,29 +1878,24 @@ if not na(_zzPh) or not na(_zzPl)
             _zzLowIdx   := _zzBar
             _zzLowBody  := _zzBLo
 
-// محاسبهٔ بدون شرط ta.sma برای حذف هشدار کامپایلر و برابری کامل با f_tfState
 bosValid    = not useDisplacementFilter or isDisplacement
 _chartVol20 = ta.sma(volume, 20)
 _relVol     = na(volume) or na(_chartVol20) or _chartVol20 <= 0.0 ? 1.0 : volume / _chartVol20
 _impulse    = f_safeDiv(math.abs(close - open), atrValue)
 
-// ── ۱) اجرای موتور اصلی (Swing) هم‌تراز ۱۰۰٪ با ۴ تایم‌فریم جدول
 [_cDir, _cStrongP, _cStrongIdx, _cLegP, _cLegIdx, _cStrongBody, _cLegBody, _cWeakConf, _cBosTgt, _cBosTgtIdx, _cBrkEvent, _cBrkFromIdx, _cBrkPrice, _cSweepEvt, _cSweepPrice, breakUpStrength, breakDnStrength, _cIdmP, _cIdmIdx, _cIdmSwEvt, _cIdmSwPrice] = f_stepStructure(
      atrValue, isDisplacement, _relVol, _impulse,
      _effSwPivL, _effSwPivR, _effSwPbBars, _effSwPbPct, _effSwPbAtr,
      _effSwIsPivot, _effIdmOn, _effSweepShift, useDisplacementFilter, useBreakQuality)
 
-// ── ۲) اجرای موتور داخلی (Internal: iBOS / iCHoCH) — فعال حتی داخل رنج Swing
 [_, _iBrkEvent, _iBrkFromIdx, _iBrkPrice] = f_stepInternalStructure(atrValue, dualIntPivLen, dualIntMinAtr)
 _iBullEvt = _iBrkEvent == 2 or _iBrkEvent == -2 or _iBrkEvent == 3
 _iBearEvt = _iBrkEvent != 0 and not _iBullEvt
 _iBull5   = _iBullEvt or _iBullEvt[1] or _iBullEvt[2] or _iBullEvt[3] or _iBullEvt[4]
 _iBear5   = _iBearEvt or _iBearEvt[1] or _iBearEvt[2] or _iBearEvt[3] or _iBearEvt[4]
 
-// ── ۳) اجرای موتور ATR ZigZag (Directional Change) — فراخوانی بدون شرط
 [_azDir, _azLastConf, _azConfH, _azConfHi, _azConfHB, _azConfL, _azConfLi, _azConfLB, _azExtP, _azExtIdx, _azExtBody, _azNewConf] = f_stepAtrZigZag(atrValue, atrZzMult)
 
-// ── ۴) درخواست HTF برای قفل اختیاری فیبوناچی (confirmed HTF values; verify Replay/feed)
 _htfChartSec = timeframe.in_seconds()
 _htfSwSec    = timeframe.in_seconds(htfSwingTF)
 _laHtfSw     = _htfSwSec > _htfChartSec ? barmerge.lookahead_on : barmerge.lookahead_off
@@ -2164,9 +1916,6 @@ if _htfLockActive and not na(_htfDir) and _htfDir != 0
     if na(_htfLegT)
         _htfA0ChartIdx := na
         _prevHtfLT := na
-    // Search once per new HTF anchor (time/dir change). Retrying every bar when not found
-    // cannot help — the anchor only gets older vs the sliding search window — and would
-    // re-run the up-to-3000-bar scan on every bar.
     if not na(_htfStrongT) and (_dirChg or na(_prevHtfST) or _htfStrongT != _prevHtfST)
         _htfA1ChartIdx := f_findHtfAnchorBar(_htfStrongT, _htfMs, _htfDir == 1)
         _prevHtfST     := _htfStrongT
@@ -2183,7 +1932,6 @@ else if _cDir == 1
     structureHigh := _cStrongP
     structureLow  := _cLegP
 
-// ثبت اسنپ‌شات آخرین ساق تأییدشده برای حالت Confirmed Swings Only
 if _cWeakConf and _cDir != 0 and not na(_cStrongP) and not na(_cBosTgt)
     _confFibDir     := _cDir
     _confStrongP    := _cStrongP
@@ -2193,7 +1941,6 @@ if _cWeakConf and _cDir != 0 and not na(_cStrongP) and not na(_cBosTgt)
     _confWeakIdx    := _cBosTgtIdx
     _confWeakBody   := _cLegBody
 
-// ── امتیازدهی نهادی MSS ★ (کاملاً بدون ری‌پینت روی کندل شکست: Sweep + Displacement + FVG)
 var int _lastBullSwBar  = -99999
 var int _lastBearSwBar  = -99999
 var int _lastBullGapBar = -99999
@@ -2215,7 +1962,6 @@ if isBearishFVG or _rawBearGap
 bool _dispBullNow = _atrMss > 0.0 and ((close > open and (close - open) >= _atrMss * mssDispMult) or (bar_index >= 1 and close[1] > open[1] and (close[1] - open[1]) >= _atrMss * mssDispMult))
 bool _dispBearNow = _atrMss > 0.0 and ((close < open and (open - close) >= _atrMss * mssDispMult) or (bar_index >= 1 and close[1] < open[1] and (open[1] - close[1]) >= _atrMss * mssDispMult))
 
-// رسم خطوط دقیق Swing BOS / CHoCH / MSS ★ روی کندل شکست
 bool chartBullBos      = _cBrkEvent == 2 or _cBrkEvent == 3
 bool chartBearBos      = _cBrkEvent == 1 or _cBrkEvent == -3
 bool chartBullChoch    = _cBrkEvent == -2
@@ -2259,7 +2005,6 @@ if _cBrkEvent != 0 and not na(_cBrkPrice)
         array.push(structureLines,  line.new(_safeBrkX, _cBrkPrice, bar_index, _cBrkPrice, xloc = xloc.bar_index, extend = extend.none, color = _brkClr, style = _brkSty, width = _brkWdt))
         array.push(structureLabels, label.new(_midX, _cBrkPrice, text = _brkTxt, style = label.style_none, textcolor = _brkClr, size = _lblSz, tooltip = _tipStr))
 
-// ── رسم شکست‌های ساختار داخلی (Internal: iBOS / iCHoCH) با حذف تکراری روی سطح Swing
 if _effDualOn and _iBrkEvent != 0 and not na(_iBrkPrice)
     float _dupTol = math.max(syminfo.mintick * 2.0, _atrMss * 0.15)
     bool  _dupBrk = _cBrkEvent != 0 and not na(_cBrkPrice) and math.abs(_iBrkPrice - _cBrkPrice) <= _dupTol
@@ -2280,7 +2025,6 @@ if _effDualOn and _iBrkEvent != 0 and not na(_iBrkPrice)
         array.push(internalLines,  line.new(_iSafeX, _iBrkPrice, bar_index, _iBrkPrice, xloc = xloc.bar_index, extend = extend.none, color = _iClr, style = line.style_dashed, width = 1))
         array.push(internalLabels, label.new(_iMidX, _iBrkPrice, text = _iTxt, style = label.style_none, textcolor = _iClr, size = size.tiny))
 
-// نمایش علامت × برای سوییپ نقدینگی (شدویی که هدف BOS را زده اما close داخل برگشته)
 if showSweepMarks and _cSweepEvt != 0 and not na(_cSweepPrice)
     while array.size(sweepLabels) >= math.max(structHistoryNbr * 2, 10)
         label.delete(array.get(sweepLabels, 0))
@@ -2289,7 +2033,6 @@ if showSweepMarks and _cSweepEvt != 0 and not na(_cSweepPrice)
          style = _cSweepEvt == 1 ? label.style_label_down : label.style_label_up,
          color = color.new(sweepMarkColor, 100), textcolor = sweepMarkColor, size = size.small))
 
-// ── نمایش خط زندهٔ Inducement (IDM) و برچسب IDM ✓ هنگام جارو شدن
 if _effIdmOn and showIdmLine and _cDir != 0 and not _cWeakConf and not na(_cIdmP)
     int _idmSafeX = f_clampDrawIdx(_cIdmIdx)
     if na(idmLiveLine)
@@ -2315,7 +2058,6 @@ if _effIdmOn and showIdmMarks and _cIdmSwEvt != 0 and not na(_cIdmSwPrice)
          style = _cIdmSwEvt == 1 ? label.style_label_down : label.style_label_up,
          color = color.new(idmLineColor, 100), textcolor = idmLineColor, size = size.tiny))
 
-// ── نمایش لایهٔ ATR ZigZag و نقاط تأیید بدون ری‌پینت (●)
 if _effShowAtrZz and _azNewConf != 0 and not na(_azConfH) and not na(_azConfL)
     while array.size(atrZzLines) >= atrZzHistoryNbr
         line.delete(array.get(atrZzLines, 0))
@@ -2347,7 +2089,6 @@ else if not na(atrZzLiveLine)
     line.set_xy1(atrZzLiveLine, int(na), float(na))
     line.set_xy2(atrZzLiveLine, int(na), float(na))
 
-// ── انتخاب دقیق لنگرهای فعال فیبوناچی (1.0 = مبدأ / Strong ، 0.0 = انتها / Extreme)
 string _effFibMode = (_isProfAtrZz and fiboAnchorMode == 'Dealing Range (SMC)') ? 'ATR ZigZag (Volatility)' : fiboAnchorMode
 bool   _useBodyFib = fiboPriceSource == 'Body'
 int    fibDir      = 0
@@ -2444,11 +2185,6 @@ else if not _htfLockActive and _cDir != 0 and not na(_cStrongP) and not na(_cLeg
         fibA0Price := _cDir == 2 ? _hi : _lo
         fibTipConf := _cWeakConf
 
-// Anchor times: HTF mode uses the exact HTF swing times, so the diagonal guide needs no
-// chart-bar search and does not vanish when the leg is older than the chart window (the
-// old search-depth/aging check hid it on 1m charts). Chart-native modes map pivot bar
-// indices to times. The guide is missing only when exact anchor times are unknown;
-// horizontal levels still draw from the clamped start either way.
 if not _htfLockActive and fibDir != 0
     fibA1Time := fibA1Idx >= 0 and fibA1Idx <= bar_index and bar_index - fibA1Idx <= ANCHOR_SEARCH_BARS ? time[bar_index - fibA1Idx] : na
     fibA0Time := fibA0Idx >= 0 and fibA0Idx <= bar_index and bar_index - fibA0Idx <= ANCHOR_SEARCH_BARS ? time[bar_index - fibA0Idx] : na
@@ -2472,9 +2208,6 @@ lastFibA1Idx := fibA1Idx
 lastFibA0Idx := fibA0Idx
 lastFibConf  := fibTipConf
 
-// ═══════════════════════════════════════════════════════════════
-//          TREND ENGINE (CHART)
-// ═══════════════════════════════════════════════════════════════
 _structBull       = structureDirection == 2
 _structBear       = structureDirection == 1
 _structBullStrong = _structBull and _rollingHH and _rollingHL
@@ -2537,7 +2270,6 @@ _computeConfidenceIndex(_state) =>
         _rc = (_emaCompressed ? 15.0 : 0.0) + (_lowVol ? 12.0 : 0.0) + (_noClearStruct ? 12.0 : 0.0)
         _s  := 50.0 + _rc * 0.4
     else
-        // ✅ اصلاح: سقف قبلی 52.8 بود و آستانهٔ ستاپ 55 → کد مرده
         _tc = ((liqSweepLow or liqSweepHigh) ? 15.0 : 0.0) +
               ((dispIsBullish or dispIsBearish) ? 12.0 : 0.0)
         _s  := 35.0 + _tc * 0.8
@@ -2545,10 +2277,6 @@ _computeConfidenceIndex(_state) =>
 
 confidenceIndex = _computeConfidenceIndex(trendState)
 
-// ═══════════════════════════════════════════════════════════════
-//   MACRO DATA — ۴ درخواست چارت + ۱۶ TF؛ ساختار، HTF و DXY جداگانه‌اند
-//   اسلات‌ها: Crypto → 1=TOTAL, 2=BTC.D, 3=USDT.D, 4=TOTAL2 | Gold → 1=DXY, 2=US10Y, 3=VIX
-// ═══════════════════════════════════════════════════════════════
 f_upFlag(float _src) =>
     float _ema = ta.ema(_src, domLookback)
     not na(_src) and not na(_ema) and not na(_ema[1]) and _src > _ema and _ema > _ema[1]
@@ -2577,7 +2305,6 @@ dxyUp   = isGoldMode ? _curSlot1Up : false
 us10yUp = isGoldMode ? _curSlot2Up : false
 vixUp   = isGoldMode ? _curSlot3Up : false
 
-// Safety for the new decision desk and chart-signal alerts. 0 = mixed/unknown.
 f_deskDirection(float src) =>
     float emaValue = ta.ema(src, domLookback)
     na(src) or na(emaValue) or na(emaValue[1]) ? 0 : src > emaValue and emaValue > emaValue[1] ? 1 : src < emaValue and emaValue < emaValue[1] ? -1 : 0
@@ -2586,9 +2313,6 @@ f_ageReference() =>
     int _tc = time_close
     float _sec = timeframe.in_seconds()
     int _tolMs = (not na(_sec) ? int(_sec * 1000.0) : 60000) + 60000
-    // Wall clock is valid only on the live edge: timenow within one chart period + 1m of bar close.
-    // In Replay, timenow is real-world time (hours/days ahead of the replay bar), which would mark
-    // every macro leg STALE. There (and on historical bars) fall back to bar-clock time.
     bool _liveEdge = deskLiveClock and barstate.isrealtime and not na(_tc) and not na(timenow) and timenow - _tc <= _tolMs
     _liveEdge ? timenow : _tc
 
@@ -2601,17 +2325,13 @@ _deskDir1 = f_deskDirection(_rawSlot1)
 _deskDir2 = f_deskDirection(_rawSlot2)
 _deskDir3 = f_deskDirection(_rawSlot3)
 _deskDir4 = f_deskDirection(_rawSlot4)
-// DXY is context only for crypto; it is not used as a fixed inverse rule.
 [_deskDxyRaw, _deskDxyTime] = request.security(symDxy, timeframe.period, [close, time_close], ignore_invalid_symbol = true)
 _deskDxyDir = f_deskDirection(_deskDxyRaw)
 _deskMarketOk = marketMode != 'Auto' or _autoGold or _autoCrypto
 _deskDataOk = _deskMarketOk and _deskDir1 != 0 and _deskDir2 != 0 and _deskDir3 != 0 and (isGoldMode or _deskDir4 != 0) and f_deskFresh(_deskTime1) and f_deskFresh(_deskTime2) and f_deskFresh(_deskTime3) and (isGoldMode or f_deskFresh(_deskTime4))
-// Soft mode: directions must be known (non-mixed) but freshness is ignored (panel rows
-// still flag STALE/MIXED transparently). Hard mode (default) uses the full gate above.
 _deskDataOkSoft = _deskMarketOk and _deskDir1 != 0 and _deskDir2 != 0 and _deskDir3 != 0 and (isGoldMode or _deskDir4 != 0)
 _deskDataOkEff = deskMacroMode == 'Soft (advisory)' ? _deskDataOkSoft : _deskDataOk
 
-// تشخیص دقیق بیت‌کوین بدون مثبت کاذب روی BTCDOM / BTCDOWN / BTC3S / BTCUP / BTCST / BTCS
 _tkrUp  = str.upper(syminfo.ticker)
 _baseUp = str.upper(syminfo.basecurrency)
 _isBtcFallback = _baseUp == "" and (
@@ -2625,11 +2345,6 @@ macro_cur            = f_getMacroRegime(isGoldMode, dxyUp, us10yUp, vixUp, tUp_c
 _macroAllowLong_cur  = f_macroAllowLong(isGoldMode, dxyUp, us10yUp, vixUp, tUp_cur, bUp_cur, uUp_cur, aUp_cur, _isBtcChart)
 _macroAllowShort_cur = f_macroAllowShort(isGoldMode, dxyUp, us10yUp, vixUp, tUp_cur, bUp_cur, uUp_cur, aUp_cur, _isBtcChart)
 
-// ═══════════════════════════════════════════════════════════════
-//   انتخاب تطبیقی lookahead برای جلوگیری از ری‌پینت در LTF و HTF
-//   • HTF (> چارت): [1] + lookahead_on (کندل بسته‌شدهٔ قبلی بدون ری‌پینت)
-//   • LTF/هم‌تایم (≤ چارت): [1] + lookahead_off (سازگاری تاریخچه و ریل‌تایم)
-// ═══════════════════════════════════════════════════════════════
 _chartSec = timeframe.in_seconds()
 _tfSec1   = timeframe.in_seconds(ticker1TFCustom)
 _tfSec2   = timeframe.in_seconds(ticker2TFCustom)
@@ -2641,9 +2356,6 @@ _la2 = _tfSec2 > _chartSec ? barmerge.lookahead_on : barmerge.lookahead_off
 _la3 = _tfSec3 > _chartSec ? barmerge.lookahead_on : barmerge.lookahead_off
 _la4 = _tfSec4 > _chartSec ? barmerge.lookahead_on : barmerge.lookahead_off
 
-// ═══════════════════════════════════════════════════════════════
-//   MACRO FLAGS در هر تایم‌فریم ستون‌ها (۱۶ درخواست؛ تک‌آفست [1] بدون تأخیر مضاعف)
-// ═══════════════════════════════════════════════════════════════
 [_md1_1, _mt1_1] = request.security(_symSlot1, ticker1TFCustom, [f_deskDirection(close)[1], time_close[1]], lookahead = _la1, ignore_invalid_symbol = true)
 slot1Up_tf1 = _md1_1 == 1
 [_md2_1, _mt2_1] = request.security(_symSlot2, ticker1TFCustom, [f_deskDirection(close)[1], time_close[1]], lookahead = _la1, ignore_invalid_symbol = true)
@@ -2680,7 +2392,6 @@ slot3Up_tf4 = _md3_4 == 1
 [_md4_4, _mt4_4] = request.security(_symSlot4, ticker4TFCustom, [f_deskDirection(close)[1], time_close[1]], lookahead = _la4, ignore_invalid_symbol = true)
 slot4Up_tf4 = _md4_4 == 1
 
-// Mask unavailable, stale, mixed or equal/lower-TF data in the modern matrix.
 f_matrixFresh(int stamp, float tfSeconds) =>
     not na(stamp) and not na(f_ageReference()) and not na(tfSeconds) and f_ageReference() - stamp <= math.max(deskMaxAge * 3600000.0, tfSeconds * 3000.0)
 
@@ -2693,15 +2404,11 @@ _matrixReady3 = _deskMarketOk and _matrixHigher3 and (not na(_md1_3) and _md1_3 
 _matrixHigher4 = not na(_chartSec) and not na(_tfSec4) and _tfSec4 > _chartSec
 _matrixReady4 = _deskMarketOk and _matrixHigher4 and (not na(_md1_4) and _md1_4 != 0 and f_matrixFresh(_mt1_4, _tfSec4)) and (not na(_md2_4) and _md2_4 != 0 and f_matrixFresh(_mt2_4, _tfSec4)) and (not na(_md3_4) and _md3_4 != 0 and f_matrixFresh(_mt3_4, _tfSec4)) and (isGoldMode or (not na(_md4_4) and _md4_4 != 0 and f_matrixFresh(_mt4_4, _tfSec4)))
 
-// ═══════════════════════════════════════════════════════════════
-//   OHLCV STATE ستون‌های TF  (۴ درخواست — خالص بدون ماکرو)
-// ═══════════════════════════════════════════════════════════════
 [CT1, CONF1, _tech_tf1, _alLB_tf1, _alSB_tf1] = request.security(syminfo.tickerid, ticker1TFCustom, f_tfState(), lookahead = _la1)
 [CT2, CONF2, _tech_tf2, _alLB_tf2, _alSB_tf2] = request.security(syminfo.tickerid, ticker2TFCustom, f_tfState(), lookahead = _la2)
 [CT3, CONF3, _tech_tf3, _alLB_tf3, _alSB_tf3] = request.security(syminfo.tickerid, ticker3TFCustom, f_tfState(), lookahead = _la3)
 [CT4, CONF4, _tech_tf4, _alLB_tf4, _alSB_tf4] = request.security(syminfo.tickerid, ticker4TFCustom, f_tfState(), lookahead = _la4)
 
-// ترکیب ماکروی تک‌آفست با خروجی تکنیکال همان تایم‌فریم در کانتکست چارت
 f_assembleTfMacro(float _techRaw, int _alLBase, int _alSBase, bool _s1, bool _s2, bool _s3, bool _s4) =>
     bool _s4Eff = isGoldMode ? false : _s4
     string _reg = f_getMacroRegime(isGoldMode, _s1, _s2, _s3, _s1, _s2, _s3, _s4Eff)
@@ -2715,9 +2422,6 @@ f_assembleTfMacro(float _techRaw, int _alLBase, int _alSBase, bool _s1, bool _s2
 [macro_tf3, lb_tf3, sb_tf3, alCnt_tf3, alCntB_tf3] = f_assembleTfMacro(_tech_tf3, _alLB_tf3, _alSB_tf3, slot1Up_tf3, slot2Up_tf3, slot3Up_tf3, slot4Up_tf3)
 [macro_tf4, lb_tf4, sb_tf4, alCnt_tf4, alCntB_tf4] = f_assembleTfMacro(_tech_tf4, _alLB_tf4, _alSB_tf4, slot1Up_tf4, slot2Up_tf4, slot3Up_tf4, slot4Up_tf4)
 
-// ═══════════════════════════════════════════════════════════════
-//   محاسبه TF فعلی (با همان توابع مشترک f_computeTechRaw / f_finalizeBias)
-// ═══════════════════════════════════════════════════════════════
 CTL   = trendState
 CONFL = math.round(confidenceIndex)
 
@@ -2731,16 +2435,10 @@ _tech_cur = f_computeTechRaw(structureDirection, _rollingHH, _rollingHL, _rollin
 _alignCount     = ((trendState == "Bull" or _structBullStrong) ? 1 : 0) + (liqSweepLow  ? 1 : 0) + (_macroAllowLong_cur  ? 1 : 0) + (dispIsBullish ? 1 : 0)
 _alignCountBear = ((trendState == "Bear" or _structBearStrong) ? 1 : 0) + (liqSweepHigh ? 1 : 0) + (_macroAllowShort_cur ? 1 : 0) + (dispIsBearish ? 1 : 0)
 
-// ═══════════════════════════════════════════════════════════════
-//   ZONE
-// ═══════════════════════════════════════════════════════════════
 midPoint   = fibDir == 0 ? float(na) : calcFib(0.5)
 isPremium  = not na(midPoint) and price > midPoint
 isDiscount = not na(midPoint) and price <= midPoint
 
-// ═══════════════════════════════════════════════════════════════
-//   BIAS TEXT / COLOR
-// ═══════════════════════════════════════════════════════════════
 f_biasText(_lb, _sb) =>
     if na(_lb) or na(_sb)
         "—"
@@ -2754,32 +2452,19 @@ f_biasText(_lb, _sb) =>
 f_biasColor(_lb, _sb) =>
     (na(_lb) or na(_sb) or _lb == _sb) ? color.rgb(160, 160, 180) : _lb > _sb ? textColorl : textColors
 
-// ═══════════════════════════════════════════════════════════════
-//   SETUP ENGINE
-// ═══════════════════════════════════════════════════════════════
-// گیت ماکروی جهت‌دار (قبلاً OR غیرجهت‌دار اجازهٔ ستاپ خلاف‌ماکرو می‌داد)
 _setupBullCont   = trendState == "Bull"       and isDiscount  and (liqSweepLow  or fvgBullBiasRaw) and confidenceIndex >= 60 and _macroAllowLong_cur
 _setupBearCont   = trendState == "Bear"       and isPremium   and (liqSweepHigh or fvgBearBiasRaw) and confidenceIndex >= 60 and _macroAllowShort_cur
-// Range and Transition setups intentionally do not gate on macro; this is not a validated edge.
 _setupRangeLong  = trendState == "Range"      and liqSweepLow  and isDiscount  and confidenceIndex >= 52
 _setupRangeShort = trendState == "Range"      and liqSweepHigh and isPremium   and confidenceIndex >= 52
-// ✅ اصلاح: با مقیاس جدید اعتماد Transition بیشینه 56.6 است، پس آستانهٔ 55 قابل دسترس است
 _setupTransBull  = trendState == "Transition" and dispIsBullish and liqSweepLow  and confidenceIndex >= 55
 _setupTransBear  = trendState == "Transition" and dispIsBearish and liqSweepHigh and confidenceIndex >= 55
 
 _anyLongRaw  = _setupBullCont or _setupRangeLong or _setupTransBull
 _anyShortRaw = _setupBearCont or _setupRangeShort or _setupTransBear
 
-// ═══════════════════════════════════════════════════════════════
-//   AI DECISION
-// ═══════════════════════════════════════════════════════════════
 _aiLongRaw  = lb_cur >= 62 and _alignCount     >= 3 and _macroAllowLong_cur  and not _anyShortRaw
 _aiShortRaw = sb_cur >= 62 and _alignCountBear >= 3 and _macroAllowShort_cur and not _anyLongRaw
 
-// ═══════════════════════════════════════════════════════════════
-//   HTF CONFLICT / ALIGNMENT
-// ═══════════════════════════════════════════════════════════════
-// انتخاب پویا و بدون تکرارِ حداکثر ۲ تایم‌فریم اکیداً بالاتر (مستقل از ترتیب ورودی‌ها و TF چارت)
 f_htfStateFor(int _mySec, float _lbLow, float _sbLow,
               int _s1, string _t1, int _s2, string _t2,
               int _s3, string _t3, int _s4, string _t4,
@@ -2837,20 +2522,16 @@ f_htfStateFor(int _mySec, float _lbLow, float _sbLow,
 [htfConflict_tf4, htfAligned_tf4] = f_htfStateFor(_tfSec4,   lb_tf4, sb_tf4, _tfSec1, CT1, _tfSec2, CT2, _tfSec3, CT3, _tfSec4, CT4, _chartSec, CTL)
 [htfConflict_cur, htfAligned_cur] = f_htfStateFor(_chartSec, lb_cur, sb_cur, _tfSec1, CT1, _tfSec2, CT2, _tfSec3, CT3, _tfSec4, CT4, _chartSec, CTL)
 
-// ── ثابت‌های موتور سیگنال (تنظیم آستانه‌ها فقط از همین‌جا)
-SP_T1        = 30      // اسپرد Bias ≥ این → امتیاز +40
-SP_T2        = 20      // → +28
-SP_T3        = 12      // → +18
-SP_T4        = 6       // → +8
-NET_STRONG   = 52.0    // امتیاز خالص برای 🟢 LONG / 🔴 SHORT
-NET_WEAK     = 28.0    // امتیاز خالص برای 🟡 LONG? / 🟡 SHORT?
-NET_CONFLICT = 30.0    // آستانهٔ تبدیل تعارض به 🟡 LONG? / 🟡 SHORT?
-CONF_SPREAD  = 8.0     // آستانهٔ اسپرد برای تشخیص تعارض
-CONF_MACRO   = 18.0    // آستانهٔ امتیاز ماکرو برای تشخیص تعارض
+SP_T1        = 30
+SP_T2        = 20
+SP_T3        = 12
+SP_T4        = 6
+NET_STRONG   = 52.0
+NET_WEAK     = 28.0
+NET_CONFLICT = 30.0
+CONF_SPREAD  = 8.0
+CONF_MACRO   = 18.0
 
-// ═══════════════════════════════════════════════════════════════
-//   SIGNAL ENGINE
-// ═══════════════════════════════════════════════════════════════
 f_getSignalFinal(_trend, _lb, _sb, _conf, _macro, _alCnt, _alCntB, _htfConflict, _htfAligned, _isGold, _isBtcSym) =>
     string signal      = "⚪ WAIT"
     color  signalColor = color.rgb(160, 160, 180)
@@ -2862,7 +2543,6 @@ f_getSignalFinal(_trend, _lb, _sb, _conf, _macro, _alCnt, _alCntB, _htfConflict,
     bool  _isLongBias  = _lbEff > _sbEff
     bool  _isShortBias = _sbEff > _lbEff
 
-    // ── 1) Bias Spread Score
     float _spreadScore = 0.0
     if _spread >= SP_T1
         _spreadScore := 40.0
@@ -2881,7 +2561,6 @@ f_getSignalFinal(_trend, _lb, _sb, _conf, _macro, _alCnt, _alCntB, _htfConflict,
     else if _spread <= -SP_T4
         _spreadScore := -8.0
 
-    // ── 2) Trend Score
     float _trendScore = 0.0
     if _trend == "Bull"
         _trendScore := _alCnt >= 4 ? 28.0 : _alCnt >= 3 ? 20.0 : 12.0
@@ -2890,7 +2569,6 @@ f_getSignalFinal(_trend, _lb, _sb, _conf, _macro, _alCnt, _alCntB, _htfConflict,
     else if _trend == "Transition"
         _trendScore := _spreadScore > 0.0 ? 4.0 : _spreadScore < 0.0 ? -4.0 : 0.0
 
-    // ── 3) Confidence Score
     float _confScore = 0.0
     if _trend == "Bull" or _trend == "Bear"
         if _conf >= 78
@@ -2902,7 +2580,6 @@ f_getSignalFinal(_trend, _lb, _sb, _conf, _macro, _alCnt, _alCntB, _htfConflict,
         else if _conf < 50
             _confScore := _trendScore >= 0.0 ? -6.0 :   6.0
 
-    // ── 4) Macro Score/Penalty (قرارداد ثابت: مثبت = به نفع Long، منفی = به نفع Short؛ تساوی ۵۰/۵۰ = ۰)
     float _macroScore = 0.0
     if _isGold
         if _macro == "RiskOff"
@@ -2923,22 +2600,18 @@ f_getSignalFinal(_trend, _lb, _sb, _conf, _macro, _alCnt, _alCntB, _htfConflict,
         else if _macro == "RiskOff"
             _macroScore := _isLongBias ? -25.0 : _isShortBias ? -20.0 : 0.0
 
-    // ── 5) HTF Score
     float _htfScore = 0.0
     if _htfConflict
         _htfScore := _isLongBias ? -18.0 : _isShortBias ?  18.0 : 0.0
     else if _htfAligned
         _htfScore := _isLongBias ?  12.0 : _isShortBias ? -12.0 : 0.0
 
-    // ── 6) Net Score
     float _net = _spreadScore + _trendScore + _confScore + _macroScore + _htfScore
 
-    // ── 7) Conflict Detection
     bool _macroConflict = (_spreadScore > CONF_SPREAD and _macroScore <= -CONF_MACRO) or (_spreadScore < -CONF_SPREAD and _macroScore >= CONF_MACRO)
     bool _trendConflict = (_spreadScore > CONF_SPREAD and _trendScore < 0.0) or (_spreadScore < -CONF_SPREAD and _trendScore > 0.0)
     bool _hasConflict   = _macroConflict or _trendConflict
 
-    // ── 8) تصمیم نهایی
     if _hasConflict
         if _net >= NET_CONFLICT
             signal      := "🟡 LONG?"
@@ -2982,10 +2655,6 @@ sig_cur_confirmed    = not _deskDataOkEff ? "DATA?" : _barConfirmed ? sig_cur : 
 sigCol_cur_confirmed = not _deskDataOkEff ? color.rgb(211,170,99) : _barConfirmed ? sigCol_cur : color.rgb(120, 120, 120)
 sigBg_cur_confirmed  = not _deskDataOkEff ? color.rgb(45,35,25) : _barConfirmed ? sigBg_cur : color.rgb(30, 30, 40)
 
-// ═══════════════════════════════════════════════════════════════
-//   OVERALL RECOMMENDATION  (با شمارش رژیم‌ها برای ردیف «کلی»)
-// ═══════════════════════════════════════════════════════════════
-// شمارش تعداد تایم‌فریم‌هایی که یک رژیم مشخص را نشان می‌دهند
 f_countMacro(_m1, _m2, _m3, _m4, _m5, _target) =>
     (_m1 == _target ? 1 : 0) + (_m2 == _target ? 1 : 0) + (_m3 == _target ? 1 : 0) + (_m4 == _target ? 1 : 0) + (_m5 == _target ? 1 : 0)
 
@@ -3060,9 +2729,6 @@ f_overallByMode() =>
 
 [overallRec, overallColor, cnt1, cnt2, cnt3, cnt4] = f_overallByMode()
 
-// ═══════════════════════════════════════════════════════════════
-//   FIBONACCI DRAW ENGINE
-// ═══════════════════════════════════════════════════════════════
 var array<line>  poolFiboLines  = array.new_line(0)
 var array<label> poolFiboLabels = array.new_label(0)
 var bool         poolInit       = false
@@ -3145,9 +2811,6 @@ if isCurrentStructToShow and fibDir != 0 and not na(fibHigh) and not na(fibLow) 
         label.set_xy(structureLowLabel, bar_index + nn, fibLow)
         label.set_text(structureLowLabel, _loTxt)
 
-        // Exact anchor segment by time, clipped to the draw window; if the whole leg is
-        // older than the window, the diagonal is stretched across the window between the
-        // anchor prices (like the levels start at the window edge; dots stay true).
         bool _guideOk = showFiboAnchorGuide and not _htfAnchorMissing and not na(fibA1Time) and not na(fibA0Time) and fibA1Time != fibA0Time and not na(fibA1Price) and not na(fibA0Price)
         if _guideOk
             color _a1Col = fibDir == 2 ? color.lime : color.red
@@ -3159,9 +2822,6 @@ if isCurrentStructToShow and fibDir != 0 and not na(fibHigh) and not na(fibLow) 
             bool _inWin  = _segHiT > _segLoT
             int _gT1     = _inWin ? _segLoT : _winT
             int _gT2     = _inWin ? _segHiT : time
-            // Older than the window: stretch between the anchor prices across the window
-            // (like the levels, which start at the window edge). Extrapolating the leg slope
-            // instead would usually leave the visible axis (e.g. rising leg -> off the top).
             float _gP1   = _inWin ? fibA1Price + _slope * (_gT1 - fibA1Time) : fibA1Price
             float _gP2   = _inWin ? fibA1Price + _slope * (_gT2 - fibA1Time) : fibA0Price
             line.set_xy1(fiboAnchorLine, _gT1, _gP1)
@@ -3204,7 +2864,6 @@ else if poolInit
             line.set_xy2(array.get(poolFiboLines, _fi), int(na), float(na))
             label.set_xy(array.get(poolFiboLabels, _fi), int(na), float(na))
 
-// Explicit chart warning rather than plotting a guessed HTF anchor.
 var label htfAnchorWarning = na
 if barstate.islast
     if _htfAnchorMissing and isCurrentStructToShow
@@ -3216,9 +2875,6 @@ if barstate.islast
         label.delete(htfAnchorWarning)
         htfAnchorWarning := na
 
-// ═══════════════════════════════════════════════════════════════
-//          FVG DRAW
-// ═══════════════════════════════════════════════════════════════
 _fvgI = 0
 while _fvgI < array.size(fvgBoxes)
     _b      = array.get(fvgBoxes,  _fvgI)
@@ -3279,15 +2935,12 @@ while _fvgI < array.size(fvgBoxes)
     if not _rem
         _fvgI += 1
 
-// ═══════════════════════════════════════════════════════════════
-//          ORDER BLOCK ENGINE
-// ═══════════════════════════════════════════════════════════════
 ob_get_line_style(style) =>
     switch style
         '⎯⎯⎯' => line.style_solid
         '----' => line.style_dashed
         '····' => line.style_dotted
-        =>        line.style_solid          // ✅ default: جلوگیری از na
+        =>        line.style_solid
 
 ob_get_coordinates(condition, top, btm, ob_val, int max_keep) =>
     var ob_top  = array.new_float(0)
@@ -3324,7 +2977,6 @@ ob_remove_mitigated(ob_top, ob_btm, ob_left, ob_avg, target, bull) =>
         i -= 1
     mitigated
 
-// استفاده از Pool ثابت برای باکس، خط و لیبل (جلوگیری از سرریز max_labels_count و حفظ پایداری رفرش)
 ob_set_order_blocks(ob_top, ob_btm, ob_left, ob_avg, ext_last, bg_css, border_css, lvl_css) =>
     var ob_box = array.new_box(0)
     var ob_lvl = array.new_line(0)
@@ -3367,10 +3019,8 @@ ob_set_order_blocks(ob_top, ob_btm, ob_left, ob_avg, ext_last, bg_css, border_cs
 
 var ob_os = 0
 
-// فالبک حجم برای نمادهای بدون Volume یا با Volume صفر (فارکس/CFD)
 volSrc = (na(volume) or volume <= 0.0) ? (allowObRangeFallback ? high - low : na) : volume
 
-// محاسبهٔ بدون شرط ta.* برای حذف هشدار کامپایلر
 upper       = ta.highest(ob_length)
 lower       = ta.lowest(ob_length)
 closeLow    = ta.lowest(close, ob_length)
@@ -3382,7 +3032,6 @@ ob_os   := high[ob_length] > upper ? 0 : low[ob_length] < lower ? 1 : ob_os[1]
 phv      = ta.pivothigh(volSrc, ob_length, ob_length)
 _hasPhv  = not na(phv) and phv > 0.0
 
-// جلوگیری از ثبت OB ای که در همان پنجرهٔ تأیید ob_length قبلاً میتیگیت شده (حذف آلرت دوبل)
 _bullObCond = _hasPhv and ob_os == 1 and target_bull >= low[ob_length]
 _bearObCond = _hasPhv and ob_os == 0 and target_bear <= high[ob_length]
 
@@ -3398,7 +3047,6 @@ mitigated_bear = ob_remove_mitigated(bear_top, bear_btm, bear_left, bear_avg, ta
 ob_set_order_blocks(bull_top, bull_btm, bull_left, bull_avg, bull_ext_last, bg_bull_css, bull_css, bull_avg_css)
 ob_set_order_blocks(bear_top, bear_btm, bear_left, bear_avg, bear_ext_last, bg_bear_css, bear_css, bear_avg_css)
 
-// Hidden plots expose OB values without drawing additional chart lines.
 plot(bull_ob, 'Bull OB', bull_css, 2, plot.style_linebr, offset = -ob_length, display = display.none)
 plot(bear_ob, 'Bear OB', bear_css, 2, plot.style_linebr, offset = -ob_length, display = display.none)
 
@@ -3407,9 +3055,6 @@ alertcondition(not na(bear_ob) and _barConfirmed, 'Bearish OB Formed',    'Beari
 alertcondition(mitigated_bull  and _barConfirmed, 'Bullish OB Mitigated', 'Bullish order block mitigated')
 alertcondition(mitigated_bear  and _barConfirmed, 'Bearish OB Mitigated', 'Bearish order block mitigated')
 
-// ═══════════════════════════════════════════════════════════════
-//   TABLE HELPERS
-// ═══════════════════════════════════════════════════════════════
 f_getAltStatusCrypto(_r) =>
     _r == "AltSeason"    ? "Bull 🟢"     :
      _r == "BTCSeason"   ? "Weak 🟠"     :
@@ -3464,7 +3109,6 @@ getTrendLabel(_tv) =>
      _tv == "Range"      ? "Range ⬜" :
      _tv == "Transition" ? "Trans 🟠" : "? ⚪"
 
-// ✅ رنگ‌دهی به رشته‌های وضعیت (قبلاً getTrendColor روی اینها همیشه خاکستری می‌داد)
 getBoolColor(_s) =>
     str.contains(_s, "🟢") ? textColorl :
      str.contains(_s, "🔴") ? textColors :
@@ -3505,14 +3149,12 @@ f_shortConf(_c) =>
 f_shortConfColor(_c) =>
     nz(_c) >= 75 ? textColorl : nz(_c) >= 60 ? color.rgb(255,215,0) : color.rgb(160,160,180)
 
-// Three-state direction labels: 0 (mixed/unknown) must never render as Bear/Weak/Down.
 f_dirBullBear(float _d) =>
     _d == 1 ? "Bull 🟢" : _d == -1 ? "Bear 🔴" : "— ?"
 
 btcd_cur  = f_dirBullBear(_deskDir2)
 totl_cur  = f_dirBullBear(_deskDir1)
 tot2_cur  = f_dirBullBear(_deskDir4)
-// USDT.D رابطهٔ معکوس با بازار کریپتو دارد (رشد USDT.D = فشار نزولی 🔴)
 f_dirInv(float _d) =>
     _d == 1 ? "Up 🔴" : _d == -1 ? "Down 🟢" : "— ?"
 usdtd_cur = f_dirInv(_deskDir3)
@@ -3537,7 +3179,6 @@ usdtd_tf2 = f_dirInv(_md3_2)
 usdtd_tf3 = f_dirInv(_md3_3)
 usdtd_tf4 = f_dirInv(_md3_4)
 
-// رنگ‌بندی معنایی نسبت به طلا: دلار/بازدهی قوی = فشار نزولی (🔴)، VIX بالا = حمایت پناهگاه امن (🟢)
 f_dirDxy(float _d) =>
     _d == 1 ? "Strong 🔴" : _d == -1 ? "Weak 🟢" : "— ?"
 f_dirY10(float _d) =>
@@ -3567,9 +3208,6 @@ _zoneTxt = na(midPoint) ? "—" : isPremium ? "🔺 Premium" : "🔻 Discount"
 
 shouldRender = barstate.islast
 
-// ═══════════════════════════════════════════════════════════════
-//          TABLE
-// ═══════════════════════════════════════════════════════════════
 pos1  = posInput1 == 'Bottom Left' ? position.bottom_left : posInput1 == 'Bottom Right' ? position.bottom_right : posInput1 == 'Top Left' ? position.top_left : position.top_right
 size1 = isMobile ? size.tiny : (sizefont1 == 'size auto' ? size.auto : sizefont1 == 'size tiny' ? size.tiny : sizefont1 == 'size small' ? size.small : sizefont1 == 'size normal' ? size.normal : sizefont1 == 'size large' ? size.large : size.huge)
 
@@ -3845,11 +3483,7 @@ if shouldRender and Stable1 and matrixStyle == 'Original v4.3'
         f_cell  (4, 12, sig_tf4, sigCol_tf4, sigBg_tf4)
         f_cell  (5, 12, sig_cur_confirmed, sigCol_cur_confirmed, sigBg_cur_confirmed)
 
-// Stabilized decision state. HOLD is historical context, not a new entry signal.
-// The safety gate overrides the state immediately while data is invalid.
 f_deskStatus(int direction, int stamp) =>
-    // Macro rows snapshot at HTF closes, so their stamps can be up to one HTF period old
-    // without being stale (tolerance also covers the HTF period when the HTF lock is on).
     float _tolHtf = _htfLockActive and not na(_htfSwSec) ? _htfSwSec * 1200.0 : 0.0
     float _tol    = math.max(math.max(deskMaxAge * 3600000.0, timeframe.in_seconds() * 3000.0), _tolHtf)
     na(stamp) or na(f_ageReference()) ? "NO DATA" : f_ageReference() - stamp > _tol ? "STALE" : direction == 1 ? "UP" : direction == -1 ? "DOWN" : "MIXED"
@@ -3881,7 +3515,6 @@ var int deskClosedSlotTime4 = na
 var int deskClosedDxyTime = na
 var bool deskDataOkClosed = false
 var bool deskRiskOkClosed = true
-// Trade plan captured on the confirmed bar that establishes the state (never trailed intrabar).
 var float deskEntry = na
 var float deskSL = na
 var float deskTP1 = na
@@ -3906,9 +3539,6 @@ if barstate.isconfirmed
     bool _deskAnyHigher = (_tfSec1 > _chartSec) or (_tfSec2 > _chartSec) or (_tfSec3 > _chartSec) or (_tfSec4 > _chartSec)
     deskClosedHtf := htfConflict_cur ? "CONFLICT" : htfAligned_cur ? "ALIGNED" : _deskAnyHigher ? "HTF RANGE/NEUTRAL" : "NO HTF SET (TF<=CHART)"
     deskClosedZone := na(midPoint) ? "—" : isPremium ? "PREMIUM" : "DISCOUNT"
-    // Macro direction/regime rows refresh only at HTF closes (15m by default), not at every
-    // 1m chart close where the 1m EMA directions flip constantly. Falls back to every
-    // chart close when the HTF lock is off, and always snapshots on the first close.
     bool _macroSnapDue = not _htfLockActive or na(deskClosedDxyTime) or (not na(time_close) and not na(_htfSwSec) and _htfSwSec > 0 and time_close % int(_htfSwSec * 1000.0) == 0)
     if _macroSnapDue
         deskClosedDir1 := _deskDir1
@@ -3952,9 +3582,6 @@ if barstate.isconfirmed
             if deskWeakBars >= deskExitBars
                 deskState := 0
                 deskWeakBars := 0
-    // Fixed plan at confirmation: same structure ±0.5 ATR formula as the legacy alert(),
-    // but frozen here so the panel never trails the stop intrabar. (Risk values were
-    // computed above so the max-risk gate can reject oversized structures.)
     if deskState == 1 and _deskPrevState != 1
         deskEntry := close
         deskRisk := _deskRiskLong
@@ -3981,9 +3608,6 @@ if barstate.isconfirmed
         deskRisk := na
         deskRiskAtr := na
         deskStateAge := 0
-    // EARLY candidate: first strong closed bar of a potential new direction (streak 1,
-    // no confirmed state yet). Provisional plan uses the same frozen formula; cleared as
-    // soon as the candidate disappears or upgrades to CONFIRMED (same setup, no duplicate).
     int _prevEarly = deskEarlyDir
     bool _dispBull3 = dispIsBullish or dispIsBullish[1] or dispIsBullish[2]
     bool _dispBear3 = dispIsBearish or dispIsBearish[1] or dispIsBearish[2]
@@ -4011,18 +3635,12 @@ if barstate.isconfirmed
 bool deskHolding = deskDataOkClosed and deskState != 0 and deskRaw != deskState
 string deskDecision = not deskDataOkClosed ? "WAIT" : deskState == 0 and deskEarlyDir == 1 ? "EARLY LONG" : deskState == 0 and deskEarlyDir == -1 ? "EARLY SHORT" : deskState == 0 ? "WAIT" : deskState == 1 ? (deskHolding ? "HOLD LONG" : "LONG") : (deskHolding ? "HOLD SHORT" : "SHORT")
 string deskWhyBase = not deskDataOkClosed ? (_deskMarketOk ? "Macro mixed, stale or missing" : "Choose the correct market") : deskHolding ? "Previous state only; no new entry" : deskState != 0 ? "Direction confirmed on closed bars" : deskCandidate != 0 and deskStreak >= deskConfirmBars and not deskRiskOkClosed ? "Risk too large • confirmation rejected" : deskEarlyDir != 0 ? "EARLY setup • not confirmed (needs " + str.tostring(deskConfirmBars) + " strong closes)" : deskCandidate != 0 ? "Confirming " + str.tostring(deskStreak) + "/" + str.tostring(deskConfirmBars) : "No confirmed direction"
-// Displayed decision/WHY are closed-bar based only: live macro flicker (1m directions
-// flipping tick to tick) must not toggle panel text intrabar. Live invalidation takes
-// effect on the next closed bar (state machine + DATA-CLOSE row).
 string deskWhy = deskWhyBase + (deskState != 0 and deskDataOkClosed and deskClosedHtf == "CONFLICT" ? " • vs HTF" : "") + (deskState == 1 and deskDataOkClosed and deskClosedZone == "PREMIUM" ? " • premium zone" : deskState == -1 and deskDataOkClosed and deskClosedZone == "DISCOUNT" ? " • discount zone" : "") + (deskRangeGuard and deskDataOkClosed and deskClosedTrendState == "Range" ? " • range: reversals only" : "")
-// Live mark-to-plan in R units. <= -1R means the frozen SL is already breached intrabar,
-// even though the close-bar state machine has not exited yet.
 float deskCurR = deskState == 1 and not na(deskEntry) and not na(deskRisk) and deskRisk > 0 ? (close - deskEntry) / deskRisk : deskState == -1 and not na(deskEntry) and not na(deskRisk) and deskRisk > 0 ? (deskEntry - close) / deskRisk : na
 color deskRiskColor = _isLight ? (not na(deskCurR) and deskCurR <= -1 ? color.rgb(190, 30, 50) : color.rgb(90, 80, 120)) : (not na(deskCurR) and deskCurR <= -1 ? color.rgb(239, 109, 125) : color.rgb(174, 159, 199))
 color deskFg = _isLight ? (deskHolding ? color.rgb(140, 95, 10) : deskState == 1 and deskDataOkClosed ? color.rgb(0, 110, 70) : deskState == -1 and deskDataOkClosed ? color.rgb(180, 30, 50) : deskState == 0 and deskDataOkClosed and deskEarlyDir == 1 ? color.rgb(0, 110, 70) : deskState == 0 and deskDataOkClosed and deskEarlyDir == -1 ? color.rgb(180, 30, 50) : color.rgb(140, 95, 10)) : (deskHolding ? color.rgb(218, 175, 100) : deskState == 1 and deskDataOkClosed ? color.rgb(69, 205, 155) : deskState == -1 and deskDataOkClosed ? color.rgb(239, 109, 125) : deskState == 0 and deskDataOkClosed and deskEarlyDir == 1 ? color.rgb(69, 205, 155) : deskState == 0 and deskDataOkClosed and deskEarlyDir == -1 ? color.rgb(239, 109, 125) : color.rgb(218, 175, 100))
 color deskBg = _isLight ? (deskHolding ? color.rgb(245, 235, 210) : deskState == 1 and deskDataOkClosed ? color.rgb(205, 242, 225) : deskState == -1 and deskDataOkClosed ? color.rgb(250, 222, 228) : color.rgb(245, 235, 210)) : (deskHolding ? color.rgb(56, 43, 25) : deskState == 1 and deskDataOkClosed ? color.rgb(12, 64, 49) : deskState == -1 and deskDataOkClosed ? color.rgb(70, 27, 38) : color.rgb(56, 43, 25))
 
-// Modern matrix; legacy matrix can still be selected in the settings.
 if Stable1 and matrixStyle == 'Violet Emerald' and na(violetMatrix)
     violetMatrix := table.new(pos1, 6, 8, bgcolor = _tblBgEff, frame_color = _frameEff, frame_width = 1, border_color = _borderEff, border_width = 1)
     table.merge_cells(violetMatrix, 0, 0, 5, 0)
@@ -4063,10 +3681,6 @@ if shouldRender and Stable1 and matrixStyle == 'Violet Emerald' and not na(viole
     f_violetCell(4, 7, "RATE", _nameTxtEff, _hdrBgEff)
     f_violetCell(5, 7, "•", _hdrTxtEff, _hdrBgEff)
 
-// ═══════════════════════════════════════════════════════════════
-//          ALERTS
-// ═══════════════════════════════════════════════════════════════
-// Legacy alerts below are raw and differ from stable Decision Desk alerts; keep names for existing users.
 _sigLongCur   = sig_cur == "🟢 LONG"  and barstate.isconfirmed and _deskDataOkEff
 _sigShortCur  = sig_cur == "🔴 SHORT" and barstate.isconfirmed and _deskDataOkEff
 _deskAiLong = _aiLongRaw and barstate.isconfirmed and _deskDataOkEff
@@ -4076,7 +3690,6 @@ _aiShortEdge  = _deskAiShort and not _deskAiShort[1]
 _sigLongEdge  = _sigLongCur  and not _sigLongCur[1]
 _sigShortEdge = _sigShortCur and not _sigShortCur[1]
 
-// These alerts match the stable decision transitions; legacy alerts remain raw.
 deskNewLong = barstate.isconfirmed and _deskDataOkEff and deskState == 1 and deskState[1] != 1
 deskNewShort = barstate.isconfirmed and _deskDataOkEff and deskState == -1 and deskState[1] != -1
 deskNewWait = barstate.isconfirmed and deskState == 0 and deskState[1] != 0
@@ -4112,8 +3725,6 @@ alertcondition(chartBearMss      and _barConfirmed, 'Bearish MSS ★',          
 alertcondition(chartBullIdmSweep and _barConfirmed, 'Bullish IDM Swept',       'Inducement low swept — Bullish BOS target validated')
 alertcondition(chartBearIdmSweep and _barConfirmed, 'Bearish IDM Swept',       'Inducement high swept — Bearish BOS target validated')
 
-// آلرت‌های آماده (فقط روی کندل تأییدشده — ضد ری‌پینت و ایمن در برابر na روی ATR اولیه)
-// ── طرح معامله: استاپ بیرون ساختار با بافر ۰.۵ ATR؛ حداقل ریسک ۰.۵ ATR
 _atrSafe = (not na(atrValue) and atrValue > 0.0) ? atrValue : math.max(high - low, syminfo.mintick)
 _riskL   = math.max(close - (nz(structureLow, low) - 0.5 * _atrSafe), 0.5 * _atrSafe)
 _riskS   = math.max((nz(structureHigh, high) + 0.5 * _atrSafe) - close, 0.5 * _atrSafe)
@@ -4124,7 +3735,6 @@ if _aiShortEdge
     alert('🐺 RULE SHORT | ' + syminfo.ticker + ' | ' + currentTFLabel + ' | entry≈' + str.tostring(close, format.mintick) + ' | SL=' + str.tostring(close + _riskS, format.mintick) + ' | TP1=' + str.tostring(close - _riskS, format.mintick) + ' | TP2=' + str.tostring(close - 2 * _riskS, format.mintick), alert.freq_once_per_bar_close)
 
 deskPos = deskPosInput == 'Top Left' ? position.top_left : deskPosInput == 'Top Center' ? position.top_center : deskPosInput == 'Top Right' ? position.top_right : deskPosInput == 'Bottom Left' ? position.bottom_left : deskPosInput == 'Bottom Center' ? position.bottom_center : position.bottom_right
-// Avoid placing two tables from this indicator in exactly the same corner.
 deskPos := deskPos == pos1 and Stable1 ? (pos1 == position.top_left ? position.bottom_right : position.top_left) : deskPos
 deskSize = deskSizeInput == 'Tiny' ? size.tiny : deskSizeInput == 'Normal' ? size.normal : size.small
 var table desk = na
