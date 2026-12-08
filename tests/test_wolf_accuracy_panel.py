@@ -21,7 +21,8 @@ class AccuracyPanelChecks(unittest.TestCase):
         self.assertIn('"LONG idx "', S)
 
     def test_trend_confidence_not_hyped_as_score(self):
-        self.assertIn('"T-CONF"', S)
+        self.assertIn('"T-IDX"', S)
+        self.assertNotIn('"T-CONF"', S)
         self.assertNotIn('str.tostring(_v) + "🔥"', S)
         self.assertIn('idx≠win%', S)
 
@@ -113,6 +114,16 @@ class AccuracyPanelChecks(unittest.TestCase):
         self.assertIn('_macroSnapDue', S)
         self.assertIn('time_close % int(_htfSwSec * 1000.0) == 0', S)
         self.assertNotIn('"DATA • LIVE"', S)
+
+    def test_review_fixes_buffer_theme_compact(self):
+        self.assertIn('max_bars_back = 3000', S)
+        self.assertIn('table.delete(desk)', S)
+        self.assertIn("chartTheme  = input.string('Dark', 'Chart Theme'", S)
+        self.assertIn('_isLight ? color.rgb(244, 244, 248) : tblBg', S)
+        self.assertIn('deskCompact ? 11 : 13', S)
+        self.assertIn('bar_index - fibA1Idx <= ANCHOR_SEARCH_BARS', S)
+        self.assertIn("fiboCustomLevels = input.string('', 'Custom fibo values (override)'", S)
+        self.assertIn("str.split(fiboCustomLevels, ',')", S)
 
     def test_no_new_request_security_sites(self):
         self.assertEqual(len(re.findall(r'\brequest\.security\(', S)), 26)
