@@ -62,7 +62,8 @@ class WolfV44MTFFibTests(unittest.TestCase):
     def test_smart_latch_is_rung_level(self):
         self.assertIn('var int _srcRung', SRC)
         self.assertIn('f_rungValid(int _r, bool[] _okAll', SRC)
-        self.assertIn('if _srcRung < 0 or not f_rungValid(_srcRung', SRC)
+        self.assertNotIn('if _srcRung < 0 or not f_rungValid(_srcRung', SRC)
+        self.assertIn('_srcRung := -1', SRC)
         self.assertNotIn('_latchDirOk', SRC)
 
     def test_chart_rung_closed_bars_only(self):
