@@ -110,6 +110,6 @@ class ReviewFixes(unittest.TestCase):
         for name in ('AI Long Signal', 'AI Short Signal', 'Decision Desk LONG confirmed', 'Decision Desk SHORT confirmed'):
             self.assertIn("'" + name + "'", SRC)
         self.assertIn('legacy alerts raw', SRC)
-        self.assertEqual(len(re.findall(r'\brequest\.security\(', SRC)), 26)
+        self.assertEqual(len(re.findall(r'\brequest\.security\(', SRC)) - 1 + SRC.count('= f_slotReq('), 26)
 
 if __name__ == '__main__': unittest.main()

@@ -166,9 +166,10 @@ class AccuracyPanelChecks(unittest.TestCase):
         self.assertEqual(S.count('and _legacyVolOk'), 18)
 
     def test_directional_gold_macro_and_risk_range_gate(self):
-        self.assertIn('_isShortBias ? -20.0', S)
-        self.assertIn('_isShortBias ? -10.0', S)
-        self.assertIn('_isLongBias ? -20.0 : _isShortBias ?  22.0', S)
+        self.assertIn('_macro == "RiskOff" ? -20.0', S)
+        self.assertIn('_macro == "Inflation" ? -10.0', S)
+        self.assertIn('_macro == "TightUSD" ? -20.0', S)
+        self.assertIn('_macro == "TightUSD" ? 22.0', S)
         self.assertIn("deskMinRiskAtr = input.float(0.0", S)
         self.assertIn("deskMaxRiskAtr = input.float(3.0", S)
         self.assertIn('bool _deskRiskOkLong = (deskMaxRiskAtr <= 0 or _deskRiskAtrLong <= deskMaxRiskAtr)', S)
@@ -176,14 +177,17 @@ class AccuracyPanelChecks(unittest.TestCase):
         self.assertIn('bool _deskRiskOk = deskRaw == 1 ? _deskRiskOkLong : _deskRiskOkShort', S)
         self.assertEqual(S.count('and _deskRiskOkLong'), 2)
         self.assertEqual(S.count('and _deskRiskOkShort'), 2)
-        self.assertIn('_macro == "AltSeason"\n            _macroScore := _isLongBias ?  20.0 : _isShortBias ? -20.0', S)
+        self.assertIn('_macro == "AltSeason" ? 20.0', S)
+        self.assertIn('_macro == "AltSeason" ? -20.0', S)
 
     def test_f_px_helper_not_recursive(self):
         self.assertIn('f_px(float v) =>\n    str.tostring(v, format.mintick)', S)
         self.assertNotIn('f_px(float v) =>\n    f_px(v)', S)
 
     def test_no_new_request_security_sites(self):
-        self.assertEqual(len(re.findall(r'\brequest\.security\(', S)), 26)
+        # 16 macro-slot calls share the f_slotReq helper (1 textual site);
+        # total request.security executions remain 26 (no TF/request cuts).
+        self.assertEqual(len(re.findall(r'\brequest\.security\(', S)) - 1 + S.count('= f_slotReq('), 26)
 
 
 if __name__ == '__main__':
