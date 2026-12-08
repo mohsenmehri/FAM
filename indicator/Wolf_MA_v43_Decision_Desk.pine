@@ -2604,7 +2604,7 @@ f_getSignalFinal(_trend, _lb, _sb, _conf, _macro, _alCnt, _alCntB, _htfConflict,
             _macroScore := _isLongBias ? -20.0 : _isShortBias ?  22.0 : 0.0
     else
         if _macro == "AltSeason"
-            _macroScore := _isLongBias ?  20.0 : _isShortBias ?  20.0 : 0.0
+            _macroScore := _isLongBias ?  20.0 : _isShortBias ? -20.0 : 0.0
         else if _macro == "BTCSeason"
             _macroScore := _isLongBias ? (_isBtcSym ? 11.0 : -8.0) : _isShortBias ? (_isBtcSym ? 6.0 : -8.0) : 0.0
         else if _macro == "DefensiveBTC"
@@ -3525,8 +3525,12 @@ if barstate.isconfirmed
     float _deskAtrSafe = (not na(atrValue) and atrValue > 0.0) ? atrValue : math.max(high - low, syminfo.mintick)
     float _deskRiskLong = math.max(close - (nz(structureLow, low) - 0.5 * _deskAtrSafe), 0.5 * _deskAtrSafe)
     float _deskRiskShort = math.max((nz(structureHigh, high) + 0.5 * _deskAtrSafe) - close, 0.5 * _deskAtrSafe)
-    float _deskRiskAtrNow = (deskRaw == 1 ? _deskRiskLong : _deskRiskShort) / _deskAtrSafe
-    bool _deskRiskOk = (deskMaxRiskAtr <= 0 or _deskRiskAtrNow <= deskMaxRiskAtr) and (deskMinRiskAtr <= 0 or _deskRiskAtrNow >= deskMinRiskAtr)
+    float _deskRiskAtrLong = _deskRiskLong / _deskAtrSafe
+    float _deskRiskAtrShort = _deskRiskShort / _deskAtrSafe
+    float _deskRiskAtrNow = deskRaw == 1 ? _deskRiskAtrLong : _deskRiskAtrShort
+    bool _deskRiskOkLong = (deskMaxRiskAtr <= 0 or _deskRiskAtrLong <= deskMaxRiskAtr) and (deskMinRiskAtr <= 0 or _deskRiskAtrLong >= deskMinRiskAtr)
+    bool _deskRiskOkShort = (deskMaxRiskAtr <= 0 or _deskRiskAtrShort <= deskMaxRiskAtr) and (deskMinRiskAtr <= 0 or _deskRiskAtrShort >= deskMinRiskAtr)
+    bool _deskRiskOk = deskRaw == 1 ? _deskRiskOkLong : _deskRiskOkShort
     deskRiskOkClosed := _deskRiskOk
     bool _deskVolOk = not deskBlockVolatile or not _regimeVolatile
     if not _deskDataOkEff
@@ -3580,10 +3584,10 @@ if barstate.isconfirmed
     int _prevEarly = deskEarlyDir
     bool _dispBull3 = dispIsBullish or dispIsBullish[1] or dispIsBullish[2]
     bool _dispBear3 = dispIsBearish or dispIsBearish[1] or dispIsBearish[2]
-    bool _earlyLongSetup = deskEarlySetup and _deskVolOk and _sweepLow3 and _dispBull3 and _iBull5 and nz(lb_cur) >= nz(sb_cur)
-    bool _earlyShortSetup = deskEarlySetup and _deskVolOk and _sweepHigh3 and _dispBear3 and _iBear5 and nz(sb_cur) >= nz(lb_cur)
-    bool _earlyStreakLong = deskCandidate == 1 and deskStreak == 1 and _deskVolOk and not (deskRangeGuard and trendState == "Range")
-    bool _earlyStreakShort = deskCandidate == -1 and deskStreak == 1 and _deskVolOk and not (deskRangeGuard and trendState == "Range")
+    bool _earlyLongSetup = deskEarlySetup and _deskVolOk and _sweepLow3 and _dispBull3 and _iBull5 and nz(lb_cur) >= nz(sb_cur) and _deskRiskOkLong
+    bool _earlyShortSetup = deskEarlySetup and _deskVolOk and _sweepHigh3 and _dispBear3 and _iBear5 and nz(sb_cur) >= nz(lb_cur) and _deskRiskOkShort
+    bool _earlyStreakLong = deskCandidate == 1 and deskStreak == 1 and _deskVolOk and not (deskRangeGuard and trendState == "Range") and _deskRiskOkLong
+    bool _earlyStreakShort = deskCandidate == -1 and deskStreak == 1 and _deskVolOk and not (deskRangeGuard and trendState == "Range") and _deskRiskOkShort
     deskEarlyDir := deskState == 0 and (_earlyLongSetup or _earlyStreakLong) and not _earlyShortSetup ? 1 : deskState == 0 and (_earlyShortSetup or _earlyStreakShort) and not _earlyLongSetup ? -1 : 0
     deskEarlyKind := deskState == 0 and (_earlyLongSetup or _earlyStreakLong) and not _earlyShortSetup ? (_earlyLongSetup ? "SETUP" : "STREAK") : deskState == 0 and (_earlyShortSetup or _earlyStreakShort) and not _earlyLongSetup ? (_earlyShortSetup ? "SETUP" : "STREAK") : ""
     if deskEarlyDir == 1 and _prevEarly != 1
