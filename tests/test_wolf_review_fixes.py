@@ -50,8 +50,11 @@ class ReviewFixes(unittest.TestCase):
         self.assertIn('_fibTimeLocked', SRC)
         self.assertIn('_mMono1', SRC)
         self.assertEqual(SRC.count('f_tfState()'), 11)
-        self.assertIn('_mOkAll = array.from(_mOk0, _mOkC0, _m3Mn and _m3Dir != 0 and 180 > _chartSec', SRC)
-        self.assertIn('_mMono1 and _mDir1 != 0 and _tfSec1 > _chartSec', SRC)
+        self.assertIn('_mOkAll = array.from(_mOk0, _mOkC0, _m3Mn and _m3Dir != 0 and 180 >= _chartSec', SRC)
+        self.assertIn('_mMono1 and _mDir1 != 0 and _tfSec1 >= _chartSec', SRC)
+        # TF equal to the chart is eligible too, so a daily wave also draws
+        # on the daily chart (not only on 3m/5m charts via the fixed context).
+        self.assertIn('_m1DMn and _m1DDir != 0 and 86400 >= _chartSec', SRC)
         # Fixed TFs now reuse f_tfState (same structure engine as chart/slots),
         # so a wave detected on its own chart TF latches identically from a 1m chart.
         self.assertNotIn('f_monoState', SRC)
