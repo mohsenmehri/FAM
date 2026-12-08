@@ -85,6 +85,7 @@ class IntegratedV43Checks(unittest.TestCase):
         self.assertIn('_aReady = array.new_bool(0)', NEW)
         self.assertIn('_aHigher = array.new_bool(0)', NEW)
         self.assertIn('array.push(_aReady, _deskMarketOk and _hi2', NEW)
+        self.assertLess(NEW.index('_aTf'), NEW.index("if shouldRender and Stable1 and matrixStyle == 'Violet Emerald'"))
         self.assertIn('"TF≤CHART"', NEW)
 
     def test_desk_cell_does_not_use_reserved_text_parameter(self):
