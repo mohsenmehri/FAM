@@ -66,6 +66,9 @@ class ReviewFixes(unittest.TestCase):
         self.assertLess(SRC.index('_la1 = _tfSec1'), SRC.index('_cfMono1] = request.security'))
         self.assertLess(SRC.index('_chartSec = timeframe.in_seconds()'), _iMono)
         self.assertIn('int _off = bar_index - _to + _k', SRC)
+        # Only candles strictly between anchors 0 and 1 are checked (endpoints excluded).
+        self.assertIn('for _k = 1 to _to - _from - 1', SRC)
+        self.assertIn('_to - _from >= 2', SRC)
         # Direction convention must match f_stepStructure: 2=bullish, 1=bearish.
         self.assertIn('_dir == 2 ? close[_off] < open[_off] : close[_off] > open[_off]', SRC)
         self.assertIn('bar_index - _from <= 3000', SRC)
