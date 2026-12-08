@@ -222,7 +222,8 @@ f_isSaturated(int recSize, int tombSize, int recCap, int tombCap, bool anyEvicta
 
 f_evictRecs(string[] ids, int[] tfs, int[] orgs, int[] states, int[] cSecs, int[] cVals, int window) =>
     int evicted = 0
-    for i = array.size(ids) - 1 to 0 by -1
+    int i = array.size(ids) - 1
+    while i >= 0
         int c = f_ctxFor(cSecs, cVals, array.get(tfs, i))
         if array.get(states, i) == 1 and not na(c) and c - array.get(orgs, i) > window
             array.remove(ids, i)
@@ -230,17 +231,20 @@ f_evictRecs(string[] ids, int[] tfs, int[] orgs, int[] states, int[] cSecs, int[
             array.remove(orgs, i)
             array.remove(states, i)
             evicted += 1
+        i -= 1
     evicted
 
 f_evictTombs(string[] ids, int[] tfs, int[] orgs, int[] cSecs, int[] cVals, int window) =>
     int evicted = 0
-    for i = array.size(ids) - 1 to 0 by -1
+    int i = array.size(ids) - 1
+    while i >= 0
         int c = f_ctxFor(cSecs, cVals, array.get(tfs, i))
         if not na(c) and c - array.get(orgs, i) > window
             array.remove(ids, i)
             array.remove(tfs, i)
             array.remove(orgs, i)
             evicted += 1
+        i -= 1
     evicted
 
 f_tryAlloc(string[] rIds, int[] rTfs, int[] rOrgs, int[] rStates, string[] tIds, int[] tTfs, int[] tOrgs, int[] cSecs, int[] cVals, string id, int tfSec, int orgIdx, int recCap, int tombCap, int window) =>
@@ -288,8 +292,8 @@ if bar_index == 20 and not _scenDone
                 array.set(cTf, j, array.get(cTf, j + 1))
                 array.set(cId, j + 1, _ti)
                 array.set(cTf, j + 1, _tt)
-    string[] r4 = array.new_string()
-    int[] rt4 = array.new_int()
+    string[] reg4 = array.new_string()
+    int[] regt4 = array.new_int()
     int[] ro4 = array.new_int()
     int[] rs4 = array.new_int()
     string[] tb4 = array.new_string()
@@ -297,11 +301,11 @@ if bar_index == 20 and not _scenDone
     int[] to4 = array.new_int()
     int[] cm4s = array.from(300, 900, 1800)
     int[] cm4v = array.from(10, 10, 10)
-    int _a1 = f_tryAlloc(r4, rt4, ro4, rs4, tb4, tt4, to4, cm4s, cm4v, array.get(cId, 0), array.get(cTf, 0), 0, 2, 8, 50)
-    int _a2 = f_tryAlloc(r4, rt4, ro4, rs4, tb4, tt4, to4, cm4s, cm4v, array.get(cId, 1), array.get(cTf, 1), 0, 2, 8, 50)
-    int _a3 = f_tryAlloc(r4, rt4, ro4, rs4, tb4, tt4, to4, cm4s, cm4v, array.get(cId, 2), array.get(cTf, 2), 0, 2, 8, 50)
-    int _aDup = f_tryAlloc(r4, rt4, ro4, rs4, tb4, tt4, to4, cm4s, cm4v, array.get(cId, 0), array.get(cTf, 0), 0, 2, 8, 50)
-    _t4pass := _a1 == 0 and _a2 == 0 and _a3 == 3 and _aDup == 1 and array.size(r4) == 2
+    int _a1 = f_tryAlloc(reg4, regt4, ro4, rs4, tb4, tt4, to4, cm4s, cm4v, array.get(cId, 0), array.get(cTf, 0), 0, 2, 8, 50)
+    int _a2 = f_tryAlloc(reg4, regt4, ro4, rs4, tb4, tt4, to4, cm4s, cm4v, array.get(cId, 1), array.get(cTf, 1), 0, 2, 8, 50)
+    int _a3 = f_tryAlloc(reg4, regt4, ro4, rs4, tb4, tt4, to4, cm4s, cm4v, array.get(cId, 2), array.get(cTf, 2), 0, 2, 8, 50)
+    int _aDup = f_tryAlloc(reg4, regt4, ro4, rs4, tb4, tt4, to4, cm4s, cm4v, array.get(cId, 0), array.get(cTf, 0), 0, 2, 8, 50)
+    _t4pass := _a1 == 0 and _a2 == 0 and _a3 == 3 and _aDup == 1 and array.size(reg4) == 2
     _t4detail := "SIM order=" + array.get(cId, 0) + "," + array.get(cId, 1) + "," + array.get(cId, 2) + " res=" + str.tostring(_a1) + str.tostring(_a2) + str.tostring(_a3) + " dup=" + str.tostring(_aDup)
     // T6: per-TF clocks + overflow/tombstone/saturation/recovery (SIMULATION only)
     string[] r6 = array.new_string()
