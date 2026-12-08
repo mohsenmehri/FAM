@@ -171,7 +171,12 @@ class AccuracyPanelChecks(unittest.TestCase):
         self.assertIn('_isLongBias ? -20.0 : _isShortBias ?  22.0', S)
         self.assertIn("deskMinRiskAtr = input.float(0.0", S)
         self.assertIn("deskMaxRiskAtr = input.float(3.0", S)
-        self.assertIn('_deskRiskOk = (deskMaxRiskAtr <= 0 or _deskRiskAtrNow <= deskMaxRiskAtr) and (deskMinRiskAtr <= 0 or _deskRiskAtrNow >= deskMinRiskAtr)', S)
+        self.assertIn('bool _deskRiskOkLong = (deskMaxRiskAtr <= 0 or _deskRiskAtrLong <= deskMaxRiskAtr)', S)
+        self.assertIn('bool _deskRiskOkShort = (deskMaxRiskAtr <= 0 or _deskRiskAtrShort <= deskMaxRiskAtr)', S)
+        self.assertIn('bool _deskRiskOk = deskRaw == 1 ? _deskRiskOkLong : _deskRiskOkShort', S)
+        self.assertEqual(S.count('and _deskRiskOkLong'), 2)
+        self.assertEqual(S.count('and _deskRiskOkShort'), 2)
+        self.assertIn('_macro == "AltSeason"\n            _macroScore := _isLongBias ?  20.0 : _isShortBias ? -20.0', S)
 
     def test_f_px_helper_not_recursive(self):
         self.assertIn('f_px(float v) =>\n    str.tostring(v, format.mintick)', S)
