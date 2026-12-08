@@ -83,7 +83,7 @@ class AccuracyPanelChecks(unittest.TestCase):
 
     def test_decision_latched_on_closed_bar_gate(self):
         self.assertIn('var bool deskDataOkClosed = false', S)
-        self.assertIn('deskDataOkClosed := _deskDataOk', S)
+        self.assertIn('deskDataOkClosed := _deskDataOkEff', S)
         self.assertIn('not deskDataOkClosed ? "WAIT" : deskState == 0 and deskEarlyDir == 1 ? "EARLY LONG"', S)
 
     def test_fibo_levels_drawn_when_guide_anchor_unavailable(self):
@@ -140,6 +140,15 @@ class AccuracyPanelChecks(unittest.TestCase):
         self.assertIn('Risk too large • confirmation rejected', S)
         self.assertNotIn('? :', S)
         self.assertIn('deskDataOkClosed ? color.rgb(180, 30, 50) : deskState == 0', S)
+
+    def test_soft_macro_early_setup_and_vol_guard(self):
+        self.assertIn("deskMacroMode = input.string('Hard gate', 'Macro gate mode'", S)
+        self.assertIn("_deskDataOkEff = deskMacroMode == 'Soft (advisory)' ? _deskDataOkSoft : _deskDataOk", S)
+        self.assertIn('deskDataOkClosed := _deskDataOkEff', S)
+        self.assertIn('_earlyLongSetup = deskEarlySetup and _deskVolOk and _sweepLow3 and _dispBull3 and _iBull5', S)
+        self.assertIn('deskStreak >= deskConfirmBars and _deskRiskOk and _deskVolOk', S)
+        self.assertIn('_regimeVolatile =', S)
+        self.assertIn('range: reversals only', S)
 
     def test_no_new_request_security_sites(self):
         self.assertEqual(len(re.findall(r'\brequest\.security\(', S)), 26)
