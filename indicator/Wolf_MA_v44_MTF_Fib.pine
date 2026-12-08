@@ -33,17 +33,16 @@ _pc56_43_25 = color.rgb(56, 43, 25)
 
 marketMode  = input.string('Auto', 'Market Mode', options = ['Auto', 'Crypto', 'Gold/Forex'], group = 'Market Selection')
 _autoTicker = str.upper(syminfo.ticker)
-_autoGold = str.contains(_autoTicker, 'XAU') or str.contains(_autoTicker, 'GOLD') or str.pos(_autoTicker, 'PAXG') == 0 or str.upper(syminfo.basecurrency) == 'PAXG'
-_autoCrypto = not _autoGold and (syminfo.type == 'crypto' or str.pos(_autoTicker, 'BTC') == 0 or str.pos(_autoTicker, 'XBT') == 0 or str.contains(_autoTicker, 'USDT'))
+_autoGold = str.contains(_autoTicker, 'XAU') or str.contains(_autoTicker, 'GOLD') or str.contains(_autoTicker, 'PAXG') or str.upper(syminfo.basecurrency) == 'PAXG'
+_autoCrypto = not _autoGold and (syminfo.type == 'crypto' or str.contains(_autoTicker, 'BTC') or str.contains(_autoTicker, 'XBT') or str.contains(_autoTicker, 'USDT'))
 isGoldMode = marketMode == 'Gold/Forex' or (marketMode == 'Auto' and not _autoCrypto)
 
 deskShow = input.bool(true, 'Show decision panel', group = 'Decision Desk')
-matrixStyle = input.string('Violet Emerald', 'Multi-timeframe table style', options = ['Violet Emerald'], group = 'Decision Desk')
 deskPosInput = input.string('Bottom Left', 'Panel position', options = ['Top Left', 'Top Center', 'Top Right', 'Bottom Left', 'Bottom Center', 'Bottom Right'], group = 'Decision Desk')
 deskSizeInput = input.string('Small', 'Panel text size', options = ['Tiny', 'Small', 'Normal'], group = 'Decision Desk')
 deskCompact = input.bool(false, 'Compact panel (mobile)', group = 'Decision Desk')
-deskConfirmBars = input.int(3, 'Strong bars to confirm direction', maxval = 10, group = 'Decision Desk')
-deskExitBars = input.int(3, 'Weak or opposite bars before WAIT', maxval = 20, group = 'Decision Desk')
+deskConfirmBars = input.int(3, 'Strong bars to confirm direction', minval = 1, maxval = 10, group = 'Decision Desk')
+deskExitBars = input.int(3, 'Weak or opposite bars before WAIT', minval = 1, maxval = 20, group = 'Decision Desk')
 deskTP1Mult = input.float(1.0, 'TP1 multiple (R)', group = 'Decision Desk')
 deskTP2Mult = input.float(2.0, 'TP2 multiple (R)', group = 'Decision Desk')
 deskMaxRiskAtr = input.float(3.0, 'Max structure risk (ATR, 0=off)', group = 'Decision Desk')
@@ -51,16 +50,16 @@ deskMinRiskAtr = input.float(0.0, 'Min structure risk (ATR, 0=off)', group = 'De
 deskMacroMode = input.string('Hard gate', 'Macro gate mode', options = ['Hard gate', 'Soft (advisory)', 'Ignore macro'], group = 'Decision Desk')
 deskEarlySetup = input.bool(true, 'EARLY full setup (sweep+displacement+structure)', group = 'Decision Desk')
 deskBlockVolatile = input.bool(true, 'Block entries on volatility spikes', group = 'Decision Desk')
-deskVolBodyMult = input.float(2.5, 'Volatility body multiple (xATR)', group = 'Decision Desk')
+deskVolBodyMult = input.float(2.5, 'Volatility body multiple (xATR)', minval = 0.1, group = 'Decision Desk')
 deskVolAtrRatio = input.float(2.0, 'Volatility ATR ratio cap', group = 'Decision Desk')
 deskRangeGuard = input.bool(true, 'Range guard (reversals only)', group = 'Decision Desk')
 deskVolGateLegacy = input.bool(true, 'Volatility filter gates legacy alerts', group = 'Decision Desk')
-deskMaxAge = input.int(1, 'Maximum macro age in hours', maxval = 720, group = 'Decision Desk')
+deskMaxAge = input.int(1, 'Maximum macro age in hours', minval = 0, maxval = 720, group = 'Decision Desk')
 deskLiveClock = input.bool(true, 'Use wall clock for live data age', group = 'Decision Desk')
 fibVisualMode = input.string('Key levels', 'Fibonacci display', options = ['Key levels', 'All enabled', 'Off'], group = 'Decision Desk')
 fiboCustomLevels = input.string('', 'Custom fibo values (override)', group = 'Structure Fibonacci')
 fibAvoidOverlap = input.bool(true, 'Reduce Fibonacci label overlap', group = 'Decision Desk')
-fibLabelSpacing = input.float(0.35, 'Label spacing in ATR', maxval = 5.0, group = 'Decision Desk')
+fibLabelSpacing = input.float(0.35, 'Label spacing in ATR', minval = 0.0, maxval = 5.0, group = 'Decision Desk')
 
 Stable1     = input.bool(true, 'Show Table Brief', group = 'Table Brief')
 posInput1   = input.string('Bottom Right', 'Position',  options = ['Bottom Left','Bottom Right','Top Left','Top Right'], group = 'Table Brief')
@@ -100,12 +99,12 @@ getLineStyle(lineOption) =>
 f_px(float v) =>
     str.tostring(v, format.mintick)
 
-f_r1(v) =>
+f_r1(float v) =>
     str.tostring(v, "#.#")
 
-emaFastLen     = input.int(20, 'EMA Fast',           group = 'Trend Engine', maxval = 500)
-emaSlowLen     = input.int(50, 'EMA Slow',           group = 'Trend Engine', maxval = 500)
-structLookback = input.int(10, 'Structure Lookback', group = 'Trend Engine', maxval = 200)
+emaFastLen     = input.int(20, 'EMA Fast',           group = 'Trend Engine', minval = 1, maxval = 500)
+emaSlowLen     = input.int(50, 'EMA Slow',           group = 'Trend Engine', minval = 1, maxval = 500)
+structLookback = input.int(10, 'Structure Lookback', group = 'Trend Engine', minval = 1, maxval = 200)
 
 
 structProfile = input.string(
@@ -145,7 +144,7 @@ enableMssPresets   = input.bool(true, 'Tag MSS in non-Custom profiles', group = 
 mssSweepLookback   = input.int(12,      'MSS Sweep Lookback (bars)', maxval = 60, group = '3. Institutional MSS ★')
 mssDispMult        = input.float(1.3,   'MSS Displacement ATR Mult', maxval = 5.0, group = '3. Institutional MSS ★')
 mssFvgLookback     = input.int(3,       'MSS FVG Lookback (bars)', maxval = 15, group = '3. Institutional MSS ★')
-mssMinScore        = input.int(2,       'MSS Min Score (out of 3)', maxval = 3,  group = '3. Institutional MSS ★')
+mssMinScore        = input.int(2,       'MSS Min Score (out of 3)', minval = 0, maxval = 3,  group = '3. Institutional MSS ★')
 mssWeakDisplay     = input.string('Dim', 'Weak Non-MSS Breaks Display',     options = ['Normal', 'Dim', 'Hide'], group = '3. Institutional MSS ★')
 mssBullColor       = input.color(#00E676, 'Bullish MSS ★ Color',            group = '3. Institutional MSS ★')
 mssBearColor       = input.color(#FF1744, 'Bearish MSS ★ Color',            group = '3. Institutional MSS ★')
@@ -2604,10 +2603,10 @@ _deskDataOkEff = deskMacroMode == 'Soft (advisory)' ? _deskDataOkSoft : deskMacr
 _tkrUp  = str.upper(syminfo.ticker)
 _baseUp = str.upper(syminfo.basecurrency)
 _isBtcFallback = _baseUp == "" and (
-     str.pos(_tkrUp, "BTCUSD") == 0 or str.pos(_tkrUp, "BTCEUR") == 0 or
-     str.pos(_tkrUp, "BTCGBP") == 0 or str.pos(_tkrUp, "BTCPERP") == 0 or
-     str.pos(_tkrUp, "BTC1!")  == 0 or str.pos(_tkrUp, "XBTUSD")  == 0 or
-     str.pos(_tkrUp, "XBT1!")  == 0)
+     str.contains(_tkrUp, "BTCUSD") or str.contains(_tkrUp, "BTCEUR") or
+     str.contains(_tkrUp, "BTCGBP") or str.contains(_tkrUp, "BTCPERP") or
+     str.contains(_tkrUp, "BTC1!") or str.contains(_tkrUp, "XBTUSD") or
+     str.contains(_tkrUp, "XBT1!"))
 _isBtcChart = (_baseUp == "BTC" or _baseUp == "XBT" or _isBtcFallback) and not str.contains(_tkrUp, ".D")
 
 macro_cur            = f_getMacroRegime(isGoldMode, dxyUp, us10yUp, vixUp, tUp_cur, bUp_cur, uUp_cur, aUp_cur)
@@ -3153,7 +3152,7 @@ pos1  = posInput1 == 'Bottom Left' ? position.bottom_left : posInput1 == 'Bottom
 var table  violetMatrix = na
 
 
-if (not Stable1 or matrixStyle != 'Violet Emerald') and not na(violetMatrix)
+if not Stable1 and not na(violetMatrix)
     table.delete(violetMatrix)
     violetMatrix := na
 
@@ -3327,7 +3326,7 @@ color deskRiskColor = _isLight ? (not na(deskCurR) and deskCurR <= -1 ? color.rg
 color deskFg = _isLight ? (deskHolding ? _pc140_95_10 : deskState == 1 and deskDataOkClosed ? _pc0_110_70 : deskState == -1 and deskDataOkClosed ? _pc180_30_50 : deskState == 0 and deskDataOkClosed and deskEarlyDir == 1 ? _pc0_110_70 : deskState == 0 and deskDataOkClosed and deskEarlyDir == -1 ? _pc180_30_50 : _pc140_95_10) : (deskHolding ? _pc218_175_100 : deskState == 1 and deskDataOkClosed ? _pc69_205_155 : deskState == -1 and deskDataOkClosed ? _pcRose : deskState == 0 and deskDataOkClosed and deskEarlyDir == 1 ? _pc69_205_155 : deskState == 0 and deskDataOkClosed and deskEarlyDir == -1 ? _pcRose : _pc218_175_100)
 color deskBg = _isLight ? (deskHolding ? _pc245_235_210 : deskState == 1 and deskDataOkClosed ? color.rgb(205, 242, 225) : deskState == -1 and deskDataOkClosed ? color.rgb(250, 222, 228) : _pc245_235_210) : (deskHolding ? _pc56_43_25 : deskState == 1 and deskDataOkClosed ? color.rgb(12, 64, 49) : deskState == -1 and deskDataOkClosed ? color.rgb(70, 27, 38) : _pc56_43_25)
 
-if Stable1 and matrixStyle == 'Violet Emerald' and na(violetMatrix)
+if Stable1 and na(violetMatrix)
     violetMatrix := table.new(pos1, 6, 8, bgcolor = _tblBgEff, frame_color = _frameEff, frame_width = 1, border_color = _borderEff, border_width = 1)
     table.merge_cells(violetMatrix, 0, 0, 5, 0)
 
@@ -3347,7 +3346,7 @@ f_violetRow(int row, string tf, bool ready, bool higher, string trend, float lb,
     f_violetCell(4, row, ready ? f_shortMacro(macro) : "DATA?", ready ? _hdrTxtEff : _nameTxtEff, bg)
     f_violetCell(5, row, ready ? signal : higher ? "DATA?" : "TF≤CHART", ready ? sigColor : _hdrTxtEff, ready ? sigBg : bg)
 
-if shouldRender and Stable1 and matrixStyle == 'Violet Emerald' and not na(violetMatrix)
+if shouldRender and Stable1 and not na(violetMatrix)
     f_violetCell(0, 0, "WOLF M-A   /   TF RAW + CURRENT STABLE", _hdrTxtEff, _hdrBgEff)
     f_violetCell(0, 1, "TIME", _nameTxtEff, _nameBgEff)
     f_violetCell(1, 1, "TREND", _nameTxtEff, _nameBgEff)
