@@ -2125,6 +2125,11 @@ bool   fibTipConf  = false
 string fibTfSuffix = ''
 bool   _fibTimeLocked = false
 var int _monoLatch    = -1
+var int _fibTcA1T     = na
+var int _fibTcA0T     = na
+var int _fibTcLatch   = -1
+var int _fibTcA1Idx   = 0
+var int _fibTcA0Idx   = 0
 
 _chartSec = timeframe.in_seconds()
 _tfSec1   = timeframe.in_seconds(ticker1TFCustom)
@@ -2214,8 +2219,15 @@ if _effFibMode == 'Mono-Color Wave (Auto TF)'
         else
             fibA1Time  := array.get(_mTST, _ti)
             fibA0Time  := array.get(_mTLT, _ti)
-            fibA1Idx   := 0
-            fibA0Idx   := 0
+            if fibA1Time != _fibTcA1T or fibA0Time != _fibTcA0T or _monoLatch != _fibTcLatch
+                int _candSec = timeframe.in_seconds(array.get(_mTT, _ti))
+                _fibTcA1Idx   := f_findHtfAnchorBar(fibA1Time, nz(_candSec) * 1000, _mdir == 1)
+                _fibTcA0Idx   := f_findHtfAnchorBar(fibA0Time, nz(_candSec) * 1000, _mdir == 2)
+                _fibTcA1T     := fibA1Time
+                _fibTcA0T     := fibA0Time
+                _fibTcLatch   := _monoLatch
+            fibA1Idx   := _fibTcA1Idx
+            fibA0Idx   := _fibTcA0Idx
             fibTipConf := true
             _fibTimeLocked := true
             fibTfSuffix := ' [' + getTFLabel(array.get(_mTT, _ti)) + ']'

@@ -93,6 +93,11 @@ class ReviewFixes(unittest.TestCase):
         self.assertIn("[mono:run]", SRC)
         self.assertIn('_run0Ok', SRC)
         self.assertIn('>= 0.5 * math.abs(_cLegP - _cStrongP)', SRC)
+        # TF-latch level lines must start at the anchor chart bars, not at
+        # the 500-bar clamp (fibA1Idx was 0 -> lines spanned the whole chart).
+        self.assertIn('f_findHtfAnchorBar(fibA1Time', SRC)
+        self.assertIn('_fibTcA1Idx', SRC)
+        self.assertNotIn('fibA1Idx   := 0', SRC)
 
     def test_htf_anchor_search_runs_once_per_anchor(self):
         self.assertNotIn('or na(_htfA1ChartIdx))', SRC)
