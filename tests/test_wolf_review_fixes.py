@@ -106,6 +106,12 @@ class ReviewFixes(unittest.TestCase):
         # 500-bar scan does not rerun on every bar (Replay timeout safety).
         self.assertIn('var int _c1t', SRC)
         self.assertIn('var int _c2t', SRC)
+        # Anchor-time history refs must stay within the bars-back limit
+        # (unguarded: 'Invalid number of bars back' runtime error, image-47).
+        self.assertIn('bar_index - _oSi <= ANCHOR_SEARCH_BARS ? time[bar_index - _oSi]', SRC)
+        self.assertIn('bar_index - _tfLi <= ANCHOR_SEARCH_BARS ? time[bar_index - _tfLi]', SRC)
+        self.assertIn('bar_index - _cfOSi <= ANCHOR_SEARCH_BARS ? time[bar_index - _cfOSi]', SRC)
+        self.assertIn('bar_index - _cfLi <= ANCHOR_SEARCH_BARS ? time[bar_index - _cfLi]', SRC)
 
     def test_htf_anchor_search_runs_once_per_anchor(self):
         self.assertNotIn('or na(_htfA1ChartIdx))', SRC)
