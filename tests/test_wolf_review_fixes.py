@@ -54,6 +54,7 @@ class ReviewFixes(unittest.TestCase):
         self.assertIn('_mMono1 and _mDir1 != 0 and _tfSec1 > _chartSec', SRC)
         self.assertEqual(SRC.count('f_monoState()'), 7)
         self.assertIn("'720', f_monoState()", SRC)
+        self.assertEqual(SRC.count('f_monoState(), lookahead = barmerge.lookahead_off'), 6)
         self.assertIn('_monoLatch <= 21', SRC)
         self.assertIn('for _mi = 1 to 21', SRC)
         for _decl in ('bool[] _mTOk', 'float[] _mTS', 'float[] _mTL', 'int[] _mTD', 'int[] _mTST', 'int[] _mTLT', 'string[] _mTT'):
