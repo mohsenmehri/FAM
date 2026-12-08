@@ -69,6 +69,7 @@ f_barTest() =>
     float _pl = ta.pivotlow(low, 5, 5)
     if not na(_pl)
         _org := bar_index - 5
+        _orgT := time[5]
     int _ctx1 = bar_index[1]
     int _org1 = _org[1]
     int _age1 = na(_ctx1) or na(_org1) ? na : _ctx1 - _org1
@@ -96,28 +97,63 @@ int _bt60ncfirst = na(bt60nc) ? na : bt60nc.firstIdx
 f_emittable(int age) => not na(age) and age <= 3000
 bool _boundaryPass = f_emittable(2999) and f_emittable(3000) and not f_emittable(3001)
 
-// Chart-side transition counters (independent age reference, seeded at first sight)
+// Chart-side transition counters (independent age reference, seeded at first sight).
+// NOTE: comparisons against a na var yield na, so seeding uses explicit na() checks.
 var int _prevCtx60 = na
 var int _since60 = na
 var int _lastOrgT60 = na
-if not na(_bt60ctx) and _bt60ctx != _prevCtx60
+bool _ch60 = false
+if na(_prevCtx60)
+    _ch60 := not na(_bt60ctx)
+else if not na(_bt60ctx)
+    _ch60 := _bt60ctx != _prevCtx60
+if _ch60
     _prevCtx60 := _bt60ctx
-    if _bt60orgT != _lastOrgT60
-        _lastOrgT60 := _bt60orgT
-        _since60 := _bt60age
-    else if not na(_since60)
-        _since60 += 1
+    if not na(_bt60age)
+        if not na(_bt60orgT) and (na(_lastOrgT60) or _bt60orgT != _lastOrgT60)
+            _lastOrgT60 := _bt60orgT
+            _since60 := _bt60age
+        else if na(_since60)
+            _since60 := _bt60age
+        else
+            _since60 += 1
 
 var int _prevCtxD = na
 var int _sinceD = na
 var int _lastOrgTD = na
-if not na(_btDctx) and _btDctx != _prevCtxD
+bool _chD = false
+if na(_prevCtxD)
+    _chD := not na(_btDctx)
+else if not na(_btDctx)
+    _chD := _btDctx != _prevCtxD
+if _chD
     _prevCtxD := _btDctx
-    if _btDorgT != _lastOrgTD
-        _lastOrgTD := _btDorgT
-        _sinceD := _btDage
-    else if not na(_sinceD)
-        _sinceD += 1
+    if not na(_btDage)
+        if not na(_btDorgT) and (na(_lastOrgTD) or _btDorgT != _lastOrgTD)
+            _lastOrgTD := _btDorgT
+            _sinceD := _btDage
+        else if na(_sinceD)
+            _sinceD := _btDage
+        else
+            _sinceD += 1
+
+// Chart-side DELIVERY tracking: first chart bar where each request delivers non-na.
+// Decisive calc_bars_count test: delivery span in chart bars (calc vs no-calc).
+var int _dCh60 = na
+var int _dCx60 = na
+if na(_dCh60) and not na(_bt60ctx)
+    _dCh60 := bar_index
+    _dCx60 := _bt60ctx
+var int _dCh60nc = na
+var int _dCx60nc = na
+if na(_dCh60nc) and not na(_bt60ncctx)
+    _dCh60nc := bar_index
+    _dCx60nc := _bt60ncctx
+var int _dChD = na
+var int _dCxD = na
+if na(_dChD) and not na(_btDctx)
+    _dChD := bar_index
+    _dCxD := _btDctx
 
 // ---------------- T2/T3: UDT requests (budget structure) ----------------
 f_tfTest() =>
@@ -399,7 +435,7 @@ if barstate.islast
     table.cell(_tbl, 0, 4, "T1 D transCount vs age: " + str.tostring(_sinceD) + " vs " + str.tostring(_btDage) + " | 60mNoCalcW=" + str.tostring(_wn60), text_size = size.small, text_color = color.white)
     table.cell(_tbl, 1, 4, _t1matchD ? "MATCH" : "DIFF", text_size = size.small, text_color = _t1matchD ? color.lime : color.orange)
     table.cell(_tbl, 0, 5, "T2 TfState25/HtState9 sample 5m:", text_size = size.small, text_color = color.white)
-    table.cell(_tbl, 1, 5, (na(t5m) ? "na" : t5m.trend) + " conf=" + str.tostring(na(t5m) ? na : t5m.conf) + " ctx=" + str.tostring(na(t5m) ? na : t5m.ctxBarIdx) + " htDir=" + str.tostring(na(h240) ? na : h240.dir), text_size = size.small, text_color = color.white)
+    table.cell(_tbl, 1, 5, (na(t5m) ? "na" : t5m.trend) + " c=" + str.tostring(na(t5m) ? na : t5m.conf) + " x=" + str.tostring(na(t5m) ? na : t5m.ctxBarIdx) + " ht=" + str.tostring(na(h240) ? na : h240.dir), text_size = size.small, text_color = color.white)
     table.cell(_tbl, 0, 6, "T3 requests=38 elements=59 (12+1+4 UDT + 42 desk)", text_size = size.small, text_color = color.white)
     table.cell(_tbl, 1, 6, "COUNTED (compile=TV)", text_size = size.small, text_color = color.orange)
     table.cell(_tbl, 0, 7, "T4A alloc order+dedup: " + _t4detail, text_size = size.small, text_color = color.white)
@@ -414,3 +450,9 @@ if barstate.islast
     table.cell(_tbl, 1, 11, "MANUAL compare ctx/org/age", text_size = size.small, text_color = color.orange)
     table.cell(_tbl, 0, 12, "Desk sample m1a/r5:", text_size = size.small, text_color = color.white)
     table.cell(_tbl, 1, 12, str.tostring(m1a) + "/" + str.tostring(r5), text_size = size.small, text_color = color.white)
+    table.cell(_tbl, 0, 13, "T1 DELIV60calc firstCh=" + str.tostring(_dCh60) + " spanCh=" + str.tostring(bar_index - _dCh60 + 1) + " spanCtx=" + str.tostring(_bt60ctx - _dCx60 + 1) + " totCh=" + str.tostring(bar_index + 1), text_size = size.small, text_color = color.white)
+    table.cell(_tbl, 1, 13, "OBSERVE (TV)", text_size = size.small, text_color = color.orange)
+    table.cell(_tbl, 0, 14, "T1 DELIV60noCalc firstCh=" + str.tostring(_dCh60nc) + " spanCh=" + str.tostring(bar_index - _dCh60nc + 1) + " spanCtx=" + str.tostring(_bt60ncctx - _dCx60nc + 1), text_size = size.small, text_color = color.white)
+    table.cell(_tbl, 1, 14, "OBSERVE (TV)", text_size = size.small, text_color = color.orange)
+    table.cell(_tbl, 0, 15, "T1 DELIVDcalc firstCh=" + str.tostring(_dChD) + " spanCh=" + str.tostring(bar_index - _dChD + 1) + " spanCtx=" + str.tostring(_btDctx - _dCxD + 1), text_size = size.small, text_color = color.white)
+    table.cell(_tbl, 1, 15, "OBSERVE (TV)", text_size = size.small, text_color = color.orange)
