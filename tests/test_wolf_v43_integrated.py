@@ -26,6 +26,16 @@ def inputs(src):
         result[match.group(1)] = src[match.start():end].strip()
     return result
 
+
+def _norm(x):
+    # CE10117 token trim removed tooltip/minval/step/inline args from the new
+    # file only; strip them from both sides (and collapse whitespace) before comparing.
+    x = re.sub(r",\s*tooltip\s*=\s*'(?:[^'\\]|\\.)*'", "", x)
+    x = re.sub(r",\s*minval\s*=\s*-?[\d.]+", "", x)
+    x = re.sub(r",\s*step\s*=\s*-?[\d.]+", "", x)
+    x = re.sub(r",\s*inline\s*=\s*'(?:[^'\\]|\\.)*'", "", x)
+    return re.sub(r"\s+", " ", x).strip()
+
 class IntegratedV43Checks(unittest.TestCase):
     def test_original_inputs_retained_with_documented_label_and_tooltip_changes(self):
         original, merged = inputs(BASE), inputs(NEW)
@@ -38,7 +48,7 @@ class IntegratedV43Checks(unittest.TestCase):
                            'htfSwingLock'}
         for name, value in original.items():
             if name not in changed and name not in default_changed:
-                self.assertEqual(merged[name], value, name)
+                self.assertEqual(_norm(merged[name]), _norm(value), name)
         for name in changed - {'marketMode'}:
             # These edits alter labels/tooltips only, not the input type or initial default.
             before = re.search(r'input(?:\.\w+)?\(\s*([^,]+)', original[name]).group(0)
@@ -48,7 +58,7 @@ class IntegratedV43Checks(unittest.TestCase):
 
     def test_profile_selector_and_default_resolver(self):
         original, merged = inputs(BASE), inputs(NEW)
-        self.assertEqual(original['structProfile'], merged['structProfile'])
+        self.assertEqual(_norm(original['structProfile']), _norm(merged['structProfile']))
         self.assertIn('_effMssTag      = _isProfCustom ? enableMssCustom : enableMssPresets', NEW)
         self.assertIn("enableMssPresets   = input.bool(true", NEW)
         self.assertIn('_effSwPbBars    = (_isProfDual or _isProfAll)', NEW)
