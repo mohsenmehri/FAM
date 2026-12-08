@@ -176,26 +176,32 @@ h240  = request.security(syminfo.tickerid, "240", f_htTest(), lookahead = barmer
 // Result codes: 0 allocated, 1 duplicate, 2 tombstoned-burned, 3 overflow->tombstone, 4 saturated-rejected
 f_find(string[] ids, string id) =>
     int found = -1
-    for i = 0 to array.size(ids) - 1
+    int i = 0
+    while i < array.size(ids)
         if array.get(ids, i) == id
             found := i
             break
+        i += 1
     found
 
 f_ctxFor(int[] tfSecs, int[] ctxVals, int tfSec) =>
     int v = na
-    for i = 0 to array.size(tfSecs) - 1
+    int i = 0
+    while i < array.size(tfSecs)
         if array.get(tfSecs, i) == tfSec
             v := array.get(ctxVals, i)
             break
+        i += 1
     v
 
 f_setCtx(int[] tfSecs, int[] ctxVals, int tfSec, int v) =>
     int idx = -1
-    for i = 0 to array.size(tfSecs) - 1
+    int i = 0
+    while i < array.size(tfSecs)
         if array.get(tfSecs, i) == tfSec
             idx := i
             break
+        i += 1
     if idx >= 0
         array.set(ctxVals, idx, v)
     else
@@ -204,17 +210,21 @@ f_setCtx(int[] tfSecs, int[] ctxVals, int tfSec, int v) =>
 
 f_anyEvictable(string[] rIds, int[] rTfs, int[] rOrgs, int[] rStates, string[] tIds, int[] tTfs, int[] tOrgs, int[] cSecs, int[] cVals, int window) =>
     bool any = false
-    for i = 0 to array.size(rIds) - 1
+    int i = 0
+    while i < array.size(rIds)
         int c = f_ctxFor(cSecs, cVals, array.get(rTfs, i))
         if array.get(rStates, i) == 1 and not na(c) and c - array.get(rOrgs, i) > window
             any := true
             break
+        i += 1
     if not any
-        for i = 0 to array.size(tIds) - 1
-            int c = f_ctxFor(cSecs, cVals, array.get(tTfs, i))
-            if not na(c) and c - array.get(tOrgs, i) > window
+        int j = 0
+        while j < array.size(tIds)
+            int c = f_ctxFor(cSecs, cVals, array.get(tTfs, j))
+            if not na(c) and c - array.get(tOrgs, j) > window
                 any := true
                 break
+            j += 1
     any
 
 f_isSaturated(int recSize, int tombSize, int recCap, int tombCap, bool anyEvictable) =>
