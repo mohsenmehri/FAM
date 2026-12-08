@@ -102,6 +102,12 @@ class WolfV44MTFFibTests(unittest.TestCase):
         self.assertIn('_clx > _orgC', SRC)
         self.assertIn('_chartClose1 < _chartCurOrg', SRC)
         self.assertIn('_mTClose = array.from', SRC)
+        # TF arrays have 24 entries: rung r current index is 2*(r-1), and
+        # the confirmed flag in the 26-entry _okAll is 2*r+1 (image-65).
+        self.assertIn('array.get(_tOrgPx, _ui)', SRC)
+        self.assertIn('array.get(_okAll, 2 * _r + 1)', SRC)
+        self.assertNotIn('array.get(_tOrgPx, 2 * _r)', SRC)
+        self.assertNotIn('array.get(_okAll, _ci)', SRC)
 
     def test_d5_direction_truth_table(self):
         # Mirror of f_rungValid (TF-rung branch) after the D5 correction.
