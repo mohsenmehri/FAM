@@ -1,0 +1,849 @@
+//@version=6
+strategy("Triple Divergence + MT5 Steps v10", overlay=false, max_lines_count=500, max_labels_count=500,
+     pyramiding=5, commission_type=strategy.commission.percent, commission_value=0.0008, calc_on_order_fills=true, process_orders_on_close=true,
+     initial_capital=1000, currency=currency.USD, default_qty_type=strategy.fixed,
+     margin_long=0, margin_short=0,
+     max_bars_back=5000)
+
+// v10 independent upgrade of the v9 approximation.  The signal is generated
+// on the price-pivot confirmation bar.  RSI must have a pivot on that exact
+// candle; three same-direction pivots must be consecutive in an alternating
+// swing structure.  No future bar is used after the confirmation bar closes.
+// The visible reference settings are reproduced where their behaviour can be
+// reasonably inferred. Their original implementation is not public.
+grpSma = "SMA"
+ma1Time = input.timeframe("1D", "MA1 Time Frame", group=grpSma)
+ma1Period = input.int(200, "MA1 Period", minval=1, group=grpSma)
+ma1Mode = input.string("Ignore", "MA1 Mode", options=["Trend", "Ignore"], group=grpSma)
+ma2Time = input.timeframe("60", "MA2 Time Frame", group=grpSma)
+ma2Period = input.int(100, "MA2 Period", minval=1, group=grpSma)
+ma2Mode = input.string("Ignore", "MA2 Mode", options=["Trend", "Ignore"], group=grpSma)
+ma3Time = input.timeframe("15", "MA3 Time Frame", group=grpSma)
+ma3Period = input.int(50, "MA3 Period", minval=1, group=grpSma)
+ma3Mode = input.string("Ignore", "MA3 Mode", options=["Trend", "Ignore"], group=grpSma)
+maOrderCheck = input.bool(false, "MA Order Check", group=grpSma)
+drawMAs = input.bool(false, "Draw MAs On Chart", group=grpSma)
+
+grpRsi = "RSI"
+rsiLength = input.int(14, "RSI length", minval=1, group=grpRsi)
+rsiSource = input.source(close, "RSI source", group=grpRsi)
+maLength = input.int(14, "RSI moving average length", minval=1, group=grpRsi)
+overBought = input.float(70, "Overbought", minval=0, maxval=100, group=grpRsi)
+overSold = input.float(30, "Oversold", minval=0, maxval=100, group=grpRsi)
+
+checkHigher = input.bool(false, "Check Higher TF", group=grpRsi)
+higherTF = input.timeframe("1D", "Higher TF for RSI", group=grpRsi)
+
+grpPivot = "Pivot Config"
+useMajor = input.bool(false, "Use Major Pivots", group=grpPivot)
+useMidMajor = input.bool(false, "Use Mid Major Pivots", group=grpPivot)
+useMinor = input.bool(true, "Use Minor Pivots", group=grpPivot)
+useSuperMinor = input.bool(false, "Use Super Minor Pivots", group=grpPivot)
+priceSource = input.string("Wick", "Price pivot source", options=["Wick", "Close"], group=grpPivot)
+pivotRight = input.int(1, "Confirmation bars after pivot", minval=1, maxval=20, group=grpPivot, tooltip="1 confirms a pivot after one closed bar. Bigger values add latency and can change the pivots found.")
+rsiPivotLeft = input.int(2, "RSI pivot left bars", minval=1, maxval=20, group=grpPivot, tooltip="v10 requires the RSI pivot on the exact price-pivot candle. This window is independent of the price pivot size; the right window remains Confirmation bars after pivot.")
+minGap = input.int(8, "Minimum bars between points", minval=1, group=grpPivot)
+maxGap = input.int(150, "Maximum bars between points", minval=1, group=grpPivot)
+maxSpan = input.int(90, "Maximum bars from point 1 to 3", minval=2, maxval=1000, group=grpPivot)
+searchDepth = input.int(40, "Maximum structural pivots retained", minval=6, maxval=60, group=grpPivot, tooltip="v10 keeps one alternating price-pivot stream per size and evaluates only the newest consecutive triple. Six pivots are required for full leg diagnostics.")
+checkLine = input.bool(true, "Reject lines crossing price or RSI", group=grpPivot, tooltip="Reject a divergence when an intervening bar breaks either line segment. The price check can use closes or wicks; RSI always uses its plotted value.")
+linePriceSource = input.string("Wick", "Price line crossing source", options=["Close", "Wick"], group=grpPivot, tooltip="Close permits wicks to cross the line; Wick rejects them. Pivot Source is configured separately.")
+priceTolerance = input.float(0.0, "Equal price tolerance (ATR)", minval=0, step=0.01, group=grpPivot)
+rsiTolerance = input.float(0.0, "Equal RSI tolerance", minval=0, step=0.1, group=grpPivot)
+zone1 = input.string("Don't Care", "Pivot Config 1", options=["In Over Zone", "Out Over Zone", "Don't Care"], group=grpPivot)
+zone2 = input.string("Don't Care", "Pivot Config 2", options=["In Over Zone", "Out Over Zone", "Don't Care"], group=grpPivot)
+zone3 = input.string("Don't Care", "Pivot Config 3", options=["In Over Zone", "Out Over Zone", "Don't Care"], group=grpPivot)
+
+grpQuality = "Triple quality (v10)"
+engineMode = input.string("Advanced", "Engine mode", options=["Exact", "Advanced"], group=grpQuality, tooltip="Exact = consecutive alternating price pivots with same-bar RSI pivots. Advanced adds measured RSI, ATR, correction and spacing gates.")
+minRsiStep = input.float(0.5, "Minimum RSI improvement per step", minval=0, step=0.1, group=grpQuality)
+minRsiTotal = input.float(1.0, "Minimum total RSI improvement", minval=0, step=0.1, group=grpQuality)
+minLegAtr = input.float(0.15, "Minimum push size (ATR)", minval=0, step=0.05, group=grpQuality)
+minThirdLegAtr = input.float(0.15, "Minimum third push size (ATR)", minval=0, step=0.05, group=grpQuality)
+minCorrectionAtr = input.float(0.25, "Minimum correction size (ATR)", minval=0, step=0.05, group=grpQuality)
+minCorrectionRsi = input.float(1.0, "Minimum correction RSI rebound", minval=0, step=0.1, group=grpQuality)
+minCorrectionBars = input.int(3, "Minimum correction bars", minval=1, group=grpQuality)
+maxGapRatio = input.float(3.0, "Maximum gap asymmetry", minval=1, step=0.1, group=grpQuality)
+requireSlopeDecay = input.bool(false, "Require gradual RSI slope decay", group=grpQuality, tooltip="Off by default: the M1 audit did not support this as a hard gate. The slope is still measured and reported.")
+requireLocalBreak = input.bool(false, "Require local BOS/CHoCH", group=grpQuality, tooltip="Optional close beyond the corrective pivot immediately before point 3. Off by default to preserve the v9 strategy premise.")
+showQualityPanel = input.bool(true, "Show v10 quality panel", group=grpQuality)
+
+grpView = "Performance and display"
+showPivotName = input.bool(true, "Show pivot name", group=grpView)
+pivotNameOffset = input.float(0.65, "Pivot name distance (ATR)", minval=0, maxval=5, step=0.1, group=grpView, tooltip="Moves the pivot name away from the divergence line and its 1-2-3 labels.")
+showBull = input.bool(true, "Plot bullish", group=grpView)
+showBear = input.bool(true, "Plot bearish", group=grpView)
+keepPatterns = input.int(20, "Patterns to keep per direction", minval=1, maxval=30, group=grpView)
+bullColor = input.color(#43b653, "Bullish color", group=grpView)
+bearColor = input.color(#ff4552, "Bearish color", group=grpView)
+lineWidth = input.int(2, "Divergence line width", minval=1, maxval=4, group=grpView)
+
+rsi = ta.rsi(rsiSource, rsiLength)
+rsiMA = ta.sma(rsi, maLength)
+plot(rsi, "RSI", color=#a26ce0, linewidth=1)
+plot(rsiMA, "RSI MA", color=#f0d000, linewidth=1)
+top = hline(overBought, "Overbought", color=color.new(color.gray, 35), linestyle=hline.style_dashed)
+hline(50, "Middle", color=color.new(color.gray, 70), linestyle=hline.style_dashed)
+bottom = hline(overSold, "Oversold", color=color.new(color.gray, 35), linestyle=hline.style_dashed)
+fill(top, bottom, color=color.new(#7b55a7, 93))
+
+// The four pivot sizes below are estimates, not known reference parameters.
+phSrc = priceSource == "Wick" ? high : close
+plSrc = priceSource == "Wick" ? low : close
+phMajor = ta.pivothigh(phSrc, 8, pivotRight)
+plMajor = ta.pivotlow(plSrc, 8, pivotRight)
+rhMajor = ta.pivothigh(rsi, rsiPivotLeft, pivotRight)
+rlMajor = ta.pivotlow(rsi, rsiPivotLeft, pivotRight)
+phMid = ta.pivothigh(phSrc, 5, pivotRight)
+plMid = ta.pivotlow(plSrc, 5, pivotRight)
+rhMid = ta.pivothigh(rsi, rsiPivotLeft, pivotRight)
+rlMid = ta.pivotlow(rsi, rsiPivotLeft, pivotRight)
+phMinor = ta.pivothigh(phSrc, 3, pivotRight)
+plMinor = ta.pivotlow(plSrc, 3, pivotRight)
+rhMinor = ta.pivothigh(rsi, rsiPivotLeft, pivotRight)
+rlMinor = ta.pivotlow(rsi, rsiPivotLeft, pivotRight)
+phSuper = ta.pivothigh(phSrc, 2, pivotRight)
+plSuper = ta.pivotlow(plSrc, 2, pivotRight)
+rhSuper = ta.pivothigh(rsi, rsiPivotLeft, pivotRight)
+rlSuper = ta.pivotlow(rsi, rsiPivotLeft, pivotRight)
+atr = ta.atr(14)
+// Store one source value for each bar for the line-of-sight validation. This
+// avoids relying on conditional, variable-offset history reads inside loops.
+var array<float> lineHighs = array.new<float>()
+var array<float> lineLows = array.new<float>()
+var array<float> lineRsi = array.new<float>()
+var array<float> lineAtr = array.new<float>()
+var array<float> lineCloses = array.new<float>()
+var int lastBufferedBar = na
+if na(lastBufferedBar) or bar_index != lastBufferedBar
+    array.push(lineHighs, high)
+    array.push(lineLows, low)
+    array.push(lineRsi, rsi)
+    array.push(lineAtr, atr)
+    array.push(lineCloses, close)
+    lastBufferedBar := bar_index
+    if array.size(lineRsi) > 2000
+        array.shift(lineHighs)
+        array.shift(lineLows)
+        array.shift(lineRsi)
+        array.shift(lineAtr)
+        array.shift(lineCloses)
+else
+    int lastBufferIndex = array.size(lineRsi) - 1
+    array.set(lineHighs, lastBufferIndex, high)
+    array.set(lineLows, lastBufferIndex, low)
+    array.set(lineRsi, lastBufferIndex, rsi)
+    array.set(lineAtr, lastBufferIndex, atr)
+    array.set(lineCloses, lastBufferIndex, close)
+
+// Use the previous higher-timeframe value with lookahead off. Lower timeframes are rejected,
+// because request.security cannot reliably aggregate them as an HTF filter.
+if barstate.isfirst and (((ma1Mode != "Ignore" or maOrderCheck or drawMAs) and timeframe.in_seconds(ma1Time) < timeframe.in_seconds()) or ((ma2Mode != "Ignore" or maOrderCheck or drawMAs) and timeframe.in_seconds(ma2Time) < timeframe.in_seconds()) or ((ma3Mode != "Ignore" or maOrderCheck or drawMAs) and timeframe.in_seconds(ma3Time) < timeframe.in_seconds()) or (checkHigher and timeframe.in_seconds(higherTF) <= timeframe.in_seconds()))
+    runtime.error("MA timeframes must not be lower than chart timeframe; RSI higher timeframe must be strictly higher.")
+ma1 = request.security(syminfo.tickerid, ma1Time, ta.sma(close, ma1Period)[1], lookahead=barmerge.lookahead_off)
+ma2 = request.security(syminfo.tickerid, ma2Time, ta.sma(close, ma2Period)[1], lookahead=barmerge.lookahead_off)
+ma3 = request.security(syminfo.tickerid, ma3Time, ta.sma(close, ma3Period)[1], lookahead=barmerge.lookahead_off)
+htfRsi = request.security(syminfo.tickerid, higherTF, ta.rsi(rsiSource, rsiLength)[1], lookahead=barmerge.lookahead_off)
+plot(drawMAs ? ma1 : na, "MA1", color=color.blue, force_overlay=true)
+plot(drawMAs ? ma2 : na, "MA2", color=color.orange, force_overlay=true)
+plot(drawMAs ? ma3 : na, "MA3", color=color.aqua, force_overlay=true)
+
+maOK(float value, string mode, bool bullish) =>
+    mode == "Ignore" or (not na(value) and ((bullish ? close > value : close < value)))
+filtersOK(bool bullish) =>
+    bool orderOK = not maOrderCheck or (not na(ma1) and not na(ma2) and not na(ma3) and (bullish ? ma3 > ma2 and ma2 > ma1 : ma3 < ma2 and ma2 < ma1))
+    bool higherOK = not checkHigher or (not na(htfRsi) and (bullish ? htfRsi < 50 : htfRsi > 50))
+    maOK(ma1, ma1Mode, bullish) and maOK(ma2, ma2Mode, bullish) and maOK(ma3, ma3Mode, bullish) and orderOK and higherOK
+
+// v10 structure state: one alternating price-pivot stream per pivot size.
+// A price pivot is stored even when its same-bar RSI pivot is absent.  This
+// preserves swing alternation without allowing an unpaired oscillator value
+// to become a divergence point.
+type PivotState
+    array<int> pi
+    array<float> pv
+    array<float> rsiPivot
+    array<float> rsiSample
+    array<int> kind
+    array<float> pivotAtr
+    int lastKind
+    int activeBullEnd
+    int activeBearEnd
+    int lastSignalBar
+    string lastQuality
+
+newState() =>
+    PivotState.new(array.new<int>(), array.new<float>(), array.new<float>(), array.new<float>(), array.new<int>(), array.new<float>(), 0, na, na, na, "")
+
+var PivotState majorState = newState()
+var PivotState midState = newState()
+var PivotState minorState = newState()
+var PivotState superState = newState()
+var array<line> bullLines = array.new<line>()
+var array<label> bullLabels = array.new<label>()
+var array<line> bearLines = array.new<line>()
+var array<label> bearLabels = array.new<label>()
+
+// Read a historically known buffer value without dynamic [] history references.
+bufferAt(array<float> values, int index) =>
+    int sampleIndex = array.size(values) - 1 - (bar_index - index)
+    sampleIndex >= 0 and sampleIndex < array.size(values) ? array.get(values, sampleIndex) : na
+
+addStructurePivot(PivotState state, int idx, float priceValue, float oscillatorPivot, float oscillatorSample, int pivotKind, float atrValue) =>
+    array.push(state.pi, idx)
+    array.push(state.pv, priceValue)
+    array.push(state.rsiPivot, oscillatorPivot)
+    array.push(state.rsiSample, oscillatorSample)
+    array.push(state.kind, pivotKind)
+    array.push(state.pivotAtr, atrValue)
+    if array.size(state.pi) > searchDepth
+        array.shift(state.pi)
+        array.shift(state.pv)
+        array.shift(state.rsiPivot)
+        array.shift(state.rsiSample)
+        array.shift(state.kind)
+        array.shift(state.pivotAtr)
+
+zoneOK(float value, string setting, bool bullish) =>
+    bool inZone = bullish ? value <= overSold : value >= overBought
+    setting == "Don't Care" or (setting == "In Over Zone" ? inZone : not inZone)
+
+// Line-of-sight validation is unchanged in spirit from v9.  The difference is
+// that v10 only draws between consecutive, alternating structural pivots.
+lineClear(int x1, float y1, int x2, float y2, bool bullish, bool oscillator, float tolerance) =>
+    bool clear = true
+    int span = x2 - x1
+    if span > 1
+        for offset = 1 to span - 1
+            int index = x1 + offset
+            int sampleIndex = array.size(lineRsi) - 1 - (bar_index - index)
+            if sampleIndex < 0 or sampleIndex >= array.size(lineRsi)
+                clear := false
+                break
+            float actual = oscillator ? array.get(lineRsi, sampleIndex) : linePriceSource == "Close" ? array.get(lineCloses, sampleIndex) : bullish ? array.get(lineLows, sampleIndex) : array.get(lineHighs, sampleIndex)
+            float onLine = y1 + (y2 - y1) * float(offset) / float(span)
+            if na(actual) or (bullish ? actual < onLine - tolerance : actual > onLine + tolerance)
+                clear := false
+                break
+    clear
+
+type LegStats
+    float priceMove
+    float priceAtr
+    float rsiMove
+    float rsiSlope
+    int bars
+    float normalizedStrength
+
+// Measures one push in the pattern direction.  Bullish patterns measure
+// high->low pushes; bearish patterns measure low->high pushes.
+calcLeg(int startIndex, float startPrice, float startRsi, float startAtr, int endIndex, float endPrice, float endRsi, float endAtr, bool bullish) =>
+    float sign = bullish ? 1.0 : -1.0
+    int bars = math.max(1, endIndex - startIndex)
+    float priceMove = sign * (startPrice - endPrice)
+    float rsiMove = sign * (startRsi - endRsi)
+    float atrRef = math.max(nz(startAtr), nz(endAtr), syminfo.mintick)
+    bool atrOK = not na(startAtr) and not na(endAtr) and startAtr > 0 and endAtr > 0
+    LegStats.new(priceMove, atrOK ? priceMove / atrRef : na, rsiMove, rsiMove / float(bars), bars, priceMove / (atrRef * math.sqrt(float(bars))))
+
+// Advanced gates are deliberately normalized and few.  Slope decay is
+// reported but not mandatory by default because the M1 audit did not support
+// it as a hard filter.  It can be enabled explicitly for research.
+patternQuality(PivotState state, int k, bool bullish) =>
+    if engineMode == "Exact"
+        true
+    else
+        int p1 = k - 4
+        int h12 = k - 3
+        int p2 = k - 2
+        int h23 = k - 1
+        int p3 = k
+        int h0 = k - 5
+        float r1 = array.get(state.rsiPivot, p1)
+        float r2 = array.get(state.rsiPivot, p2)
+        float r3 = array.get(state.rsiPivot, p3)
+        float step1 = bullish ? r2 - r1 : r1 - r2
+        float step2 = bullish ? r3 - r2 : r2 - r3
+        float total = bullish ? r3 - r1 : r1 - r3
+        LegStats leg1 = calcLeg(array.get(state.pi, h0), array.get(state.pv, h0), array.get(state.rsiSample, h0), array.get(state.pivotAtr, h0), array.get(state.pi, p1), array.get(state.pv, p1), array.get(state.rsiSample, p1), array.get(state.pivotAtr, p1), bullish)
+        LegStats leg2 = calcLeg(array.get(state.pi, h12), array.get(state.pv, h12), array.get(state.rsiSample, h12), array.get(state.pivotAtr, h12), array.get(state.pi, p2), array.get(state.pv, p2), array.get(state.rsiSample, p2), array.get(state.pivotAtr, p2), bullish)
+        LegStats leg3 = calcLeg(array.get(state.pi, h23), array.get(state.pv, h23), array.get(state.rsiSample, h23), array.get(state.pivotAtr, h23), array.get(state.pi, p3), array.get(state.pv, p3), array.get(state.rsiSample, p3), array.get(state.pivotAtr, p3), bullish)
+        LegStats corr1 = calcLeg(array.get(state.pi, p1), array.get(state.pv, p1), array.get(state.rsiSample, p1), array.get(state.pivotAtr, p1), array.get(state.pi, h12), array.get(state.pv, h12), array.get(state.rsiSample, h12), array.get(state.pivotAtr, h12), not bullish)
+        LegStats corr2 = calcLeg(array.get(state.pi, p2), array.get(state.pv, p2), array.get(state.rsiSample, p2), array.get(state.pivotAtr, p2), array.get(state.pi, h23), array.get(state.pv, h23), array.get(state.rsiSample, h23), array.get(state.pivotAtr, h23), not bullish)
+        int gap1 = array.get(state.pi, p2) - array.get(state.pi, p1)
+        int gap2 = array.get(state.pi, p3) - array.get(state.pi, p2)
+        float gapRatio = float(math.max(gap1, gap2)) / float(math.min(gap1, gap2))
+        bool dataOK = not na(leg1.priceAtr) and not na(leg2.priceAtr) and not na(leg3.priceAtr) and not na(corr1.priceAtr) and not na(corr2.priceAtr) and not na(leg1.rsiMove) and not na(leg2.rsiMove) and not na(leg3.rsiMove) and not na(corr1.rsiMove) and not na(corr2.rsiMove)
+        bool slopeDecay = leg1.rsiSlope > 0 and leg2.rsiSlope > 0 and leg3.rsiSlope > 0 and leg3.rsiSlope <= leg2.rsiSlope * 1.05 and leg2.rsiSlope <= leg1.rsiSlope * 1.05
+        bool gates = dataOK
+        if gates
+            gates := step1 >= minRsiStep and step2 >= minRsiStep and total >= minRsiTotal
+        if gates
+            gates := math.min(leg1.priceAtr, math.min(leg2.priceAtr, leg3.priceAtr)) >= minLegAtr and leg3.priceAtr >= minThirdLegAtr
+        if gates
+            gates := math.min(corr1.priceAtr, corr2.priceAtr) >= minCorrectionAtr and math.min(corr1.rsiMove, corr2.rsiMove) >= minCorrectionRsi and math.min(corr1.bars, corr2.bars) >= minCorrectionBars
+        if gates
+            gates := gapRatio <= maxGapRatio
+        if requireSlopeDecay
+            gates and slopeDecay
+        else
+            gates
+
+// v10 never skips an intermediate same-direction pivot.  With alternating
+// structure, the newest triple is exactly k-4, k-2, k; k-3 and k-1 are the two
+// corrective pivots, and k-5 starts the first measured push.
+findPattern(PivotState state, int k, bool bullish) =>
+    int p1 = k - 4
+    int p2 = k - 2
+    int p3 = k
+    int h12 = k - 3
+    int h23 = k - 1
+    int newestKind = array.get(state.kind, p3)
+    bool rightKinds = array.get(state.kind, p1) == newestKind and array.get(state.kind, p2) == newestKind and array.get(state.kind, h12) == -newestKind and array.get(state.kind, h23) == -newestKind
+    int i1 = array.get(state.pi, p1)
+    int i2 = array.get(state.pi, p2)
+    int i3 = array.get(state.pi, p3)
+    float a = array.get(state.pv, p1)
+    float b = array.get(state.pv, p2)
+    float c = array.get(state.pv, p3)
+    float x = array.get(state.rsiPivot, p1)
+    float y = array.get(state.rsiPivot, p2)
+    float z = array.get(state.rsiPivot, p3)
+    int previousEnd = bullish ? state.activeBullEnd : state.activeBearEnd
+    bool gaps = i2 - i1 >= minGap and i2 - i1 <= maxGap and i3 - i2 >= minGap and i3 - i2 <= maxGap and i3 - i1 <= maxSpan
+    bool priceShape = bullish ? b <= a + atr * priceTolerance and c <= b + atr * priceTolerance and c < a : b >= a - atr * priceTolerance and c >= b - atr * priceTolerance and c > a
+    bool rsiShape = bullish ? y >= x - rsiTolerance and z >= y - rsiTolerance and z > x : y <= x + rsiTolerance and z <= y + rsiTolerance and z < x
+    bool nonOverlap = na(previousEnd) or i1 > previousEnd
+    bool visible = not checkLine or (lineClear(i1, a, i2, b, bullish, false, atr * priceTolerance) and lineClear(i2, b, i3, c, bullish, false, atr * priceTolerance) and lineClear(i1, x, i2, y, bullish, true, rsiTolerance) and lineClear(i2, y, i3, z, bullish, true, rsiTolerance))
+    bool localBreak = not requireLocalBreak or (bullish ? close > array.get(state.pv, h23) : close < array.get(state.pv, h23))
+    rightKinds and not na(x) and not na(y) and not na(z) and nonOverlap and gaps and priceShape and rsiShape and zoneOK(x, zone1, bullish) and zoneOK(y, zone2, bullish) and zoneOK(z, zone3, bullish) and visible and localBreak and patternQuality(state, k, bullish)
+
+drawPattern(array<int> pi, array<float> pv, array<int> ri, array<float> rv, array<line> lines, array<label> labels, color col, bool bullish, string pivotName) =>
+    for j = 0 to 1
+        array.push(lines, line.new(array.get(pi, j), array.get(pv, j), array.get(pi, j + 1), array.get(pv, j + 1), xloc=xloc.bar_index, color=col, width=lineWidth, force_overlay=true))
+        array.push(lines, line.new(array.get(ri, j), array.get(rv, j), array.get(ri, j + 1), array.get(rv, j + 1), xloc=xloc.bar_index, color=col, width=lineWidth))
+    for j = 0 to 2
+        array.push(labels, label.new(array.get(pi, j), array.get(pv, j), str.tostring(j + 1), xloc=xloc.bar_index, style=bullish ? label.style_label_up : label.style_label_down, color=color.new(col, 100), textcolor=col, size=size.normal, force_overlay=true))
+        array.push(labels, label.new(array.get(ri, j), array.get(rv, j), str.tostring(j + 1), xloc=xloc.bar_index, style=bullish ? label.style_label_up : label.style_label_down, color=color.new(col, 100), textcolor=col, size=size.normal))
+    // Place the pivot name at the middle of the first segment, offset away
+    // from the divergence and the 1/2 markers. Blank label keeps counts fixed.
+    int nameX = int(math.round((array.get(pi, 0) + array.get(pi, 1)) / 2.0))
+    float nameY = (array.get(pv, 0) + array.get(pv, 1)) / 2.0 + (bullish ? -1 : 1) * nz(atr, syminfo.mintick * 10) * pivotNameOffset
+    array.push(labels, label.new(nameX, nameY, showPivotName ? pivotName : "", xloc=xloc.bar_index, style=label.style_none, color=color.new(col, 100), textcolor=col, size=size.tiny, force_overlay=true))
+    while array.size(lines) > keepPatterns * 4
+        line.delete(array.shift(lines))
+    while array.size(labels) > keepPatterns * 7
+        label.delete(array.shift(labels))
+
+// Process one pivot size.  Signals are emitted on the closed price-pivot
+// confirmation bar; the same-bar RSI pivot has also completed its right-hand
+// window, so there is no oscillator look-ahead and no extra confirmation lag.
+processPivot(PivotState state, bool enabled, float ph, float pl, float rh, float rl, int rightBars, string pivotName, array<line> bullDrawLines, array<label> bullDrawLabels, array<line> bearDrawLines, array<label> bearDrawLabels) =>
+    bool bull = false
+    bool bear = false
+    if enabled and barstate.isconfirmed
+        int idx = bar_index - rightBars
+        bool hasHigh = not na(ph)
+        bool hasLow = not na(pl)
+        if hasHigh or hasLow
+            int kind = hasHigh and hasLow ? (state.lastKind >= 0 ? -1 : 1) : hasHigh ? 1 : -1
+            if kind != state.lastKind
+                state.lastKind := kind
+                float oscillatorPivot = kind == 1 ? rh : rl
+                float oscillatorSample = bufferAt(lineRsi, idx)
+                float atrValue = bufferAt(lineAtr, idx)
+                addStructurePivot(state, idx, kind == 1 ? ph : pl, oscillatorPivot, oscillatorSample, kind, atrValue)
+                int n = array.size(state.pi)
+                if n >= 6 and not na(oscillatorPivot)
+                    int k = n - 1
+                    bool bullish = kind == -1
+                    bool visibleDirection = bullish ? showBull : showBear
+                    if visibleDirection and filtersOK(bullish) and findPattern(state, k, bullish)
+                        int first = k - 4
+                        int second = k - 2
+                        array<int> drawPI = array.from(array.get(state.pi, first), array.get(state.pi, second), array.get(state.pi, k))
+                        array<float> drawPV = array.from(array.get(state.pv, first), array.get(state.pv, second), array.get(state.pv, k))
+                        array<int> drawRI = array.from(array.get(state.pi, first), array.get(state.pi, second), array.get(state.pi, k))
+                        array<float> drawRV = array.from(array.get(state.rsiPivot, first), array.get(state.rsiPivot, second), array.get(state.rsiPivot, k))
+                        if bullish
+                            bull := true
+                            state.activeBullEnd := array.get(drawPI, 2)
+                            drawPattern(drawPI, drawPV, drawRI, drawRV, bullDrawLines, bullDrawLabels, bullColor, true, pivotName)
+                        else
+                            bear := true
+                            state.activeBearEnd := array.get(drawPI, 2)
+                            drawPattern(drawPI, drawPV, drawRI, drawRV, bearDrawLines, bearDrawLabels, bearColor, false, pivotName)
+                        state.lastSignalBar := bar_index
+                        float r1 = array.get(state.rsiPivot, first)
+                        float r2 = array.get(state.rsiPivot, second)
+                        float r3 = array.get(state.rsiPivot, k)
+                        state.lastQuality := "lag " + str.tostring(rightBars) + "b | dRSI " + str.tostring(bullish ? r2 - r1 : r1 - r2, "#.##") + "/" + str.tostring(bullish ? r3 - r2 : r2 - r3, "#.##") + " | " + engineMode
+    [bull, bear]
+
+// A fill-triggered historical recalculation can occur inside a candle even
+// though barstate.isconfirmed is true. Do not evaluate a new divergence there:
+// the candle's final OHLC is not known at the simulated intrabar fill time.
+varip int observedOpenTrades = 0
+varip int observedClosedTrades = 0
+bool fillRecalc = strategy.opentrades != observedOpenTrades or strategy.closedtrades != observedClosedTrades
+observedOpenTrades := strategy.opentrades
+observedClosedTrades := strategy.closedtrades
+
+[majorBS, majorSS] = processPivot(majorState, useMajor and not fillRecalc, phMajor, plMajor, rhMajor, rlMajor, pivotRight, "Major", bullLines, bullLabels, bearLines, bearLabels)
+[midBS, midSS] = processPivot(midState, useMidMajor and not fillRecalc, phMid, plMid, rhMid, rlMid, pivotRight, "Mid Major", bullLines, bullLabels, bearLines, bearLabels)
+[minorBS, minorSS] = processPivot(minorState, useMinor and not fillRecalc, phMinor, plMinor, rhMinor, rlMinor, pivotRight, "Minor", bullLines, bullLabels, bearLines, bearLabels)
+[superBS, superSS] = processPivot(superState, useSuperMinor and not fillRecalc, phSuper, plSuper, rhSuper, rlSuper, pivotRight, "Super Minor", bullLines, bullLabels, bearLines, bearLabels)
+bullSignal = majorBS or midBS or minorBS or superBS
+bearSignal = majorSS or midSS or minorSS or superSS
+
+// Compact RSI-pane diagnostics.  It reports the latest signal from the enabled
+// pivot sizes without changing the signal or the MT5 trade plan.
+var table qualityPanel = table.new(position.bottom_right, 2, 6, bgcolor=color.rgb(20, 28, 36), frame_color=color.rgb(54, 69, 82), frame_width=1, border_width=0)
+if barstate.islast
+    PivotState latest = majorState
+    if not na(midState.lastSignalBar) and (na(latest.lastSignalBar) or midState.lastSignalBar > latest.lastSignalBar)
+        latest := midState
+    if not na(minorState.lastSignalBar) and (na(latest.lastSignalBar) or minorState.lastSignalBar > latest.lastSignalBar)
+        latest := minorState
+    if not na(superState.lastSignalBar) and (na(latest.lastSignalBar) or superState.lastSignalBar > latest.lastSignalBar)
+        latest := superState
+    if showQualityPanel
+        table.clear(qualityPanel, 0, 0, 1, 5)
+        color qbg = color.rgb(20, 28, 36)
+        color qmuted = color.rgb(135, 156, 173)
+        color qtext = color.rgb(231, 239, 244)
+        table.cell(qualityPanel, 0, 0, "V10 ENGINE", text_color=qmuted, text_size=size.small, bgcolor=qbg)
+        table.cell(qualityPanel, 1, 0, engineMode, text_color=qtext, text_size=size.small, bgcolor=qbg)
+        table.cell(qualityPanel, 0, 1, "LAST SIGNAL", text_color=qmuted, text_size=size.small, bgcolor=qbg)
+        table.cell(qualityPanel, 1, 1, na(latest.lastSignalBar) ? "—" : str.tostring(latest.lastSignalBar), text_color=qtext, text_size=size.small, bgcolor=qbg)
+        table.cell(qualityPanel, 0, 2, "RSI MATCH", text_color=qmuted, text_size=size.small, bgcolor=qbg)
+        table.cell(qualityPanel, 1, 2, "same-bar pivot", text_color=qtext, text_size=size.small, bgcolor=qbg)
+        table.cell(qualityPanel, 0, 3, "QUALITY", text_color=qmuted, text_size=size.small, bgcolor=qbg)
+        table.cell(qualityPanel, 1, 3, na(latest.lastSignalBar) ? "waiting" : latest.lastQuality, text_color=qtext, text_size=size.tiny, bgcolor=qbg)
+        table.cell(qualityPanel, 0, 4, "SLOPE GATE", text_color=qmuted, text_size=size.small, bgcolor=qbg)
+        table.cell(qualityPanel, 1, 4, requireSlopeDecay ? "ON" : "OFF", text_color=qtext, text_size=size.small, bgcolor=qbg)
+        table.cell(qualityPanel, 0, 5, "LOCAL BREAK", text_color=qmuted, text_size=size.small, bgcolor=qbg)
+        table.cell(qualityPanel, 1, 5, requireLocalBreak ? "ON" : "OFF", text_color=qtext, text_size=size.small, bgcolor=qbg)
+    else
+        table.clear(qualityPanel, 0, 0, 1, 5)
+
+// Signal detection above stays separate from the user's five-step trade plan.
+// The initial order is market; stages 2-5 are price-triggered LIMIT entries.
+// Real fills, gaps and historical emulator assumptions may differ. No stop loss.
+grpTrade = "Strategy — MT5 steps"
+tradeLong = input.bool(true, "Trade Long", group=grpTrade)
+tradeShort = input.bool(true, "Trade Short", group=grpTrade)
+useForexLots = input.bool(true, "Forex mode", group=grpTrade)
+lotSize = input.float(0.01, "Lot size", minval=0.01, step=0.01, group=grpTrade, tooltip="Forex only when Forex mode is on. Verify your broker contract size and TradingView symbol units; five filled legs total 15 times the base size.")
+lotContract = input.int(100, "Units per 1.00 lot", minval=100, step=1000, group=grpTrade, tooltip="The default is not a broker contract specification. Set to the actual units per lot for your symbol and broker.")
+baseQty = input.float(1, "Base Order Size", minval=0.01, step=0.01, group=grpTrade, tooltip="Units/contracts depend on the symbol. All five legs total 15 times this amount. Check capital and margin in Strategy Properties.")
+stepAtrLength = input.int(14, "ATR Length", minval=1, group=grpTrade)
+stepAtrMult = input.float(2.5, "ATR Multiplier for steps", minval=1, step=0.1, group=grpTrade)
+minSignalBars = input.int(0, "Min bars between", minval=0, group=grpTrade, tooltip="Zero emits each confirmed, unambiguous signal immediately. A positive value adds a cooldown.")
+
+grpProtection = "Break-even protection (estimates)"
+pauseOnMissingTarget = input.bool(true, "Pause unfilled entries if TP unavailable", group=grpProtection, tooltip="Cancel pending steps while TP cannot be calculated. Resume only never-filled steps when TP is valid again. Does not close the position or add a stop. Fills can occur before a cancellation is processed.")
+exitFeePct = input.float(0.0008, "Estimated exit commission (%)", minval=0, maxval=10, step=0.0001, group=grpProtection, tooltip="Must match Strategy Properties commission for percent-based commission. Entry fees use the emulator's reported commission. Financing, spread changes and broker fees may be additional.")
+extraTicks = input.int(1, "Extra profit buffer (ticks)", minval=0, maxval=1000, group=grpProtection, tooltip="Optional buffer beyond estimated break-even. Does not guarantee loss-free execution.")
+
+grpLevels = "MT5 levels display"
+levelHistory = input.int(2, "Positions to Display", minval=1, maxval=4, group=grpLevels)
+showLevelLabels = input.bool(true, "Show Level Labels", group=grpLevels)
+showTargetTrail = input.bool(false, "Show historical TP trail", group=grpLevels)
+showPlanTargets = input.bool(false, "Show all planned targets", group=grpLevels, tooltip="Off by default to reduce clutter. The active TP remains visible.")
+showTargetLabels = input.bool(false, "Show planned target labels", group=grpLevels)
+showRiskFree = input.bool(false, "Show planned R/F levels", group=grpLevels)
+showPositionPanel = input.bool(true, "Show position panel", group=grpLevels)
+showLastClosedPanel = input.bool(true, "Keep last closed position in panel", group=grpLevels, tooltip="Shows the latest position even after it closes. CLOSED is explicitly shown; it is not a live position.")
+panelCorner = input.string("Top right", "Position panel location", options=["Top right", "Bottom right", "Top left", "Bottom left"], group=grpLevels)
+levelWidth = input.int(1, "Level Width", minval=1, maxval=4, group=grpLevels)
+rfColor = input.color(color.blue, "R/F Color", group=grpLevels)
+targetColor = input.color(color.rgb(242, 255, 0), "Target Color", group=grpLevels)
+
+stepAtr = ta.atr(stepAtrLength)
+qtyFor(int mult) =>
+    (useForexLots and syminfo.type == "forex" ? lotSize * lotContract : baseQty) * mult
+roundTick(float value) => math.round_to_mintick(value)
+
+var array<line> tradeLines = array.new<line>()
+var array<label> tradeLabels = array.new<label>()
+var array<int> setupLineCounts = array.new<int>()
+var array<int> setupLabelCounts = array.new<int>()
+var array<line> activeTradeLines = array.new<line>()
+var array<label> activeEntryLabels = array.new<label>()
+var array<line> activeTargetHistory = array.new<line>()
+var array<label> activeTargetLabels = array.new<label>()
+var line currentTargetLine = na
+var label currentTargetLabel = na
+// Compact chart layout: five short entry labels at the left edge; only the
+// active TP label is shown at the right edge by default. Optional planned
+// R/F and target levels are kept hidden unless explicitly enabled.
+drawTradeLevel(int x, float value, string labelText, color col, bool dotted, bool showLabel, bool bullish) =>
+    line ln = line.new(x, value, x, value, xloc=xloc.bar_index, color=col, width=levelWidth, style=dotted ? line.style_dotted : line.style_solid, force_overlay=true)
+    array.push(tradeLines, ln)
+    array.push(activeTradeLines, ln)
+    if showLabel
+        label lb = label.new(x, value, labelText, xloc=xloc.bar_index, style=label.style_label_left, color=color.new(col, 30), textcolor=color.white, size=size.tiny, force_overlay=true)
+        array.push(tradeLabels, lb)
+
+drawTradeSetup(bool bullish, array<float> levels, array<float> breakEvens, array<float> targets) =>
+    int linesBefore = array.size(tradeLines)
+    int labelsBefore = array.size(tradeLabels)
+    array.clear(activeTradeLines)
+    array.clear(activeEntryLabels)
+    color col = bullish ? bullColor : bearColor
+    for i = 0 to 4
+        float value = array.get(levels, i)
+        // Compact left-side rail. Price and fill state are also in the panel.
+        drawTradeLevel(bar_index, value, str.tostring(i + 1) + "×  ○", col, true, showLevelLabels, bullish)
+        if showLevelLabels
+            array.push(activeEntryLabels, array.last(tradeLabels))
+    if showRiskFree
+        for i = 0 to 3
+            float value = array.get(breakEvens, i)
+            drawTradeLevel(bar_index, value, "BE" + str.tostring(i + 2) + "  " + str.tostring(value, format.mintick), rfColor, true, true, not bullish)
+    if showPlanTargets
+        for i = 0 to 4
+            float value = array.get(targets, i)
+            drawTradeLevel(bar_index, value, "T" + str.tostring(i + 1) + "  " + str.tostring(value, format.mintick), targetColor, true, showTargetLabels, not bullish)
+    array.push(setupLineCounts, array.size(tradeLines) - linesBefore)
+    array.push(setupLabelCounts, array.size(tradeLabels) - labelsBefore)
+    while array.size(setupLineCounts) > levelHistory
+        int oldLines = array.shift(setupLineCounts)
+        int oldLabels = array.shift(setupLabelCounts)
+        if oldLines > 0
+            for i = 1 to oldLines
+                line.delete(array.shift(tradeLines))
+        if oldLabels > 0
+            for i = 1 to oldLabels
+                label.delete(array.shift(tradeLabels))
+
+// A leg is marked filled only if it exists in the strategy's currently open
+// trades. An unfilled leg may be pending or rejected; it is not labelled as a
+// guaranteed active broker order.
+isLegOpen(bool bullish, int leg) =>
+    bool found = false
+    string wanted = (bullish ? "L" : "S") + str.tostring(leg)
+    if strategy.opentrades > 0
+        for i = 0 to strategy.opentrades - 1
+            if strategy.opentrades.entry_id(i) == wanted
+                found := true
+                break
+    found
+
+// Separate entry IDs allow each 1x...5x leg to receive the common updated TP.
+var bool setupActive = false
+var bool setupBull = true
+var bool awaitingFirstFill = false
+var bool entriesPlaced = false
+var int firstEntryBar = na
+var int stepsFilled = 0
+var int lastTradeSignalBar = na
+var float level1 = na
+var float level2 = na
+var float level3 = na
+var float level4 = na
+var float level5 = na
+var float be2 = na
+var float be3 = na
+var float be4 = na
+var float be5 = na
+var float stepDistance = na
+var float signalStepDistance = na
+float activeExitTarget = na
+// Persist the most recent filled setup separately from pending signal values.
+var bool snapshotExists = false
+var bool snapshotBull = true
+var float snapshotAvg = na
+var float snapshotTarget = na
+var array<float> snapshotLevels = array.new<float>(5, na)
+var array<bool> snapshotFilled = array.new<bool>(5, false)
+
+placeFirst(bool bullish) =>
+    if bullish
+        strategy.entry("L1", strategy.long, qty=qtyFor(1))
+    else
+        strategy.entry("S1", strategy.short, qty=qtyFor(1))
+
+// On resume, never re-enter a leg that has already filled during this setup.
+placeRemaining(bool bullish, float l2, float l3, float l4, float l5) =>
+    if bullish
+        if not array.get(snapshotFilled, 1)
+            strategy.entry("L2", strategy.long, qty=qtyFor(2), limit=l2)
+        if not array.get(snapshotFilled, 2)
+            strategy.entry("L3", strategy.long, qty=qtyFor(3), limit=l3)
+        if not array.get(snapshotFilled, 3)
+            strategy.entry("L4", strategy.long, qty=qtyFor(4), limit=l4)
+        if not array.get(snapshotFilled, 4)
+            strategy.entry("L5", strategy.long, qty=qtyFor(5), limit=l5)
+    else
+        if not array.get(snapshotFilled, 1)
+            strategy.entry("S2", strategy.short, qty=qtyFor(2), limit=l2)
+        if not array.get(snapshotFilled, 2)
+            strategy.entry("S3", strategy.short, qty=qtyFor(3), limit=l3)
+        if not array.get(snapshotFilled, 3)
+            strategy.entry("S4", strategy.short, qty=qtyFor(4), limit=l4)
+        if not array.get(snapshotFilled, 4)
+            strategy.entry("S5", strategy.short, qty=qtyFor(5), limit=l5)
+
+cancelRemaining(bool bullish) =>
+    strategy.cancel(bullish ? "L2" : "S2")
+    strategy.cancel(bullish ? "L3" : "S3")
+    strategy.cancel(bullish ? "L4" : "S4")
+    strategy.cancel(bullish ? "L5" : "S5")
+
+// User's explicit target rules: 1x: entry +/- D; 2x/3x: BE +/- D/2;
+// 4x: BE4; 5x: BE5 (the fourth level in the unrounded ladder).
+actualTarget(int count, bool bullish, float l1, float d, float b2, float b3, float b4, float b5) =>
+    float sign = bullish ? 1.0 : -1.0
+    float target = count <= 1 ? l1 + sign * d : count == 2 ? b2 + sign * d / 2 : count == 3 ? b3 + sign * d / 2 : count == 4 ? b4 : b5
+    roundTick(target)
+
+// An estimated profitable-or-flat exit based on actual average fill and
+// reported entry commission. convert_to_symbol handles account currency.
+// Exit commission is an input because Strategy Properties are not readable
+// by Pine. Margin liquidation, spread/funding, broker fills and historical
+// order sequencing still make a loss possible.
+netBreakEven(bool bullish) =>
+    float totalEntryCommission = 0.0
+    if strategy.opentrades > 0
+        for i = 0 to strategy.opentrades - 1
+            totalEntryCommission += nz(strategy.opentrades.commission(i), 0.0)
+    float quantity = math.abs(strategy.position_size)
+    float unitValue = quantity * syminfo.pointvalue
+    float entryFeeInSymbol = strategy.convert_to_symbol(totalEntryCommission)
+    float feePerPrice = unitValue > 0 ? entryFeeInSymbol / unitValue : na
+    float exitRate = exitFeePct / 100.0
+    float raw = not na(feePerPrice) ? (bullish ? (strategy.position_avg_price + feePerPrice) / (1.0 - exitRate) : (strategy.position_avg_price - feePerPrice) / (1.0 + exitRate)) : na
+    float withBuffer = bullish ? raw + extraTicks * syminfo.mintick : raw - extraTicks * syminfo.mintick
+    float ticks = withBuffer / syminfo.mintick
+    not na(ticks) ? (bullish ? math.ceil(ticks) : math.floor(ticks)) * syminfo.mintick : na
+
+updateExits(bool bullish, float target) =>
+    // Do not leave an old, potentially loss-making TP active if conversion fails.
+    if na(target)
+        strategy.cancel(bullish ? "TPL1" : "TPS1")
+        strategy.cancel(bullish ? "TPL2" : "TPS2")
+        strategy.cancel(bullish ? "TPL3" : "TPS3")
+        strategy.cancel(bullish ? "TPL4" : "TPS4")
+        strategy.cancel(bullish ? "TPL5" : "TPS5")
+    else if bullish
+        strategy.exit("TPL1", from_entry="L1", limit=target)
+        strategy.exit("TPL2", from_entry="L2", limit=target)
+        strategy.exit("TPL3", from_entry="L3", limit=target)
+        strategy.exit("TPL4", from_entry="L4", limit=target)
+        strategy.exit("TPL5", from_entry="L5", limit=target)
+    else
+        strategy.exit("TPS1", from_entry="S1", limit=target)
+        strategy.exit("TPS2", from_entry="S2", limit=target)
+        strategy.exit("TPS3", from_entry="S3", limit=target)
+        strategy.exit("TPS4", from_entry="S4", limit=target)
+        strategy.exit("TPS5", from_entry="S5", limit=target)
+
+// Extend the active setup through this bar before freezing it on closure.
+if array.size(activeTradeLines) > 0
+    for i = 0 to array.size(activeTradeLines) - 1
+        line.set_x2(array.get(activeTradeLines, i), bar_index)
+if not na(currentTargetLine)
+    line.set_x2(currentTargetLine, bar_index)
+    label.set_x(currentTargetLabel, bar_index + 1)
+
+// Draw levels only when the initial order has actually filled. Signals during
+// an active position still draw their divergence, but do not draw new levels.
+if awaitingFirstFill and strategy.position_size != 0
+    awaitingFirstFill := false
+    // Freeze ATR distance at signal close, but anchor all actual orders and
+    // displayed levels to the emulator's first filled price, not signal wick.
+    float l1 = strategy.position_avg_price
+    float direction = setupBull ? -1.0 : 1.0
+    float l2 = l1 + direction * signalStepDistance
+    float l3 = l2 + direction * 2 * signalStepDistance
+    float l4 = l3 + direction * 3 * signalStepDistance
+    float l5 = l4 + direction * 5 * signalStepDistance
+    level1 := roundTick(l1)
+    level2 := roundTick(l2)
+    level3 := roundTick(l3)
+    level4 := roundTick(l4)
+    level5 := roundTick(l5)
+    be2 := roundTick((l1 + 2*l2) / 3)
+    be3 := roundTick((l1 + 2*l2 + 3*l3) / 6)
+    be4 := roundTick((l1 + 2*l2 + 3*l3 + 4*l4) / 10)
+    be5 := roundTick((l1 + 2*l2 + 3*l3 + 4*l4 + 5*l5) / 15)
+    stepDistance := math.abs(level2 - level1)
+    snapshotExists := true
+    snapshotBull := setupBull
+    snapshotAvg := strategy.position_avg_price
+    snapshotTarget := na
+    array.fill(snapshotFilled, false)
+    array.set(snapshotLevels, 0, level1)
+    array.set(snapshotLevels, 1, level2)
+    array.set(snapshotLevels, 2, level3)
+    array.set(snapshotLevels, 3, level4)
+    array.set(snapshotLevels, 4, level5)
+    array<float> filledLevels = array.from(level1, level2, level3, level4, level5)
+    array<float> filledBEs = array.from(be2, be3, be4, be5)
+    array<float> filledTargets = array.new<float>()
+    for n = 1 to 5
+        array.push(filledTargets, actualTarget(n, setupBull, level1, stepDistance, be2, be3, be4, be5))
+    drawTradeSetup(setupBull, filledLevels, filledBEs, filledTargets)
+
+// A rejected or already-closed first order must not lock future signals.
+if awaitingFirstFill and strategy.position_size == 0 and not na(firstEntryBar) and bar_index > firstEntryBar
+    awaitingFirstFill := false
+if setupActive and strategy.position_size == 0 and not awaitingFirstFill
+    strategy.cancel_all()
+    array.clear(activeTradeLines)
+    array.clear(activeEntryLabels)
+    if not na(currentTargetLabel)
+        label.set_text(currentTargetLabel, "TP last  " + str.tostring(line.get_y2(currentTargetLine), format.mintick))
+    currentTargetLine := na
+    currentTargetLabel := na
+    setupActive := false
+    entriesPlaced := false
+    stepsFilled := 0
+
+// Once the first entry actually fills, activate the remaining limit entries.
+if setupActive and strategy.position_size != 0
+    // Determine actual filled legs from broker emulator, never infer a fill
+    // from the complete historical candle's high/low on a fill recalculation.
+    int maxFilled = stepsFilled
+    if strategy.opentrades > 0
+        for i = 0 to strategy.opentrades - 1
+            string id = strategy.opentrades.entry_id(i)
+            int leg = id == "L5" or id == "S5" ? 5 : id == "L4" or id == "S4" ? 4 : id == "L3" or id == "S3" ? 3 : id == "L2" or id == "S2" ? 2 : 1
+            maxFilled := math.max(maxFilled, leg)
+    stepsFilled := maxFilled
+    snapshotAvg := strategy.position_avg_price
+    for i = 0 to 4
+        if isLegOpen(setupBull, i + 1)
+            array.set(snapshotFilled, i, true)
+    // Filled stages use solid, bright lines; unfilled stages remain dotted.
+    // The first five active lines and labels correspond to levels 1 through 5.
+    if array.size(activeTradeLines) >= 5
+        for i = 0 to 4
+            bool filled = isLegOpen(setupBull, i + 1)
+            color legColor = setupBull ? bullColor : bearColor
+            line legLine = array.get(activeTradeLines, i)
+            line.set_color(legLine, color.new(legColor, filled ? 0 : 65))
+            line.set_style(legLine, filled ? line.style_solid : line.style_dotted)
+            if array.size(activeEntryLabels) == 5
+                label legLabel = array.get(activeEntryLabels, i)
+                label.set_text(legLabel, str.tostring(i + 1) + "×  " + (filled ? "●" : "○"))
+                label.set_color(legLabel, color.new(legColor, filled ? 30 : 75))
+    float estimatedBE = netBreakEven(setupBull)
+    float planned = actualTarget(stepsFilled, setupBull, level1, stepDistance, be2, be3, be4, be5)
+    // Stages 4-5 aim at real estimated BE; earlier stages retain their profit
+    // target unless it is worse than the estimated net break-even.
+    activeExitTarget := not na(estimatedBE) ? (stepsFilled >= 4 ? estimatedBE : setupBull ? math.max(planned, estimatedBE) : math.min(planned, estimatedBE)) : na
+    snapshotTarget := activeExitTarget
+    // Cancel only pending entries when no usable TP exists. Once valid again,
+    // reissue never-filled legs once using their original IDs and prices.
+    if pauseOnMissingTarget and na(activeExitTarget)
+        cancelRemaining(setupBull)
+        entriesPlaced := false
+    else if not entriesPlaced
+        placeRemaining(setupBull, level2, level3, level4, level5)
+        entriesPlaced := true
+    updateExits(setupBull, activeExitTarget)
+    // A separate cyan line/label shows the actual currently submitted target.
+    // If no target can be estimated, hide it until valid again.
+    if not na(activeExitTarget)
+        if na(currentTargetLine)
+            currentTargetLine := line.new(bar_index, activeExitTarget, bar_index, activeExitTarget, xloc=xloc.bar_index, color=color.aqua, width=2, force_overlay=true)
+            currentTargetLabel := label.new(bar_index + 1, activeExitTarget, "TP  " + str.tostring(activeExitTarget, format.mintick), xloc=xloc.bar_index, style=label.style_label_left, color=color.aqua, textcolor=color.black, size=size.tiny, force_overlay=true)
+            array.push(activeTargetHistory, currentTargetLine)
+            array.push(activeTargetLabels, currentTargetLabel)
+            while array.size(activeTargetHistory) > levelHistory
+                line.delete(array.shift(activeTargetHistory))
+                label.delete(array.shift(activeTargetLabels))
+        else
+            line.set_y1(currentTargetLine, activeExitTarget)
+            line.set_y2(currentTargetLine, activeExitTarget)
+            line.set_x2(currentTargetLine, bar_index)
+            line.set_color(currentTargetLine, color.aqua)
+            label.set_xy(currentTargetLabel, bar_index + 1, activeExitTarget)
+            label.set_text(currentTargetLabel, "TP  " + str.tostring(activeExitTarget, format.mintick))
+            label.set_color(currentTargetLabel, color.aqua)
+            label.set_textcolor(currentTargetLabel, color.black)
+    else if not na(currentTargetLine)
+        line.set_color(currentTargetLine, color.new(color.aqua, 100))
+        label.set_color(currentTargetLabel, color.new(color.aqua, 100))
+        label.set_textcolor(currentTargetLabel, color.new(color.black, 100))
+
+plot(showTargetTrail ? activeExitTarget : na, "Estimated active exit", color=color.aqua, linewidth=2, style=plot.style_linebr, force_overlay=true)
+
+bool oneDirection = bullSignal != bearSignal
+bool spacingOK = na(lastTradeSignalBar) or bar_index - lastTradeSignalBar >= minSignalBars
+bool newSignal = barstate.isconfirmed and not fillRecalc and oneDirection and spacingOK
+plotshape(newSignal and bullSignal, title="Confirmed BUY", style=shape.labelup, location=location.belowbar, color=bullColor, text="BUY", textcolor=color.white, size=size.tiny, force_overlay=true)
+plotshape(newSignal and bearSignal, title="Confirmed SELL", style=shape.labeldown, location=location.abovebar, color=bearColor, text="SELL", textcolor=color.white, size=size.tiny, force_overlay=true)
+if newSignal
+    alert(bullSignal ? "Confirmed bullish triple divergence" : "Confirmed bearish triple divergence", alert.freq_once_per_bar_close)
+    lastTradeSignalBar := bar_index
+    bool bullish = bullSignal
+    float d = nz(stepAtr) * stepAtrMult
+    d := d <= 0 ? math.max(stepAtrMult * syminfo.mintick, 1e-10) : math.max(d, syminfo.mintick)
+    if not setupActive and strategy.position_size == 0 and not awaitingFirstFill and (bullish ? tradeLong : tradeShort)
+        setupActive := true
+        setupBull := bullish
+        signalStepDistance := d
+        stepsFilled := 1
+        awaitingFirstFill := true
+        entriesPlaced := false
+        firstEntryBar := bar_index
+        placeFirst(bullish)
+        // The exit is set after the actual first fill on the fill recalculation,
+        // when position average and entry commission are available.
+
+// Fixed, compact summary panel on the price chart (not a separate sidebar).
+// It reports the active position or a clearly marked last-closed snapshot.
+// The snapshot is the most recent strategy trade, not the trade under the cursor.
+panelPosition = switch panelCorner
+    "Bottom right" => position.bottom_right
+    "Top left" => position.top_left
+    "Bottom left" => position.bottom_left
+    => position.top_right
+var table positionPanel = table.new(panelPosition, 3, 10, bgcolor=color.rgb(20, 28, 36), frame_color=color.rgb(54, 69, 82), frame_width=1, border_width=0, force_overlay=true)
+// Update on every strategy calculation, including Replay and order fills.
+// TradingView keeps one table object; cells are overwritten, not accumulated.
+bool panelLive = setupActive and strategy.position_size != 0
+if showPositionPanel and snapshotExists and (panelLive or showLastClosedPanel)
+    color panelBg = color.rgb(20, 28, 36)
+    color muted = color.rgb(135, 156, 173)
+    color mainText = color.rgb(231, 239, 244)
+    color sideColor = snapshotBull ? color.rgb(74, 210, 169) : color.rgb(255, 128, 135)
+    color tpColor = color.rgb(100, 222, 205)
+    table.cell(positionPanel, 0, 0, "POSITION", text_color=muted, text_size=size.small, text_halign=text.align_left, bgcolor=panelBg)
+    table.cell(positionPanel, 1, 0, snapshotBull ? "LONG" : "SHORT", text_color=sideColor, text_size=size.small, bgcolor=panelBg)
+    table.cell(positionPanel, 2, 0, panelLive ? "LIVE" : "CLOSED", text_color=panelLive ? tpColor : muted, text_size=size.small, bgcolor=panelBg)
+    table.cell(positionPanel, 0, 1, "AVG", text_color=muted, text_size=size.small, text_halign=text.align_left, bgcolor=panelBg)
+    table.cell(positionPanel, 1, 1, na(snapshotAvg) ? "—" : str.tostring(snapshotAvg, format.mintick), text_color=mainText, text_size=size.small, bgcolor=panelBg)
+    table.cell(positionPanel, 2, 1, "", bgcolor=panelBg)
+    int numFilled = 0
+    for i = 0 to 4
+        bool filled = array.get(snapshotFilled, i)
+        numFilled += filled ? 1 : 0
+        int row = i + 2
+        table.cell(positionPanel, 0, row, str.tostring(i + 1) + "×", text_color=filled ? sideColor : muted, text_size=size.small, text_halign=text.align_left, bgcolor=panelBg)
+        table.cell(positionPanel, 1, row, str.tostring(array.get(snapshotLevels, i), format.mintick), text_color=mainText, text_size=size.small, bgcolor=panelBg)
+        table.cell(positionPanel, 2, row, filled ? "●" : "○", text_color=filled ? tpColor : muted, text_size=size.small, bgcolor=panelBg)
+    table.cell(positionPanel, 0, 7, "TP", text_color=tpColor, text_size=size.small, text_halign=text.align_left, bgcolor=panelBg)
+    table.cell(positionPanel, 1, 7, na(snapshotTarget) ? (panelLive ? (pauseOnMissingTarget ? "UNAVAILABLE • PAUSE REQUESTED" : "UNAVAILABLE • ENTRIES MAY BE LIVE") : "—") : str.tostring(snapshotTarget, format.mintick), text_color=na(snapshotTarget) and panelLive ? color.orange : tpColor, text_size=size.small, bgcolor=panelBg)
+    table.cell(positionPanel, 2, 7, "", bgcolor=panelBg)
+    table.cell(positionPanel, 0, 8, "FILLED", text_color=muted, text_size=size.small, text_halign=text.align_left, bgcolor=panelBg)
+    table.cell(positionPanel, 1, 8, str.tostring(numFilled) + "/5", text_color=mainText, text_size=size.small, bgcolor=panelBg)
+    table.cell(positionPanel, 2, 8, "", bgcolor=panelBg)
+    table.cell(positionPanel, 0, 9, "NO STOP", text_color=sideColor, text_size=size.small, text_halign=text.align_left, bgcolor=panelBg)
+    table.cell(positionPanel, 1, 9, "", bgcolor=panelBg)
+    table.cell(positionPanel, 2, 9, "", bgcolor=panelBg)
+else if showPositionPanel
+    table.clear(positionPanel, 0, 0, 2, 9)
+    table.cell(positionPanel, 0, 0, "POSITION", text_color=color.rgb(135, 156, 173), text_size=size.small, text_halign=text.align_left, bgcolor=color.rgb(20, 28, 36))
+    table.cell(positionPanel, 1, 0, "WAITING", text_color=color.rgb(100, 222, 205), text_size=size.small, bgcolor=color.rgb(20, 28, 36))
+    table.cell(positionPanel, 2, 0, "", bgcolor=color.rgb(20, 28, 36))
+    table.cell(positionPanel, 0, 1, "No filled position", text_color=color.rgb(135, 156, 173), text_size=size.small, text_halign=text.align_left, bgcolor=color.rgb(20, 28, 36))
+    table.cell(positionPanel, 1, 1, "", bgcolor=color.rgb(20, 28, 36))
+    table.cell(positionPanel, 2, 1, "", bgcolor=color.rgb(20, 28, 36))
+else
+    table.clear(positionPanel, 0, 0, 2, 9)
+    
