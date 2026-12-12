@@ -16320,6 +16320,22 @@ void ReferenceHandleSignal(const bool bullish, const SReferencePattern &pattern,
    g_piv1_dist = g_ref_index - pattern.points[2].pi;
    g_piv2_dist = pattern.points[2].pi - pattern.points[0].pi;
    g_live_div_geometry_ready = true;
+   // Divergence.txt plotshape(BUY/SELL): render a chart label at the signal bar
+   // (below the bar for BUY, above for SELL) so the signal price is visible on chart.
+   if(bullish ? inp_reference_show_bull : inp_reference_show_bear)
+   {
+      string sigName = "DIVSIG_" + (bullish ? "BUY_" : "SELL_") + TimeToString(bar.time, TIME_DATE | TIME_MINUTES | TIME_SECONDS);
+      ObjectDelete(0, sigName);
+      double sigY = bullish ? bar.low : bar.high;
+      if(ObjectCreate(0, sigName, OBJ_TEXT, 0, bar.time, sigY))
+      {
+         ObjectSetString(0, sigName, OBJPROP_TEXT, bullish ? "BUY" : "SELL");
+         ObjectSetInteger(0, sigName, OBJPROP_COLOR, bullish ? inp_bullish_color : inp_bearish_color);
+         ObjectSetInteger(0, sigName, OBJPROP_ANCHOR, bullish ? ANCHOR_TOP : ANCHOR_BOTTOM);
+         ObjectSetInteger(0, sigName, OBJPROP_FONTSIZE, 11);
+         ObjectSetInteger(0, sigName, OBJPROP_BACK, false);
+      }
+   }
    OpenReferenceTrade(bullish, bar, source);
    g_live_div_geometry_ready = false;
 }
@@ -21546,7 +21562,9 @@ bool PlaceEntry(int id, bool is_long, int step)
       if(ok)
       {
          Print(">> ", (is_long ? "BUY" : "SELL"), " Step ", step, "| Lot: ", lot);
-         if(inp_broker_protection_sl_atr > 0.0)
+         // Divergence.txt has NO stop loss. The reference (Divergence.txt) path must never
+         // receive a broker-side protective stop, even if inp_broker_protection_sl_atr > 0.
+         if(!reference && inp_broker_protection_sl_atr > 0.0)
          {
             // FIX-E2 (audit 2026-09-04): best-effort broker-side protective stop placed on
             // every new position (steps 1-5). The EA manages exits in-tick (SL_DOLLAR /
@@ -45111,7 +45129,9 @@ bool ReferencePlaceLimitEntry(const int idx, const int step, const double target
    if(!OrderCalcMargin(type, _Symbol, volume, price, margin) || margin > 0.9 * AccountInfoDouble(ACCOUNT_MARGIN_FREE))
       return false;
    double sl = 0.0;
-   if(inp_broker_protection_sl_atr > 0.0)
+   // Divergence.txt has NO stop loss. The reference (Divergence.txt) ladder must never carry
+   // a broker-side protective stop, even if inp_broker_protection_sl_atr > 0.
+   if(!g_setups[idx].uses_reference_strategy && inp_broker_protection_sl_atr > 0.0)
    {
       if(!ReferenceValid(g_ref_step_atr) || g_ref_step_atr <= 0.0) return false;
       double guard = inp_broker_protection_sl_atr * g_ref_step_atr;
