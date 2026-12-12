@@ -15785,6 +15785,8 @@ SReferenceRMA        g_ref_true_range, g_ref_step_range;
 int                  g_ref_index = -1, g_ref_last_signal = -1;
 double               g_ref_atr14 = EMPTY_VALUE, g_ref_step_atr = EMPTY_VALUE;
 datetime             g_ref_processed_open = 0;
+int                  g_rsi_handle = INVALID_HANDLE;   // optional on-chart RSI subwindow for the reference divergence RSI lines
+int                  g_rsi_window = -1;
 
 bool ReferenceValid(const double value)
 {
@@ -16262,17 +16264,71 @@ void ReferenceReset()
       g_ref_bull[i].active_end = g_ref_bear[i].active_end = -1;
    }
 }
+// Ensure an on-chart RSI subwindow exists so the reference divergence can draw its
+// RSI pivot lines/labels exactly like Divergence.txt's RSI pane. Defensive: any failure
+// (e.g. Strategy Tester without a chart) is tolerated and RSI drawing is simply skipped.
+void ReferenceEnsureRSISubwindow()
+{
+   if(g_rsi_handle != INVALID_HANDLE && g_rsi_window >= 0) return;
+   if(g_rsi_handle == INVALID_HANDLE)
+   {
+      g_rsi_handle = iRSI(_Symbol, _Period, inp_reference_rsi_period, PRICE_CLOSE);
+      if(g_rsi_handle == INVALID_HANDLE) return;
+      ChartIndicatorAdd(0, 0, g_rsi_handle);
+   }
+   int w = ChartWindowFind(0, g_rsi_handle);
+   if(w >= 0) g_rsi_window = w;
+}
+
+// Mirror Divergence.txt drawPattern: price lines + 1/2/3 labels + pivot name on the price
+// chart, and RSI lines + 1/2/3 labels in the RSI subwindow.
 void ReferenceDrawPattern(const bool bullish, const SReferencePattern &pattern)
 {
    if(!inp_show_divergence_lines || (g_testing && !g_visual)) return;
-   string prefix = "DREF_" + ReferenceScaleName(pattern.scale) + (bullish ? "_B_" : "_S_") +
-                   IntegerToString((long)g_ref_history[pattern.points[2].pi % REF_HISTORY].time) + "_";
+   color lc = bullish ? inp_bullish_color : inp_bearish_color;
+   string base = "DREF_" + ReferenceScaleName(pattern.scale) + (bullish ? "_B_" : "_S_") +
+                  IntegerToString((long)g_ref_history[pattern.points[2].pi % REF_HISTORY].time) + "_";
+   // Price lines (p1-p2, p2-p3)
    for(int i = 0; i < 2; i++)
    {
       datetime t1 = g_ref_history[pattern.points[i].pi % REF_HISTORY].time;
       datetime t2 = g_ref_history[pattern.points[i+1].pi % REF_HISTORY].time;
-      DrawLine(prefix + IntegerToString(i), t1, pattern.points[i].price, t2, pattern.points[i+1].price,
-               bullish ? inp_bullish_color : inp_bearish_color, inp_divergence_line_width, STYLE_SOLID);
+      DrawLine(base + "P" + IntegerToString(i), t1, pattern.points[i].price, t2, pattern.points[i+1].price, lc, inp_divergence_line_width);
+   }
+   // Price 1/2/3 number labels
+   for(int i = 0; i < 3; i++)
+      DrawLabel(base + "PN" + IntegerToString(i), g_ref_history[pattern.points[i].pi % REF_HISTORY].time, pattern.points[i].price, IntegerToString(i + 1), lc);
+   // Pivot name near the midpoint (Pine offsets it away from the divergence by ~ATR)
+   double nameY = (pattern.points[0].price + pattern.points[1].price) / 2.0 + (bullish ? -1.0 : 1.0) * (g_ref_atr14 > 0 ? g_ref_atr14 * 0.65 : 0.0);
+   DrawLabel(base + "NM", g_ref_history[pattern.points[0].pi % REF_HISTORY].time, nameY, ReferenceScaleName(pattern.scale), lc);
+   // RSI subwindow lines + 1/2/3 labels
+   ReferenceEnsureRSISubwindow();
+   if(g_rsi_window >= 0)
+   {
+      for(int i = 0; i < 2; i++)
+      {
+         datetime t1 = g_ref_history[pattern.points[i].ri % REF_HISTORY].time;
+         datetime t2 = g_ref_history[pattern.points[i+1].ri % REF_HISTORY].time;
+         string nm = base + "R" + IntegerToString(i);
+         ObjectDelete(0, nm);
+         if(ObjectCreate(0, nm, OBJ_TREND, g_rsi_window, t1, pattern.points[i].rsi, t2, pattern.points[i+1].rsi))
+         {
+            ObjectSetInteger(0, nm, OBJPROP_COLOR, lc);
+            ObjectSetInteger(0, nm, OBJPROP_WIDTH, inp_divergence_line_width);
+            ObjectSetInteger(0, nm, OBJPROP_RAY_RIGHT, false);
+         }
+      }
+      for(int i = 0; i < 3; i++)
+      {
+         string nm = base + "RN" + IntegerToString(i);
+         ObjectDelete(0, nm);
+         if(ObjectCreate(0, nm, OBJ_TEXT, g_rsi_window, g_ref_history[pattern.points[i].ri % REF_HISTORY].time, pattern.points[i].rsi))
+         {
+            ObjectSetString(0, nm, OBJPROP_TEXT, IntegerToString(i + 1));
+            ObjectSetInteger(0, nm, OBJPROP_COLOR, lc);
+            ObjectSetInteger(0, nm, OBJPROP_FONTSIZE, 8);
+         }
+      }
    }
 }
 bool ReferenceCanOpenNewSetup()
@@ -47070,6 +47126,9 @@ int OnInit()
          "|ConfirmedStream=NON_REPAINT|LiveP3Stream=FORMING_REPAINT_ALLOWED");
    DIV3_AuditInitialize();
    DIV3_SpanShadowInitialize();
+   // Reference (Divergence.txt) RSI subwindow so the reference divergence can draw its
+   // RSI pivot lines/labels exactly like Divergence.txt's RSI pane. Tolerates tester/no-chart.
+   ReferenceEnsureRSISubwindow();
    //Initialize Main TF first
    g_tf[0].Initialize(PERIOD_CURRENT, TFToStr(PERIOD_CURRENT), BUFFER_COPY_SIZE);
    if(!g_tf[0].CreateIndicatorHandles(_Symbol, inp_rsi_period, inp_atr_period, inp_adx_period, inp_cci_period))
