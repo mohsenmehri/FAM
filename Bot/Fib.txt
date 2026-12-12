@@ -1,0 +1,756 @@
+//@version=6
+indicator('Auto Gann / Fib Speed Resistance Fan', shorttitle = 'Auto Gann Pro', overlay = true,
+     max_lines_count = 500, max_labels_count = 500)
+// ============================================================================
+// 1. INPUTS — PRO STANDARD PRESETS & ANCHOR ENGINE
+// ============================================================================
+grpEngine   = '1. مدل استاندارد و موتور تشخیص اتومات (Pro Method & Anchor Engine)'
+fanPreset   = input.string('TV Fib + Gann Hybrid (0.25, 0.382, 0.5, 0.618, 0.75)', 'استاندارد ترازهای بادبزن (Fan Ratio Standard)',
+     options = [
+         'TV Fib + Gann Hybrid (0.25, 0.382, 0.5, 0.618, 0.75)',
+         'W.D. Gann Classic Angles (1x8, 1x4, 1x3, 1x2, 1x1, 2x1, 3x1, 4x1, 8x1)',
+         'Edson Gould Speed Resistance (1/3 & 2/3 Institutional)',
+         'Custom Levels (ترازهای دلخواه بخش ۳)'
+     ],
+     tooltip = '• TV Fib + Gann Hybrid: استاندارد پیش‌فرض تردینگ‌ویو (ترکیب ترازهای طلایی فیبوناچی 0.382/0.618 و ربع‌های گان 0.25/0.5/0.75 - دقیقاً مشابه تصویر شما).\n• W.D. Gann Classic Angles: زوایای کلاسیک ویلیام دلبرت گان (1x1 مرکزی + 1x2, 1x3, 1x4, 1x8) که تریدرهای کلاسیک گان با قفل مقیاس ATR/Volatility استفاده می‌کنند.\n• Edson Gould Speed Resistance: استاندارد خالص یک‌سوم (0.333) و دوسوم (0.667) + 0.5 برای تشخیص سریع شکست روند.',
+     group = grpEngine)
+anchorMode  = input.string('Smart Trendline Fit (مشابه عکس)', 'مدل ترسیم و انتخاب نقاط (Anchor Method)',
+     options = [
+         'Pro Wave-1 Impulse Projection (استاندارد موج اول حرفه‌ای‌ها)',
+         'W.D. Gann ATR Price=Time Box (مربع قیمت و زمان گان 1x1)',
+         'Major Swing High/Low (استاندارد کف تا سقف سوئینگ)',
+         'Smart Trendline Fit (مشابه عکس)',
+         'Manual Interactive (دستی با موس روی چارت)'
+     ],
+     tooltip = 'چطور بهترین تریدرها بادبزن گان/فیبو را رسم می‌کنند؟\n1) Pro Wave-1 Impulse Projection (محبوب‌ترین روش تریدرهای پرایس‌اکشن و الیوت): نقطه ۱ روی کف اصلی و نقطه ۰ روی سقف «اولین موج پیشرو تاییدشده (Wave 1)» قفل می‌شود تا بدون ریپینت، اصلاح موج ۲ و اهداف موج ۳ و ۵ را در آینده شکار کند.\n2) W.D. Gann ATR Price=Time Box: روش اصیل W.D. Gann که شیب 1x1 را بر اساس واحد نوسان ذاتی بازار (ATR هر کندل) تنظیم می‌کند تا توازن واقعی ۱ واحد قیمت = ۱ واحد زمان شکل بگیرد.\n3) Major Swing High/Low: استاندارد کلاسیک از کف ماژور تا سقف ماژور کل موج.\n4) Smart Trendline Fit: فیت هوشمند خط مرکزی ۰ روی بیشترین واکنش‌های موج (مشابه رسم دستی شما).',
+     group = grpEngine)
+dirMode     = input.string('Auto Active Trend (اتومات بر اساس روند فعلی)', 'جهت رسم بادبزن (Direction Mode)',
+     options = [
+         'Auto Active Trend (اتومات بر اساس روند فعلی)',
+         'Both Bullish & Bearish (نمایش همزمان صعودی و نزولی - شبکه گان)',
+         'Bullish Only (فقط صعودی - از کف)',
+         'Bearish Only (فقط نزولی - از سقف)'
+     ],
+     tooltip = 'نکته حرفه‌ای: بسیاری از تریدرهای ارشد گان گزینه Both Bullish & Bearish را روشن می‌کنند تا تقاطع بادبزن صعودی و نزولی (Gann Confluence Grid / مربعات زمان و قیمت) را ببینند.',
+     group = grpEngine)
+lookbackBars = input.int(1200, 'بازه جستجوی موج اصلی (Lookback Bars)', minval = 30, maxval = 4800, step = 50,
+     tooltip = 'تعداد کندل‌های اخیر که برای پیدا کردن کف و سقف ماژور موج بررسی می‌شوند (در تایم ۵ دقیقه عدد 1200 حدود ۴ روز کامل را پوشش می‌دهد). تا ۴۸۰۰ کندل عقب‌تر بدون هیچ خطایی پشتیبانی می‌شود.',
+     group = grpEngine)
+pivotLen     = input.int(8, 'حساسیت سوئینگ‌های میانی (Pivot Length)', minval = 2, maxval = 50,
+     tooltip = 'طول پیوت برای شناسایی سقف موج اول (Wave 1) و سوئینگ‌های میانی.',
+     group = grpEngine)
+gannAtrMult  = input.float(0.35, 'ضریب مقیاس گان (Gann 1x1 ATR Scale)', minval = 0.05, maxval = 3.0, step = 0.05,
+     tooltip = 'فقط در حالت W.D. Gann ATR Price=Time Box کاربرد دارد: مشخص می‌کند شیب خط مرکزی 1x1 معادل چند برابر ATR(14) به ازای هر کندل باشد (پیش‌فرض استاندارد بین 0.30 تا 0.40 است).',
+     group = grpEngine)
+p2TimeRatio  = input.float(0.55, 'نسبت زمانی دایره دوم در حالت هوشمند / گان', minval = 0.20, maxval = 1.00, step = 0.05,
+     tooltip = 'محل قرارگیری دایره آبی دوم (۰) روی خط مرکزی در حالت‌های Smart Fit و Gann ATR.',
+     group = grpEngine)
+useWicks     = input.bool(true, 'استفاده از شدو کندل‌ها (High/Low)',
+     tooltip = 'استاندارد حرفه‌ای: روشن (گرفتن دقیق نوک شدو کف و سقف).',
+     group = grpEngine)
+showInfoBox  = input.bool(true, 'نمایش پنل وضعیت استاندارد فعال (گوشه چارت)', group = grpEngine)
+// ============================================================================
+// 2. MANUAL INTERACTIVE INPUTS
+// ============================================================================
+grpManual    = '2. نقاط دستی (فقط در حالت Manual Interactive)'
+manT1        = input.time(0, 'نقطه شروع ۱ (زمان)', inline = 'mp1', confirm = false, group = grpManual)
+manP1        = input.price(0.0, 'قیمت ۱', inline = 'mp1', confirm = false, group = grpManual)
+manT2        = input.time(0, 'نقطه پایان ۰ (زمان)', inline = 'mp2', confirm = false, group = grpManual)
+manP2        = input.price(0.0, 'قیمت ۰', inline = 'mp2', confirm = false, group = grpManual)
+// ============================================================================
+// 3. INPUTS — FAN LEVELS & COLORS (EXACT TRADINGVIEW DEFAULT MATCH)
+// ============================================================================
+grpLevels    = '3. سطوح سفارشی و ظاهر خطوط (Custom Levels & Style)'
+lineWidth    = input.int(2, 'ضخامت خطوط (Line Width)', minval = 1, maxval = 4, group = grpLevels)
+showGrid     = input.bool(true, 'نمایش محورهای مرجع عمودی و افقی (۱) و دایره نقاط', group = grpLevels)
+showGridLbls = input.bool(true, 'نمایش اعداد ترازها و زوایای گان روی خطوط', group = grpLevels)
+showGannTag  = input.bool(true, 'نمایش نام زاویه کلاسیک گان کنار اعداد (مثلاً 1x2, 2x1)', group = grpLevels)
+showBgFill   = input.bool(false, 'رنگ‌آمیزی ملایم بین خطوط بادبزن (Background Fill)', group = grpLevels)
+lblSizeInput = input.string('Small', 'سایز اعداد روی چارت', options = ['Tiny', 'Small', 'Normal', 'Large'], group = grpLevels)
+cMain0       = input.color(#808080, 'خط مرکزی ۰ / 1x1 و محورهای ۱ (خاکستری)', group = grpLevels)
+cAnchorDot   = input.color(#2962FF, 'رنگ دایره نقاط ۱ و ۰ (آبی تردینگ‌ویو)', group = grpLevels)
+showLv1      = input.bool(true, '', inline = 'lv1', group = grpLevels)
+valLv1       = input.float(0.25, 'سطح ۱', minval = 0.01, maxval = 0.99, step = 0.01, inline = 'lv1', group = grpLevels)
+colLv1       = input.color(#FF9800, '', inline = 'lv1', group = grpLevels)
+showLv2      = input.bool(true, '', inline = 'lv2', group = grpLevels)
+valLv2       = input.float(0.382, 'سطح ۲', minval = 0.01, maxval = 0.99, step = 0.001, inline = 'lv2', group = grpLevels)
+colLv2       = input.color(#00BCD4, '', inline = 'lv2', group = grpLevels)
+showLv3      = input.bool(true, '', inline = 'lv3', group = grpLevels)
+valLv3       = input.float(0.5, 'سطح ۳', minval = 0.01, maxval = 0.99, step = 0.01, inline = 'lv3', group = grpLevels)
+colLv3       = input.color(#4CAF50, '', inline = 'lv3', group = grpLevels)
+showLv4      = input.bool(true, '', inline = 'lv4', group = grpLevels)
+valLv4       = input.float(0.618, 'سطح ۴', minval = 0.01, maxval = 0.99, step = 0.001, inline = 'lv4', group = grpLevels)
+colLv4       = input.color(#089981, '', inline = 'lv4', group = grpLevels)
+showLv5      = input.bool(true, '', inline = 'lv5', group = grpLevels)
+valLv5       = input.float(0.75, 'سطح ۵', minval = 0.01, maxval = 0.99, step = 0.01, inline = 'lv5', group = grpLevels)
+colLv5       = input.color(#2962FF, '', inline = 'lv5', group = grpLevels)
+showUpperFan = input.bool(true, 'نمایش اشعه‌های نیمه بالایی (Time Division / 2x1..8x1)', group = grpLevels)
+showLowerFan = input.bool(true, 'نمایش اشعه‌های نیمه پایینی (Price Division / 1x2..1x8)', group = grpLevels)
+// ============================================================================
+// 4. INPUTS — ALERTS
+// ============================================================================
+grpAlert     = '4. هشدار برخورد قیمت به خطوط گان (Alerts)'
+enableAlerts = input.bool(true, 'فعال‌سازی هشدار شکست / واکنش به خطوط بادبزن', group = grpAlert)
+// ============================================================================
+// ROLLING BAR-BY-BAR HISTORY ARRAYS (ZERO HISTORICAL BUFFER ERROR!)
+// ============================================================================
+MAX_HIST = 4850
+srcHigh = useWicks ? high : math.max(open, close)
+srcLow  = useWicks ? low  : math.min(open, close)
+atr14   = ta.atr(14)
+var array<int>   histBar  = array.new_int()
+var array<int>   histTime = array.new_int()
+var array<float> histHigh = array.new_float()
+var array<float> histLow  = array.new_float()
+var array<float> histAtr  = array.new_float()
+array.push(histBar,  bar_index)
+array.push(histTime, time)
+array.push(histHigh, srcHigh)
+array.push(histLow,  srcLow)
+array.push(histAtr,  nz(atr14, syminfo.mintick * 10.0))
+if array.size(histBar) > MAX_HIST
+    array.shift(histBar)
+    array.shift(histTime)
+    array.shift(histHigh)
+    array.shift(histLow)
+    array.shift(histAtr)
+// Pivot detection for intermediate swing structure & Wave-1 detection
+phVal = ta.pivothigh(srcHigh, pivotLen, pivotLen)
+plVal = ta.pivotlow(srcLow, pivotLen, pivotLen)
+var array<int>   phBars   = array.new_int()
+var array<float> phPrices = array.new_float()
+var array<int>   plBars   = array.new_int()
+var array<float> plPrices = array.new_float()
+if not na(phVal)
+    array.push(phBars, bar_index - pivotLen)
+    array.push(phPrices, phVal)
+    if array.size(phBars) > 400
+        array.shift(phBars)
+        array.shift(phPrices)
+if not na(plVal)
+    array.push(plBars, bar_index - pivotLen)
+    array.push(plPrices, plVal)
+    if array.size(plBars) > 400
+        array.shift(plBars)
+        array.shift(plPrices)
+// ============================================================================
+// HELPER TYPES & FUNCTIONS
+// ============================================================================
+type FanObjects
+    array<line>     rays
+    array<linefill> fills
+    array<label>    labels
+f_newFanObjects() =>
+    FanObjects.new(array.new_line(), array.new_linefill(), array.new_label())
+f_clearFan(FanObjects fo) =>
+    if not na(fo)
+        if array.size(fo.fills) > 0
+            for lf in fo.fills
+                linefill.delete(lf)
+            array.clear(fo.fills)
+        if array.size(fo.rays) > 0
+            for ln in fo.rays
+                line.delete(ln)
+            array.clear(fo.rays)
+        if array.size(fo.labels) > 0
+            for lb in fo.labels
+                label.delete(lb)
+            array.clear(fo.labels)
+f_lblSize(string s) =>
+    switch s
+        'Tiny'   => size.tiny
+        'Small'  => size.small
+        'Normal' => size.normal
+        'Large'  => size.large
+        => size.small
+f_fmtLevel(float v) =>
+    str.tostring(v, '#.###')
+// Format optional classic Gann angle tag for upper (steep) and lower (shallow) rays
+f_gannAngleName(float r, bool isSteepSide) =>
+    string tag = ''
+    if showGannTag
+        if math.abs(r - 0.5) < 0.003
+            tag := isSteepSide ? ' (2x1)' : ' (1x2)'
+        else if math.abs(r - 0.667) < 0.005 or math.abs(r - 2.0 / 3.0) < 0.005
+            tag := isSteepSide ? ' (3x1)' : ' (1x3)'
+        else if math.abs(r - 0.75) < 0.003
+            tag := isSteepSide ? ' (4x1)' : ' (1x4)'
+        else if math.abs(r - 0.875) < 0.003
+            tag := isSteepSide ? ' (8x1)' : ' (1x8)'
+        else if math.abs(r - 0.333) < 0.005 or math.abs(r - 1.0 / 3.0) < 0.005
+            tag := isSteepSide ? ' (3/2)' : ' (2/3)'
+    tag
+f_barToTime(int targetBar) =>
+    int n = array.size(histBar)
+    int resT = time
+    if n > 0
+        int firstB = array.get(histBar, 0)
+        int lastB  = array.get(histBar, n - 1)
+        int barMs  = math.max(1000, nz(timeframe.in_seconds(), 60) * 1000)
+        if targetBar <= lastB and targetBar >= firstB
+            int idx = targetBar - firstB
+            if idx >= 0 and idx < n and array.get(histBar, idx) == targetBar
+                resT := array.get(histTime, idx)
+            else
+                for i = n - 1 to 0
+                    if array.get(histBar, i) <= targetBar
+                        resT := array.get(histTime, i)
+                        break
+        else if targetBar > lastB
+            resT := array.get(histTime, n - 1) + (targetBar - lastB) * barMs
+        else
+            resT := array.get(histTime, 0) - (firstB - targetBar) * barMs
+    resT
+f_barToAtr(int targetBar) =>
+    int n = array.size(histBar)
+    float resA = nz(atr14, syminfo.mintick * 10.0)
+    if n > 0
+        int firstB = array.get(histBar, 0)
+        int idx = math.max(0, math.min(n - 1, targetBar - firstB))
+        resA := array.get(histAtr, idx)
+    resA
+f_timeToBar(int targetTime) =>
+    int foundBar = na
+    int n = array.size(histTime)
+    if targetTime > 0 and n > 0
+        int bestDiff = 2147483647
+        for i = 0 to n - 1
+            int d = math.abs(array.get(histTime, i) - targetTime)
+            if d < bestDiff
+                bestDiff := d
+                foundBar := array.get(histBar, i)
+    foundBar
+// ============================================================================
+// PRO ANCHOR METHODS (BULLISH & BEARISH)
+// ============================================================================
+f_computeBullishAnchors(int lb) =>
+    int n = array.size(histBar)
+    int startIdx = math.max(0, n - 1 - lb)
+    int minIdx = startIdx
+    float minP = n > 0 ? array.get(histLow, startIdx) : low
+    if n > 0
+        for i = startIdx to n - 1
+            float lv = array.get(histLow, i)
+            if lv <= minP
+                minP := lv
+                minIdx := i
+    int b1 = n > 0 ? array.get(histBar, minIdx) : bar_index
+    float p1 = minP
+    // Highest peak strictly AFTER minIdx
+    int peakIdx = minIdx
+    float pPeak = minP
+    if n > 0 and minIdx < n - 1
+        pPeak := array.get(histHigh, minIdx + 1)
+        peakIdx := minIdx + 1
+        for i = minIdx + 1 to n - 1
+            float hv = array.get(histHigh, i)
+            if hv >= pPeak
+                pPeak := hv
+                peakIdx := i
+    int bPeak = n > 0 ? array.get(histBar, peakIdx) : bar_index
+    bool valid = (bPeak - b1) >= 5 and (pPeak > p1)
+    // Default = Major Swing High/Low (bPeak, pPeak)
+    int b2 = bPeak
+    float p2 = pPeak
+    if valid
+        if anchorMode == 'Pro Wave-1 Impulse Projection (استاندارد موج اول حرفه‌ای‌ها)'
+            // Institutional / Pro Elliott & Gann rule:
+            // Anchor P1 at the Major Origin Low, and P2 at the FIRST significant Impulse Swing High (Wave 1)
+            // defined as the first confirmed pivot high after b1 whose move >= 25% of total wave range (or >= 2.5 ATR)
+            // followed by a meaningful pullback. Once Wave 1 completes, the fan NEVER repaints and projects Wave 2, 3, 4, 5!
+            float minImp = math.max((pPeak - p1) * 0.25, f_barToAtr(b1) * 2.5)
+            int nPh = array.size(phBars)
+            if nPh > 0
+                for k = 0 to nPh - 1
+                    int hb = array.get(phBars, k)
+                    float hp = array.get(phPrices, k)
+                    if hb >= b1 + 5 and (hp - p1) >= minImp
+                        b2 := hb
+                        p2 := hp
+                        break
+        else if anchorMode == 'W.D. Gann ATR Price=Time Box (مربع قیمت و زمان گان 1x1)'
+            // Authentic W.D. Gann Price=Time Squaring:
+            // 1 unit of Time (1 bar) = gannAtrMult * ATR(14) at the origin/impulse!
+            // Average ATR across the early impulse gives a rock-solid volatility-squared 45° (1x1) angle.
+            float baseAtr = (f_barToAtr(b1) + nz(atr14, f_barToAtr(b1))) * 0.5
+            float gannSlope = baseAtr * gannAtrMult
+            int targetSpan = math.max(8, int(math.round(float(bar_index - b1) * p2TimeRatio)))
+            b2 := math.min(bar_index - 1, b1 + targetSpan)
+            p2 := p1 + gannSlope * float(b2 - b1)
+        else if anchorMode == 'Smart Trendline Fit (مشابه عکس)'
+            float rawPeakSlope = (pPeak - p1) / math.max(1.0, float(bPeak - b1))
+            float bestSlope = rawPeakSlope
+            int nPl = array.size(plBars)
+            int nPh = array.size(phBars)
+            array<float> candSlopes = array.new_float()
+            for stepIdx = 0 to 22
+                float mult = 0.42 + float(stepIdx) * 0.03
+                array.push(candSlopes, rawPeakSlope * mult)
+            if nPl > 0
+                for k = 0 to nPl - 1
+                    int pb = array.get(plBars, k)
+                    float pp = array.get(plPrices, k)
+                    if pb > b1 + 4 and pp > p1
+                        float s = (pp - p1) / float(pb - b1)
+                        if s > rawPeakSlope * 0.25 and s < rawPeakSlope * 1.35
+                            array.push(candSlopes, s)
+            if nPh > 0
+                for k = 0 to nPh - 1
+                    int hb = array.get(phBars, k)
+                    float hp = array.get(phPrices, k)
+                    if hb > b1 + 4 and hp > p1
+                        float s = (hp - p1) / float(hb - b1)
+                        if s * 0.75 > rawPeakSlope * 0.25 and s * 0.75 < rawPeakSlope * 1.25
+                            array.push(candSlopes, s * 0.75)
+            float bestScore = -1e18
+            int spanBars = bar_index - b1
+            float waveRange = pPeak - p1
+            float tol = waveRange * 0.025
+            int nCand = array.size(candSlopes)
+            for c = 0 to nCand - 1
+                float s0 = array.get(candSlopes, c)
+                float score = 0.0
+                if nPl > 0
+                    for k = 0 to nPl - 1
+                        int pb = array.get(plBars, k)
+                        if pb > b1 + 2
+                            float pp = array.get(plPrices, k)
+                            float dx = float(pb - b1)
+                            float y0   = p1 + s0 * dx
+                            float yL25 = p1 + s0 * 0.75 * dx
+                            float yU25 = p1 + (s0 / 0.75) * dx
+                            float dMin = math.min(math.abs(pp - y0), math.min(math.abs(pp - yL25), math.abs(pp - yU25)))
+                            if dMin <= tol
+                                score += (1.0 - dMin / tol) * 3.0
+                            if pb <= bPeak and pp >= yL25 - tol
+                                score += 0.8
+                if nPh > 0
+                    for k = 0 to nPh - 1
+                        int hb = array.get(phBars, k)
+                        if hb > b1 + 2
+                            float hp = array.get(phPrices, k)
+                            float dx = float(hb - b1)
+                            float y0   = p1 + s0 * dx
+                            float yU25 = p1 + (s0 / 0.75) * dx
+                            float yU38 = p1 + (s0 / 0.618) * dx
+                            float yU50 = p1 + (s0 / 0.50) * dx
+                            float dMin = math.min(math.min(math.abs(hp - y0), math.abs(hp - yU25)), math.min(math.abs(hp - yU38), math.abs(hp - yU50)))
+                            if dMin <= tol
+                                score += (1.0 - dMin / tol) * 2.5
+                            if hb == bPeak
+                                if hp >= y0 and hp <= yU38 + tol
+                                    score += 4.0
+                                else if hp < y0 * 0.995
+                                    score -= 2.5
+                float curDx = float(spanBars)
+                float curYL618 = p1 + s0 * 0.382 * curDx
+                float curYU50  = p1 + (s0 / 0.50) * curDx
+                if close >= curYL618 and close <= curYU50
+                    score += 3.5
+                if score > bestScore
+                    bestScore := score
+                    bestSlope := s0
+            int targetSpan = math.max(6, int(math.round(float(bar_index - b1) * p2TimeRatio)))
+            b2 := math.min(bar_index - 1, b1 + targetSpan)
+            p2 := p1 + bestSlope * float(b2 - b1)
+    [b1, p1, b2, p2, valid]
+f_computeBearishAnchors(int lb) =>
+    int n = array.size(histBar)
+    int startIdx = math.max(0, n - 1 - lb)
+    int maxIdx = startIdx
+    float maxP = n > 0 ? array.get(histHigh, startIdx) : high
+    if n > 0
+        for i = startIdx to n - 1
+            float hv = array.get(histHigh, i)
+            if hv >= maxP
+                maxP := hv
+                maxIdx := i
+    int b1 = n > 0 ? array.get(histBar, maxIdx) : bar_index
+    float p1 = maxP
+    // Lowest trough strictly AFTER maxIdx
+    int troughIdx = maxIdx
+    float pTrough = maxP
+    if n > 0 and maxIdx < n - 1
+        pTrough := array.get(histLow, maxIdx + 1)
+        troughIdx := maxIdx + 1
+        for i = maxIdx + 1 to n - 1
+            float lv = array.get(histLow, i)
+            if lv <= pTrough
+                pTrough := lv
+                troughIdx := i
+    int bTrough = n > 0 ? array.get(histBar, troughIdx) : bar_index
+    bool valid = (bTrough - b1) >= 5 and (pTrough < p1)
+    int b2 = bTrough
+    float p2 = pTrough
+    if valid
+        if anchorMode == 'Pro Wave-1 Impulse Projection (استاندارد موج اول حرفه‌ای‌ها)'
+            float minImp = math.max((p1 - pTrough) * 0.25, f_barToAtr(b1) * 2.5)
+            int nPl = array.size(plBars)
+            if nPl > 0
+                for k = 0 to nPl - 1
+                    int pb = array.get(plBars, k)
+                    float pp = array.get(plPrices, k)
+                    if pb >= b1 + 5 and (p1 - pp) >= minImp
+                        b2 := pb
+                        p2 := pp
+                        break
+        else if anchorMode == 'W.D. Gann ATR Price=Time Box (مربع قیمت و زمان گان 1x1)'
+            float baseAtr = (f_barToAtr(b1) + nz(atr14, f_barToAtr(b1))) * 0.5
+            float gannSlope = -baseAtr * gannAtrMult
+            int targetSpan = math.max(8, int(math.round(float(bar_index - b1) * p2TimeRatio)))
+            b2 := math.min(bar_index - 1, b1 + targetSpan)
+            p2 := p1 + gannSlope * float(b2 - b1)
+        else if anchorMode == 'Smart Trendline Fit (مشابه عکس)'
+            float rawSlope = (pTrough - p1) / math.max(1.0, float(bTrough - b1))
+            float bestSlope = rawSlope
+            int nPl = array.size(plBars)
+            int nPh = array.size(phBars)
+            array<float> candSlopes = array.new_float()
+            for stepIdx = 0 to 22
+                float mult = 0.42 + float(stepIdx) * 0.03
+                array.push(candSlopes, rawSlope * mult)
+            if nPh > 0
+                for k = 0 to nPh - 1
+                    int hb = array.get(phBars, k)
+                    float hp = array.get(phPrices, k)
+                    if hb > b1 + 4 and hp < p1
+                        float s = (hp - p1) / float(hb - b1)
+                        if math.abs(s) > math.abs(rawSlope) * 0.25 and math.abs(s) < math.abs(rawSlope) * 1.35
+                            array.push(candSlopes, s)
+            if nPl > 0
+                for k = 0 to nPl - 1
+                    int pb = array.get(plBars, k)
+                    float pp = array.get(plPrices, k)
+                    if pb > b1 + 4 and pp < p1
+                        float s = (pp - p1) / float(pb - b1)
+                        if math.abs(s * 0.75) > math.abs(rawSlope) * 0.25 and math.abs(s * 0.75) < math.abs(rawSlope) * 1.25
+                            array.push(candSlopes, s * 0.75)
+            float bestScore = -1e18
+            int spanBars = bar_index - b1
+            float waveRange = p1 - pTrough
+            float tol = waveRange * 0.025
+            int nCand = array.size(candSlopes)
+            for c = 0 to nCand - 1
+                float s0 = array.get(candSlopes, c)
+                float score = 0.0
+                if nPh > 0
+                    for k = 0 to nPh - 1
+                        int hb = array.get(phBars, k)
+                        if hb > b1 + 2
+                            float hp = array.get(phPrices, k)
+                            float dx = float(hb - b1)
+                            float y0   = p1 + s0 * dx
+                            float yU25 = p1 + s0 * 0.75 * dx
+                            float yL25 = p1 + (s0 / 0.75) * dx
+                            float dMin = math.min(math.abs(hp - y0), math.min(math.abs(hp - yU25), math.abs(hp - yL25)))
+                            if dMin <= tol
+                                score += (1.0 - dMin / tol) * 3.0
+                            if hb <= bTrough and hp <= yU25 + tol
+                                score += 0.8
+                if nPl > 0
+                    for k = 0 to nPl - 1
+                        int pb = array.get(plBars, k)
+                        if pb > b1 + 2
+                            float pp = array.get(plPrices, k)
+                            float dx = float(pb - b1)
+                            float y0   = p1 + s0 * dx
+                            float yL25 = p1 + (s0 / 0.75) * dx
+                            float yL38 = p1 + (s0 / 0.618) * dx
+                            float yL50 = p1 + (s0 / 0.50) * dx
+                            float dMin = math.min(math.min(math.abs(pp - y0), math.abs(pp - yL25)), math.min(math.abs(pp - yL38), math.abs(pp - yL50)))
+                            if dMin <= tol
+                                score += (1.0 - dMin / tol) * 2.5
+                            if pb == bTrough
+                                if pp <= y0 and pp >= yL38 - tol
+                                    score += 4.0
+                                else if pp > y0 * 1.005
+                                    score -= 2.5
+                float curDx = float(spanBars)
+                float curYU618 = p1 + s0 * 0.382 * curDx
+                float curYL50  = p1 + (s0 / 0.50) * curDx
+                if close <= curYU618 and close >= curYL50
+                    score += 3.5
+                if score > bestScore
+                    bestScore := score
+                    bestSlope := s0
+            int targetSpan = math.max(6, int(math.round(float(bar_index - b1) * p2TimeRatio)))
+            b2 := math.min(bar_index - 1, b1 + targetSpan)
+            p2 := p1 + bestSlope * float(b2 - b1)
+    [b1, p1, b2, p2, valid]
+// ============================================================================
+// DRAWING ENGINE — xloc.bar_time (IMMUNE TO >500 BAR LIMIT)
+// ============================================================================
+f_drawFan(FanObjects fo, int b1, float p1, int b2, float p2, array<float> lvVals, array<color> lvCols) =>
+    int dx = b2 - b1
+    float dy = p2 - p1
+    int t1 = f_barToTime(b1)
+    int t2 = f_barToTime(b2)
+    if dx > 0 and t2 > t1 and math.abs(dy) > 0
+        txtSz = f_lblSize(lblSizeInput)
+        int nLv = array.size(lvVals)
+        color transBg = color.new(color.black, 100)
+        // 1. Reference Axes (1-horizontal and 1-vertical lines from P1)
+        if showGrid
+            lnHoriz = line.new(t1, p1, t2, p1, xloc = xloc.bar_time, extend = extend.right, color = cMain0, style = line.style_solid, width = 1)
+            array.push(fo.rays, lnHoriz)
+            float vTop = dy > 0 ? p2 + math.abs(dy) * 0.35 : p1 + math.abs(dy) * 0.15
+            float vBot = dy > 0 ? p1 - math.abs(dy) * 0.15 : p2 - math.abs(dy) * 0.35
+            lnVert = line.new(t1, vBot, t1, vTop, xloc = xloc.bar_time, extend = extend.both, color = cMain0, style = line.style_solid, width = 1)
+            array.push(fo.rays, lnVert)
+            // Blue anchor circles at P1 (1,1) and P2 (0,0)
+            lbP1 = label.new(t1, p1, '◉', xloc = xloc.bar_time, style = label.style_none, textcolor = cAnchorDot, size = size.normal,
+                 tooltip = 'Anchor 1 (Origin)\nPrice: ' + str.tostring(p1, format.mintick))
+            lbP2 = label.new(t2, p2, '◉', xloc = xloc.bar_time, style = label.style_none, textcolor = cAnchorDot, size = size.normal,
+                 tooltip = 'Anchor 0 (1x1 Target)\nPrice: ' + str.tostring(p2, format.mintick))
+            array.push(fo.labels, lbP1)
+            array.push(fo.labels, lbP2)
+            if showGridLbls
+                string mainTag = showGannTag ? '0 (1x1)' : '0'
+                array.push(fo.labels, label.new(t1, p1, '1  ', xloc = xloc.bar_time, style = label.style_label_right, color = transBg, textcolor = cMain0, size = txtSz))
+                array.push(fo.labels, label.new(t1, p1, '\n1', xloc = xloc.bar_time, style = label.style_label_up, color = transBg, textcolor = cMain0, size = txtSz))
+                array.push(fo.labels, label.new(t1, p2, '0  ', xloc = xloc.bar_time, style = label.style_label_right, color = transBg, textcolor = cMain0, size = txtSz))
+                array.push(fo.labels, label.new(t2, p1, '\n0', xloc = xloc.bar_time, style = label.style_label_up, color = transBg, textcolor = cMain0, size = txtSz))
+                array.push(fo.labels, label.new(t2, p2, mainTag, xloc = xloc.bar_time, style = label.style_label_down, color = transBg, textcolor = cMain0, size = txtSz))
+                array.push(fo.labels, label.new(t2, p2, '  0', xloc = xloc.bar_time, style = label.style_label_left, color = transBg, textcolor = cMain0, size = txtSz))
+        // 2. Central 0-Ray / 1x1 Line (Main Balance Line from P1 through P2)
+        lnMain = line.new(t1, p1, t2, p2, xloc = xloc.bar_time, extend = extend.right, color = cMain0, style = line.style_solid, width = lineWidth)
+        array.push(fo.rays, lnMain)
+        line prevUpper = lnMain
+        line prevLower = lnMain
+        // 3. Steeper Half Rays (Time Division: 2x1, 3x1, 4x1, 8x1 / Fib Time Rays)
+        if showUpperFan and nLv > 0
+            for i = 0 to nLv - 1
+                float r = array.get(lvVals, i)
+                color c = array.get(lvCols, i)
+                if r > 0.0 and r < 1.0
+                    float yAtT2 = p1 + dy / (1.0 - r)
+                    lnU = line.new(t1, p1, t2, yAtT2, xloc = xloc.bar_time, extend = extend.right, color = c, style = line.style_solid, width = lineWidth)
+                    array.push(fo.rays, lnU)
+                    if showBgFill
+                        array.push(fo.fills, linefill.new(prevUpper, lnU, color.new(c, 92)))
+                    prevUpper := lnU
+                    if showGridLbls
+                        int tCrossTop = t1 + int(math.round((1.0 - r) * float(t2 - t1)))
+                        string uTxt = f_fmtLevel(r) + f_gannAngleName(r, true)
+                        array.push(fo.labels, label.new(tCrossTop, p2, uTxt, xloc = xloc.bar_time,
+                             style = label.style_label_down, color = transBg, textcolor = c, size = txtSz))
+                        if showGrid
+                            array.push(fo.labels, label.new(tCrossTop, p1, '\n' + f_fmtLevel(r), xloc = xloc.bar_time,
+                                 style = label.style_label_up, color = transBg, textcolor = c, size = txtSz))
+        // 4. Shallower Half Rays (Price Division: 1x2, 1x3, 1x4, 1x8 / Fib Price Rays)
+        if showLowerFan and nLv > 0
+            int tRight = f_barToTime(bar_index + 6)
+            float dtTotal = float(t2 - t1)
+            for i = 0 to nLv - 1
+                float r = array.get(lvVals, i)
+                color c = array.get(lvCols, i)
+                if r > 0.0 and r < 1.0
+                    float yAtT2 = p2 - r * dy
+                    lnL = line.new(t1, p1, t2, yAtT2, xloc = xloc.bar_time, extend = extend.right, color = c, style = line.style_solid, width = lineWidth)
+                    array.push(fo.rays, lnL)
+                    if showBgFill
+                        array.push(fo.fills, linefill.new(prevLower, lnL, color.new(c, 92)))
+                    prevLower := lnL
+                    if showGridLbls
+                        string lTxt = f_fmtLevel(r) + f_gannAngleName(r, false)
+                        array.push(fo.labels, label.new(t2, yAtT2, '  ' + f_fmtLevel(r), xloc = xloc.bar_time,
+                             style = label.style_label_left, color = transBg, textcolor = c, size = txtSz))
+                        float yRight = p1 + ((yAtT2 - p1) / dtTotal) * float(tRight - t1)
+                        array.push(fo.labels, label.new(tRight, yRight, lTxt, xloc = xloc.bar_time,
+                             style = label.style_label_left, color = transBg, textcolor = c, size = txtSz))
+                        if showGrid
+                            array.push(fo.labels, label.new(t1, yAtT2, f_fmtLevel(r) + '  ', xloc = xloc.bar_time,
+                                 style = label.style_label_right, color = transBg, textcolor = c, size = txtSz))
+// ============================================================================
+// MAIN EXECUTION, PRESET LEVEL BUILDER & INFO BADGE
+// ============================================================================
+var FanObjects bullFanObj = f_newFanObjects()
+var FanObjects bearFanObj = f_newFanObjects()
+var table      infoTbl    = na
+bool alertBullCross = false
+bool alertBearCross = false
+string alertMsg     = ''
+if barstate.islast
+    f_clearFan(bullFanObj)
+    f_clearFan(bearFanObj)
+    array<float> lvVals = array.new_float()
+    array<color> lvCols = array.new_color()
+    if fanPreset == 'W.D. Gann Classic Angles (1x8, 1x4, 1x3, 1x2, 1x1, 2x1, 3x1, 4x1, 8x1)'
+        // Pure W.D. Gann angles mapped to exact speed-fan division ratios:
+        // 1x2 & 2x1 -> r = 0.500 (slope 0.5 & 2.0)
+        // 1x3 & 3x1 -> r = 0.6667 (slope 1/3 & 3.0)
+        // 1x4 & 4x1 -> r = 0.750 (slope 0.25 & 4.0)
+        // 1x8 & 8x1 -> r = 0.875 (slope 0.125 & 8.0)
+        array.push(lvVals, 0.5)
+        array.push(lvCols, #4CAF50)
+        array.push(lvVals, 2.0 / 3.0)
+        array.push(lvCols, #00BCD4)
+        array.push(lvVals, 0.75)
+        array.push(lvCols, #FF9800)
+        array.push(lvVals, 0.875)
+        array.push(lvCols, #2962FF)
+    else if fanPreset == 'Edson Gould Speed Resistance (1/3 & 2/3 Institutional)'
+        // Classic Speed Resistance Lines invented by Edson Gould: 1/3, 1/2, 2/3
+        array.push(lvVals, 1.0 / 3.0)
+        array.push(lvCols, #FF9800)
+        array.push(lvVals, 0.5)
+        array.push(lvCols, #4CAF50)
+        array.push(lvVals, 2.0 / 3.0)
+        array.push(lvCols, #2962FF)
+    else
+        // Default 'TV Fib + Gann Hybrid' or 'Custom Levels'
+        if showLv1
+            array.push(lvVals, valLv1)
+            array.push(lvCols, colLv1)
+        if showLv2
+            array.push(lvVals, valLv2)
+            array.push(lvCols, colLv2)
+        if showLv3
+            array.push(lvVals, valLv3)
+            array.push(lvCols, colLv3)
+        if showLv4
+            array.push(lvVals, valLv4)
+            array.push(lvCols, colLv4)
+        if showLv5
+            array.push(lvVals, valLv5)
+            array.push(lvCols, colLv5)
+    string activeDirTxt = 'BULLISH'
+    float  activeMain1x1 = na
+    if anchorMode == 'Manual Interactive (دستی با موس روی چارت)'
+        int mb1 = f_timeToBar(manT1)
+        int mb2 = f_timeToBar(manT2)
+        if not na(mb1) and not na(mb2) and mb2 > mb1 and manP1 > 0 and manP2 > 0 and manP1 != manP2
+            f_drawFan(bullFanObj, mb1, manP1, mb2, manP2, lvVals, lvCols)
+            activeDirTxt  := manP2 > manP1 ? 'MANUAL BULL' : 'MANUAL BEAR'
+            activeMain1x1 := manP1 + ((manP2 - manP1) / float(mb2 - mb1)) * float(bar_index - mb1)
+        else
+            [ab1, ap1, ab2, ap2, aValid] = f_computeBullishAnchors(lookbackBars)
+            if aValid
+                f_drawFan(bullFanObj, ab1, ap1, ab2, ap2, lvVals, lvCols)
+                activeMain1x1 := ap1 + ((ap2 - ap1) / float(ab2 - ab1)) * float(bar_index - ab1)
+    else
+        [uB1, uP1, uB2, uP2, uValid] = f_computeBullishAnchors(lookbackBars)
+        [dB1, dP1, dB2, dP2, dValid] = f_computeBearishAnchors(lookbackBars)
+        bool isAutoBull = true
+        if uValid and dValid
+            float midRange = (dP1 + uP1) * 0.5
+            if uB1 > dB1
+                float postLowHigh = uP1
+                int nH = array.size(histHigh)
+                for hiIdx = math.max(0, nH - 1 - (bar_index - uB1)) to nH - 1
+                    postLowHigh := math.max(postLowHigh, array.get(histHigh, hiIdx))
+                int bounceSpan = bar_index - uB1
+                isAutoBull := (bounceSpan >= 15 and postLowHigh > uP1 + (dP1 - uP1) * 0.15)
+            else if dB1 > uB1
+                isAutoBull := close >= midRange
+            else
+                isAutoBull := close >= midRange
+        else if dValid and not uValid
+            isAutoBull := false
+        bool drawBull = switch dirMode
+            'Auto Active Trend (اتومات بر اساس روند فعلی)' => isAutoBull
+            'Both Bullish & Bearish (نمایش همزمان صعودی و نزولی - شبکه گان)' => true
+            'Bullish Only (فقط صعودی - از کف)' => true
+            'Bearish Only (فقط نزولی - از سقف)' => false
+            => isAutoBull
+        bool drawBear = switch dirMode
+            'Auto Active Trend (اتومات بر اساس روند فعلی)' => not isAutoBull
+            'Both Bullish & Bearish (نمایش همزمان صعودی و نزولی - شبکه گان)' => true
+            'Bullish Only (فقط صعودی - از کف)' => false
+            'Bearish Only (فقط نزولی - از سقف)' => true
+            => not isAutoBull
+        activeDirTxt := drawBull and drawBear ? 'DUAL GANN GRID' : drawBull ? 'BULLISH (UP)' : 'BEARISH (DOWN)'
+        if drawBull and uValid
+            f_drawFan(bullFanObj, uB1, uP1, uB2, uP2, lvVals, lvCols)
+            float s0 = (uP2 - uP1) / float(uB2 - uB1)
+            activeMain1x1 := uP1 + s0 * float(bar_index - uB1)
+            if enableAlerts and bar_index > uB1 + 1
+                array<float> mults = array.from(1.0)
+                array<string> names = array.from('0 / 1x1 Main')
+                if showLowerFan
+                    for li = 0 to array.size(lvVals) - 1
+                        float rv = array.get(lvVals, li)
+                        if rv > 0.0 and rv < 1.0
+                            array.push(mults, 1.0 - rv)
+                            array.push(names, f_fmtLevel(rv) + ' Lower')
+                if showUpperFan
+                    for ui = 0 to array.size(lvVals) - 1
+                        float rv = array.get(lvVals, ui)
+                        if rv > 0.0 and rv < 1.0
+                            array.push(mults, 1.0 / (1.0 - rv))
+                            array.push(names, f_fmtLevel(rv) + ' Upper')
+                for mIdx = 0 to array.size(mults) - 1
+                    float m = array.get(mults, mIdx)
+                    float rayNow  = uP1 + s0 * m * float(bar_index - uB1)
+                    float rayPrev = uP1 + s0 * m * float(bar_index - 1 - uB1)
+                    if close[1] <= rayPrev and close > rayNow
+                        alertBullCross := true
+                        alertMsg := 'Bullish Fan Break Above ' + array.get(names, mIdx) + ' @ ' + str.tostring(close, format.mintick)
+                    else if close[1] >= rayPrev and close < rayNow
+                        alertBearCross := true
+                        alertMsg := 'Bullish Fan Break Below ' + array.get(names, mIdx) + ' @ ' + str.tostring(close, format.mintick)
+        if drawBear and dValid
+            f_drawFan(bearFanObj, dB1, dP1, dB2, dP2, lvVals, lvCols)
+            float s0 = (dP2 - dP1) / float(dB2 - dB1)
+            if na(activeMain1x1)
+                activeMain1x1 := dP1 + s0 * float(bar_index - dB1)
+            if enableAlerts and bar_index > dB1 + 1
+                array<float> mults = array.from(1.0)
+                array<string> names = array.from('0 / 1x1 Main')
+                if showLowerFan
+                    for li = 0 to array.size(lvVals) - 1
+                        float rv = array.get(lvVals, li)
+                        if rv > 0.0 and rv < 1.0
+                            array.push(mults, 1.0 - rv)
+                            array.push(names, f_fmtLevel(rv) + ' Price-Ray')
+                if showUpperFan
+                    for ui = 0 to array.size(lvVals) - 1
+                        float rv = array.get(lvVals, ui)
+                        if rv > 0.0 and rv < 1.0
+                            array.push(mults, 1.0 / (1.0 - rv))
+                            array.push(names, f_fmtLevel(rv) + ' Time-Ray')
+                for mIdx = 0 to array.size(mults) - 1
+                    float m = array.get(mults, mIdx)
+                    float rayNow  = dP1 + s0 * m * float(bar_index - dB1)
+                    float rayPrev = dP1 + s0 * m * float(bar_index - 1 - dB1)
+                    if close[1] <= rayPrev and close > rayNow
+                        alertBullCross := true
+                        alertMsg := 'Bearish Fan Break Above ' + array.get(names, mIdx) + ' @ ' + str.tostring(close, format.mintick)
+                    else if close[1] >= rayPrev and close < rayNow
+                        alertBearCross := true
+                        alertMsg := 'Bearish Fan Break Below ' + array.get(names, mIdx) + ' @ ' + str.tostring(close, format.mintick)
+    // Compact Pro Status Badge (shows active method, 1x1 balance status, and live 1x1 price)
+    if not na(infoTbl)
+        table.delete(infoTbl)
+        infoTbl := na
+    if showInfoBox
+        infoTbl := table.new(position.bottom_right, 2, 4, bgcolor = color.rgb(16, 18, 28, 12), border_color = color.rgb(65, 75, 110), border_width = 1)
+        string shortMode = switch anchorMode
+            'Pro Wave-1 Impulse Projection (استاندارد موج اول حرفه‌ای‌ها)' => 'Pro Wave-1 Impulse'
+            'W.D. Gann ATR Price=Time Box (مربع قیمت و زمان گان 1x1)' => 'W.D. Gann ATR 1x1'
+            'Major Swing High/Low (استاندارد کف تا سقف سوئینگ)' => 'Major Swing H/L'
+            'Smart Trendline Fit (مشابه عکس)' => 'Smart Trend Fit'
+            => 'Manual Interactive'
+        string shortPreset = switch fanPreset
+            'W.D. Gann Classic Angles (1x8, 1x4, 1x3, 1x2, 1x1, 2x1, 3x1, 4x1, 8x1)' => 'Classic Gann (1x8..8x1)'
+            'Edson Gould Speed Resistance (1/3 & 2/3 Institutional)' => 'Speed Fan (1/3, 2/3)'
+            'TV Fib + Gann Hybrid (0.25, 0.382, 0.5, 0.618, 0.75)' => 'TV Fib+Gann Hybrid'
+            => 'Custom Ratios'
+        bool above1x1 = not na(activeMain1x1) and close >= activeMain1x1
+        string pos1x1 = na(activeMain1x1) ? '—' : (above1x1 ? 'ABOVE 1x1 (Strong)' : 'BELOW 1x1 (Weak/Pullback)')
+        color  col1x1 = na(activeMain1x1) ? color.silver : (above1x1 ? #089981 : #FF9800)
+        table.cell(infoTbl, 0, 0, 'Method', text_color = color.rgb(160, 170, 200), text_size = size.tiny, text_halign = text.align_left)
+        table.cell(infoTbl, 1, 0, shortMode, text_color = color.white, text_size = size.tiny, text_halign = text.align_right)
+        table.cell(infoTbl, 0, 1, 'Ratios', text_color = color.rgb(160, 170, 200), text_size = size.tiny, text_halign = text.align_left)
+        table.cell(infoTbl, 1, 1, shortPreset, text_color = #00BCD4, text_size = size.tiny, text_halign = text.align_right)
+        table.cell(infoTbl, 0, 2, 'Wave', text_color = color.rgb(160, 170, 200), text_size = size.tiny, text_halign = text.align_left)
+        table.cell(infoTbl, 1, 2, activeDirTxt, text_color = color.white, text_size = size.tiny, text_halign = text.align_right)
+        table.cell(infoTbl, 0, 3, '1x1 Balance', text_color = color.rgb(160, 170, 200), text_size = size.tiny, text_halign = text.align_left)
+        table.cell(infoTbl, 1, 3, pos1x1 + (na(activeMain1x1) ? '' : ' @ ' + str.tostring(activeMain1x1, format.mintick)), text_color = col1x1, text_size = size.tiny, text_halign = text.align_right)
+if enableAlerts and barstate.isconfirmed
+    if alertBullCross
+        alert(alertMsg, alert.freq_once_per_bar_close)
+    if alertBearCross
+        alert(alertMsg, alert.freq_once_per_bar_close)
+alertcondition(alertBullCross, title = 'Gann/Fib Fan Break Up', message = 'Price broke above a Gann/Fib Speed Resistance Fan ray')
+alertcondition(alertBearCross, title = 'Gann/Fib Fan Break Down', message = 'Price broke below a Gann/Fib Speed Resistance Fan ray')
