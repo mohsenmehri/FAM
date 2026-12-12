@@ -868,6 +868,9 @@ input bool   inp_reference_line_uses_close = false;
 input bool   inp_reference_check_line = true;
 input double inp_reference_price_tolerance_atr = 0.0;
 input double inp_reference_rsi_tolerance = 0.0;
+input bool   inp_reference_show_pivot_name = true;    // Divergence.txt showPivotName
+input double inp_reference_pivot_name_offset = 0.65;  // Divergence.txt pivotNameOffset (ATR multiple)
+input int    inp_reference_keep_patterns = 20;        // Divergence.txt keepPatterns (per direction)
 // Zone 1/2/3 and 30/70 use the shared Pivot Zone Configuration and RSI Levels inputs.
 input group "=============== Divergence.txt SMA / higher RSI ==============="
 input ENUM_TIMEFRAMES inp_reference_ma1_tf = PERIOD_D1;
@@ -1057,7 +1060,7 @@ input color    inp_bearish_color         = clrRed;
 input color    inp_breakeven_color       = clrBlue;
 input color    inp_target_color          = clrYellow;
 input int      inp_level_line_width      = 1;
-input int      inp_divergence_line_width = 1;
+input int      inp_divergence_line_width = 2; // Divergence.txt lineWidth default
 input int      inp_min_bars_between_signals = 5;
 input group "=============== Dynamic Step Sizing ==============="
 input bool     inp_use_dynamic_step_sizing     = false;
@@ -1090,6 +1093,13 @@ input double   inp_lot_for_tier_4   = 0.04;
 input double   inp_lot_for_tier_5   = 0.05;
 input double   inp_lot_for_tier_6   = 0.06;
 input double   inp_lot_for_tier_7   = 0.07;
+input group "=============== Step Lots (per-step volumes) ==============="
+input bool     inp_use_custom_step_lots = false; // true: steps 1..5 use the five lots below (both engines)
+input double   inp_step1_lot = 0.01;             // e.g. 0.01 for XAUUSD step 1
+input double   inp_step2_lot = 0.02;
+input double   inp_step3_lot = 0.03;
+input double   inp_step4_lot = 0.04;
+input double   inp_step5_lot = 0.05;
 input group "=============== Order Block Settings ==============="
 input int      inp_ob_lookback_periods   = 5;
 input double   inp_ob_minimum_move_pct   = 0;
@@ -14197,6 +14207,9 @@ bool ReferenceInputsValid()
       inp_reference_extra_ticks < 0 || inp_reference_extra_ticks > 1000 ||
       inp_reference_emergency_stop_dollars < 0.0)
       { LogError("Invalid reference RSI/ATR, volume or cost settings"); return false; }
+   if(inp_reference_pivot_name_offset < 0.0 || inp_reference_pivot_name_offset > 5.0 ||
+      inp_reference_keep_patterns < 1 || inp_reference_keep_patterns > 30)
+      { LogError("Invalid reference display settings (pivot name offset 0..5 ATR, keep patterns 1..30)"); return false; }
    return true;
 }
 bool ValidateInputs()
@@ -14236,8 +14249,24 @@ bool ValidateInputs()
       { LogError("Reference base lot < broker minimum volume"); ok = false; err++; }
    if(inp_use_divergence_reference_strategy && maxl > 0 && inp_reference_base_lot > maxl)
       { LogError("Reference base lot > broker maximum volume"); ok = false; err++; }
-   if(inp_use_divergence_reference_strategy && maxl > 0 && inp_reference_base_lot * 5.0 > maxl)
+   if(inp_use_divergence_reference_strategy && !inp_use_custom_step_lots && maxl > 0 && inp_reference_base_lot * 5.0 > maxl)
       Print("REFERENCE_VOLUME_WARNING|Step5 requested volume exceeds broker max and will be capped; the 1x..5x ladder will differ from Divergence.txt.");
+   // Custom per-step lots (inp_use_custom_step_lots): validate the five EA inputs directly.
+   if(inp_use_custom_step_lots)
+   {
+      if(inp_step1_lot <= 0.0 || inp_step2_lot <= 0.0 || inp_step3_lot <= 0.0 ||
+         inp_step4_lot <= 0.0 || inp_step5_lot <= 0.0)
+         { LogError("Custom step lots must be positive"); ok = false; err++; }
+      else
+      {
+         if(minl > 0.0 && (inp_step1_lot < minl || inp_step2_lot < minl || inp_step3_lot < minl ||
+                           inp_step4_lot < minl || inp_step5_lot < minl))
+            { LogError("Custom step lot < broker minimum volume"); ok = false; err++; }
+         if(maxl > 0.0 && (inp_step1_lot > maxl || inp_step2_lot > maxl || inp_step3_lot > maxl ||
+                           inp_step4_lot > maxl || inp_step5_lot > maxl))
+            Print("REFERENCE_VOLUME_WARNING|A custom step lot exceeds broker max and will be capped; the step ladder will differ from the inputs.");
+      }
+   }
    // --- MTF minutes sanity (IMPORTANT چون کد در جاهایی از TF_IDX_* ثابت استفاده کرده) ---
    int m1 = inp_mtf_minutes_1;
    int m2 = inp_mtf_minutes_2;
@@ -15787,6 +15816,8 @@ double               g_ref_atr14 = EMPTY_VALUE, g_ref_step_atr = EMPTY_VALUE;
 datetime             g_ref_processed_open = 0;
 int                  g_rsi_handle = INVALID_HANDLE;   // optional on-chart RSI subwindow for the reference divergence RSI lines
 int                  g_rsi_window = -1;
+string               g_ref_drawn_bull[];  // DREF_ base prefixes kept on chart (Divergence.txt keepPatterns ring)
+string               g_ref_drawn_bear[];
 
 bool ReferenceValid(const double value)
 {
@@ -15876,6 +15907,11 @@ int ReferenceLeft(const int scale)
 string ReferenceScaleName(const int scale)
 {
    return scale == 0 ? "MAJOR" : scale == 1 ? "MID_MAJOR" : scale == 2 ? "MINOR" : "SUPER_MINOR";
+}
+// Pivot name shown on the chart exactly as Divergence.txt processPivot labels it.
+string ReferencePivotName(const int scale)
+{
+   return scale == 0 ? "Major" : scale == 1 ? "Mid Major" : scale == 2 ? "Minor" : "Super Minor";
 }
 double ReferenceSample(const int index, const bool bullish, const bool oscillator, const bool use_close)
 {
@@ -16269,17 +16305,73 @@ void ReferenceReset()
 // (e.g. Strategy Tester without a chart) is tolerated and RSI drawing is simply skipped.
 void ReferenceEnsureRSISubwindow()
 {
-   if(g_rsi_handle != INVALID_HANDLE && g_rsi_window >= 0) return;
+   // Reuse the pane we already resolved for as long as it still exists on the chart.
+   if(g_rsi_window > 0 && g_rsi_window < (int)ChartGetInteger(0, CHART_WINDOWS_TOTAL)) return;
+   g_rsi_window = -1;
+   // Reuse an existing "RSI(period)" subwindow if the chart already has one
+   // (ours from a previous run, or one attached by the user). ChartWindowFind
+   // takes the indicator SHORT NAME, not the handle.
+   string shortname = "RSI(" + IntegerToString(inp_reference_rsi_period) + ")";
+   int w = ChartWindowFind(0, shortname);
+   if(w <= 0)
+   {
+      // Fallback: scan subwindow indicators in case the short name differs slightly
+      // (e.g. "RSI(14,PRICE_CLOSE)") so a restart never stacks a duplicate pane.
+      int total = (int)ChartGetInteger(0, CHART_WINDOWS_TOTAL);
+      for(int wnd = 1; wnd < total && w <= 0; wnd++)
+      {
+         int count = ChartIndicatorsTotal(0, wnd);
+         for(int k = 0; k < count; k++)
+         {
+            string nm = ChartIndicatorName(0, wnd, k);
+            if(nm == shortname || StringFind(nm, shortname + ",") == 0) { w = wnd; break; }
+         }
+      }
+   }
+   if(w > 0) { g_rsi_window = w; return; }
    if(g_rsi_handle == INVALID_HANDLE)
    {
       g_rsi_handle = iRSI(_Symbol, _Period, inp_reference_rsi_period, PRICE_CLOSE);
       if(g_rsi_handle == INVALID_HANDLE) return;
-      ChartIndicatorAdd(0, 0, g_rsi_handle);
    }
-   int w = ChartWindowFind(0, g_rsi_handle);
-   if(w >= 0) g_rsi_window = w;
+   // No pane yet: attach the RSI to a NEW subwindow. The window index must equal
+   // CHART_WINDOWS_TOTAL read BEFORE the add; window 0 would hide the RSI inside
+   // the price scale where the divergence lines cannot be drawn.
+   int next_window = (int)ChartGetInteger(0, CHART_WINDOWS_TOTAL);
+   if(ChartIndicatorAdd(0, next_window, g_rsi_handle)) { g_rsi_window = next_window; return; }
+   Print("REFERENCE_RSI_WINDOW|ChartIndicatorAdd failed|Window=", next_window, "|Error=", GetLastError());
+   // Tolerated failure (e.g. tester): g_rsi_window stays -1 and RSI drawing is skipped.
 }
 
+// Divergence.txt keepPatterns ring: delete every chart object of an evicted pattern.
+void ReferenceDeletePatternObjects(const string base)
+{
+   for(int i = 0; i < 2; i++)
+   {
+      ObjectDelete(0, base + "P" + IntegerToString(i));
+      ObjectDelete(0, base + "R" + IntegerToString(i));
+   }
+   for(int i = 0; i < 3; i++)
+   {
+      ObjectDelete(0, base + "PN" + IntegerToString(i));
+      ObjectDelete(0, base + "RN" + IntegerToString(i));
+   }
+   ObjectDelete(0, base + "NM");
+}
+// Track a freshly drawn pattern and evict the oldest beyond keepPatterns (per direction),
+// mirroring Pine's lines > keepPatterns*4 / labels > keepPatterns*7 arrays.
+void ReferenceTrackPattern(string &drawn[], const string base)
+{
+   int keep = MathMax(1, inp_reference_keep_patterns);
+   int n = ArraySize(drawn);
+   ArrayResize(drawn, n + 1);
+   drawn[n] = base;
+   while(ArraySize(drawn) > keep)
+   {
+      ReferenceDeletePatternObjects(drawn[0]);
+      ArrayRemove(drawn, 0, 1);
+   }
+}
 // Mirror Divergence.txt drawPattern: price lines + 1/2/3 labels + pivot name on the price
 // chart, and RSI lines + 1/2/3 labels in the RSI subwindow.
 void ReferenceDrawPattern(const bool bullish, const SReferencePattern &pattern)
@@ -16288,19 +16380,32 @@ void ReferenceDrawPattern(const bool bullish, const SReferencePattern &pattern)
    color lc = bullish ? inp_bullish_color : inp_bearish_color;
    string base = "DREF_" + ReferenceScaleName(pattern.scale) + (bullish ? "_B_" : "_S_") +
                   IntegerToString((long)g_ref_history[pattern.points[2].pi % REF_HISTORY].time) + "_";
-   // Price lines (p1-p2, p2-p3)
+   // Price lines (p1-p2, p2-p3); Pine force_overlay draws them OVER the candles.
    for(int i = 0; i < 2; i++)
    {
       datetime t1 = g_ref_history[pattern.points[i].pi % REF_HISTORY].time;
       datetime t2 = g_ref_history[pattern.points[i+1].pi % REF_HISTORY].time;
-      DrawLine(base + "P" + IntegerToString(i), t1, pattern.points[i].price, t2, pattern.points[i+1].price, lc, inp_divergence_line_width);
+      string nm = base + "P" + IntegerToString(i);
+      DrawLine(nm, t1, pattern.points[i].price, t2, pattern.points[i+1].price, lc, inp_divergence_line_width);
+      ObjectSetInteger(0, nm, OBJPROP_BACK, false);
    }
-   // Price 1/2/3 number labels
+   // Price 1/2/3 number labels: Pine label_up hangs below bullish lows, label_down above bearish highs.
    for(int i = 0; i < 3; i++)
-      DrawLabel(base + "PN" + IntegerToString(i), g_ref_history[pattern.points[i].pi % REF_HISTORY].time, pattern.points[i].price, IntegerToString(i + 1), lc);
-   // Pivot name near the midpoint (Pine offsets it away from the divergence by ~ATR)
-   double nameY = (pattern.points[0].price + pattern.points[1].price) / 2.0 + (bullish ? -1.0 : 1.0) * (g_ref_atr14 > 0 ? g_ref_atr14 * 0.65 : 0.0);
-   DrawLabel(base + "NM", g_ref_history[pattern.points[0].pi % REF_HISTORY].time, nameY, ReferenceScaleName(pattern.scale), lc);
+   {
+      string nm = base + "PN" + IntegerToString(i);
+      DrawLabel(nm, g_ref_history[pattern.points[i].pi % REF_HISTORY].time, pattern.points[i].price, IntegerToString(i + 1), lc);
+      ObjectSetInteger(0, nm, OBJPROP_ANCHOR, bullish ? ANCHOR_UPPER : ANCHOR_LOWER);
+   }
+   // Pivot name at the middle of the first segment, offset away from the divergence (Pine).
+   if(inp_reference_show_pivot_name)
+   {
+      int mid_pi = (int)MathRound((pattern.points[0].pi + pattern.points[1].pi) / 2.0);
+      datetime nameX = g_ref_history[mid_pi % REF_HISTORY].time;
+      double atr = ReferenceValid(g_ref_atr14) ? g_ref_atr14 : _Point * 10.0;
+      double nameY = (pattern.points[0].price + pattern.points[1].price) / 2.0 +
+                     (bullish ? -1.0 : 1.0) * atr * inp_reference_pivot_name_offset;
+      DrawLabel(base + "NM", nameX, nameY, ReferencePivotName(pattern.scale), lc);
+   }
    // RSI subwindow lines + 1/2/3 labels
    ReferenceEnsureRSISubwindow();
    if(g_rsi_window >= 0)
@@ -16327,9 +16432,13 @@ void ReferenceDrawPattern(const bool bullish, const SReferencePattern &pattern)
             ObjectSetString(0, nm, OBJPROP_TEXT, IntegerToString(i + 1));
             ObjectSetInteger(0, nm, OBJPROP_COLOR, lc);
             ObjectSetInteger(0, nm, OBJPROP_FONTSIZE, 8);
+            ObjectSetInteger(0, nm, OBJPROP_ANCHOR, bullish ? ANCHOR_UPPER : ANCHOR_LOWER);
          }
       }
    }
+   // Divergence.txt keepPatterns ring: cap the chart objects kept per direction.
+   if(bullish) ReferenceTrackPattern(g_ref_drawn_bull, base);
+   else        ReferenceTrackPattern(g_ref_drawn_bear, base);
 }
 bool ReferenceCanOpenNewSetup()
 {
@@ -16387,7 +16496,7 @@ void ReferenceHandleSignal(const bool bullish, const SReferencePattern &pattern,
       {
          ObjectSetString(0, sigName, OBJPROP_TEXT, bullish ? "BUY" : "SELL");
          ObjectSetInteger(0, sigName, OBJPROP_COLOR, bullish ? inp_bullish_color : inp_bearish_color);
-         ObjectSetInteger(0, sigName, OBJPROP_ANCHOR, bullish ? ANCHOR_TOP : ANCHOR_BOTTOM);
+         ObjectSetInteger(0, sigName, OBJPROP_ANCHOR, bullish ? ANCHOR_UPPER : ANCHOR_LOWER);
          ObjectSetInteger(0, sigName, OBJPROP_FONTSIZE, 11);
          ObjectSetInteger(0, sigName, OBJPROP_BACK, false);
       }
@@ -16405,6 +16514,7 @@ void ReferenceProcessClosedBar(const MqlRates &bar, const datetime next_open,
    bool long_ok = ReferenceFiltersOK(filters, bar.close, true);
    bool short_ok = ReferenceFiltersOK(filters, bar.close, false);
    SReferencePattern selected, pattern;
+   ZeroMemory(selected); // MetaEditor: silence "possible use of uninitialized variable 'selected'"
    bool bull = false, bear = false;
    for(int scale = 0; scale < REF_SCALES; scale++)
    {
@@ -19509,18 +19619,34 @@ bool FireSignal(bool is_bull, int signal_shift = 1, string signal_source = "CONF
    }
    return false;
 }
+// Custom per-step lots (inp_use_custom_step_lots): direct EA-input control of each grid
+// step volume, e.g. step 1 = 0.01 on XAUUSD, instead of base-lot/fixed-lot x step.
+double GetCustomStepLot(const int step)
+{
+   if(step <= 1) return inp_step1_lot;
+   if(step == 2) return inp_step2_lot;
+   if(step == 3) return inp_step3_lot;
+   if(step == 4) return inp_step4_lot;
+   return inp_step5_lot;
+}
+// Clamp/floor any requested volume to the broker min/max/step (the epsilon guards the
+// classic 0.03/0.01 = 2.999... floor-to-2 rounding trap for literal step lots).
+double NormalizeBrokerLot(double lot)
+{
+   double min_lot  = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
+   double max_lot  = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MAX);
+   double lot_step = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_STEP);
+   if(lot_step > 0.0) lot = MathFloor(lot / lot_step + 1e-9) * lot_step;
+   if(min_lot > 0.0) lot = MathMax(min_lot, lot);
+   if(max_lot > 0.0) lot = MathMin(max_lot, lot);
+   return NormalizeDouble(lot, 8);
+}
 double GetPlannedStepLot(int step)
 {
    if(step < 1) step = 1;
    if(step > 5) step = 5;
-   double lot = GetLotSize() * step;
-   double min_lot  = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
-   double max_lot  = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MAX);
-   double lot_step = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_STEP);
-   if(lot_step > 0.0)
-      lot = MathFloor(lot / lot_step) * lot_step;
-   lot = MathMax(min_lot, MathMin(max_lot, lot));
-   return lot;
+   double lot = inp_use_custom_step_lots ? GetCustomStepLot(step) : GetLotSize() * step;
+   return NormalizeBrokerLot(lot);
 }
 void PO_GetSessionNameAndId(datetime t, string &session_name, int &session_id)
 {
@@ -21564,15 +21690,8 @@ void StoreSignal(datetime t, bool is_bull, double &ent[], double &be[], double &
 double ReferenceStepLot(const int step)
 {
    int leg = MathMax(1, MathMin(5, step));
-   double lot = inp_reference_base_lot * leg;
-   double min_lot = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
-   double max_lot = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MAX);
-   double lot_step = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_STEP);
-   if(lot_step > 0.0)
-      lot = MathFloor(lot / lot_step + 1e-9) * lot_step;
-   if(min_lot > 0.0) lot = MathMax(min_lot, lot);
-   if(max_lot > 0.0) lot = MathMin(max_lot, lot);
-   return NormalizeDouble(lot, 8);
+   double lot = inp_use_custom_step_lots ? GetCustomStepLot(leg) : inp_reference_base_lot * leg;
+   return NormalizeBrokerLot(lot);
 }
 bool PlaceEntry(int id, bool is_long, int step)
 {
@@ -23218,7 +23337,7 @@ void FinalizeSnapshot(int setup_idx, double profit, string close_evt)
    g_current_snapshot.mae_money = g_setups[setup_idx].mae_money;
    double tick_val  = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_VALUE);
    double tick_size = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
-   double base_lot = g_setups[setup_idx].uses_reference_strategy ? ReferenceStepLot(1) : GetLotSize();
+   double base_lot = g_setups[setup_idx].uses_reference_strategy ? ReferenceStepLot(1) : GetPlannedStepLot(1);
    if(tick_val > 0.0 && tick_size > 0.0 && base_lot > 0.0)
    {
       double pips_per_dollar = (tick_val / tick_size) * base_lot;
@@ -47596,6 +47715,8 @@ void S2D_FinalCleanupOnly(const int reason)
    g_research_summary.Reset();
    ResetAllAnalysisData();
    ObjectsDeleteAll(0, "DIV_");
+   ObjectsDeleteAll(0, "DREF_");
+   ObjectsDeleteAll(0, "DIVSIG_");
    ObjectsDeleteAll(0, "LVL_");
    ObjectsDeleteAll(0, "TGT_");
    ObjectsDeleteAll(0, "BE_");
@@ -49606,7 +49727,7 @@ void BuildStatsComment()
    }
    double bal = AccountInfoDouble(ACCOUNT_BALANCE);
    double eq = AccountInfoDouble(ACCOUNT_EQUITY);
-   double lot = inp_use_divergence_reference_strategy ? ReferenceStepLot(1) : GetLotSize();
+   double lot = inp_use_divergence_reference_strategy ? ReferenceStepLot(1) : GetPlannedStepLot(1);
    int closed = g_stats[1];
    double p1 = (closed > 0) ? (g_stats[2] * 100.0 / closed) : 0;
    double p2 = (closed > 0) ? (g_stats[3] * 100.0 / closed) : 0;
