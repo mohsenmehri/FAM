@@ -894,7 +894,7 @@ input double inp_reference_entry_fee_percent = 0.0008; // Pine strategy.commissi
 input double inp_reference_exit_fee_percent = 0.0008;  // Pine exitFeePct (%)
 input int    inp_reference_extra_ticks = 1;
 input bool   inp_reference_pause_entries_without_target = true;
-input double inp_reference_emergency_stop_dollars = 0.0; // 0 matches Divergence.txt (NO STOP); >0 opts into an extra basket-loss guard.
+input double inp_reference_emergency_stop_dollars = 0.0; // 0 = use inp_max_loss_dollars (legacy basket $ stop, default 300); >0 = custom basket $ stop for reference setups; set BOTH to 0 for exact Divergence.txt NO-STOP parity.
 input bool   inp_reference_tester_replay = true; // Tester: also log isolated TV_REPLAY close/OHLC fills (not orders)
 input group "=============== General Settings ==============="
 input ulong    inp_magic_number     = 123456;
@@ -20002,7 +20002,8 @@ void RecordPositionOpenBySetup(int setup_idx,
    rec.fill_price  = fill_price;
    rec.indicator_shift_used = 0;
    rec.planned_entry_level = g_setups[setup_idx].stop_levels[step_no - 1];
-   rec.dollar_stop_usd = g_setups[setup_idx].uses_reference_strategy
+   rec.dollar_stop_usd = (g_setups[setup_idx].uses_reference_strategy &&
+                          inp_reference_emergency_stop_dollars > 0.0)
                          ? inp_reference_emergency_stop_dollars : inp_max_loss_dollars;
    rec.tp1 = g_setups[setup_idx].target_levels[0];
    rec.tp2 = g_setups[setup_idx].target_levels[1];
@@ -21737,9 +21738,9 @@ bool PlaceEntry(int id, bool is_long, int step)
       if(ok)
       {
          Print(">> ", (is_long ? "BUY" : "SELL"), " Step ", step, "| Lot: ", lot);
-         // Divergence.txt has NO stop loss. The reference (Divergence.txt) path must never
-         // receive a broker-side protective stop, even if inp_broker_protection_sl_atr > 0.
-         if(!reference && inp_broker_protection_sl_atr > 0.0)
+         // FIX-E2 wide disaster stop applies to reference (Divergence.txt) entries too
+         // when inp_broker_protection_sl_atr > 0 — same broker-side SL as the legacy path.
+         if(inp_broker_protection_sl_atr > 0.0)
          {
             // FIX-E2 (audit 2026-09-04): best-effort broker-side protective stop placed on
             // every new position (steps 1-5). The EA manages exits in-tick (SL_DOLLAR /
@@ -45304,12 +45305,13 @@ bool ReferencePlaceLimitEntry(const int idx, const int step, const double target
    if(!OrderCalcMargin(type, _Symbol, volume, price, margin) || margin > 0.9 * AccountInfoDouble(ACCOUNT_MARGIN_FREE))
       return false;
    double sl = 0.0;
-   // Divergence.txt has NO stop loss. The reference (Divergence.txt) ladder must never carry
-   // a broker-side protective stop, even if inp_broker_protection_sl_atr > 0.
-   if(!g_setups[idx].uses_reference_strategy && inp_broker_protection_sl_atr > 0.0)
+   // FIX-E2 wide disaster stop on ladder legs too, same as the legacy path: reference
+   // limits carry the broker-side SL when inp_broker_protection_sl_atr > 0.
+   if(inp_broker_protection_sl_atr > 0.0)
    {
-      if(!ReferenceValid(g_ref_step_atr) || g_ref_step_atr <= 0.0) return false;
-      double guard = inp_broker_protection_sl_atr * g_ref_step_atr;
+      double atr_l = g_ref_step_atr;
+      if(!ReferenceValid(atr_l) || atr_l <= 0.0) atr_l = SymbolInfoDouble(_Symbol, SYMBOL_POINT) * 100.0;
+      double guard = inp_broker_protection_sl_atr * atr_l;
       sl = ReferenceRoundToTick(bullish ? price - guard : price + guard);
    }
    // Pine L2..L5/S2..S5 are limits, including after resuming. A broker
@@ -45388,9 +45390,13 @@ void ManageReferenceSetup(const int idx)
       return;
    }
    UpdateDrawdown(idx);
-   // The source is NO STOP: legacy inp_max_loss_dollars is intentionally not
-   // applied here. Only the explicit reference guard/broker SL below can cap risk.
-   if(inp_reference_emergency_stop_dollars > 0.0)
+   // Basket $ stop for reference setups — same behavior as the legacy path: the
+   // effective limit is inp_reference_emergency_stop_dollars when > 0, otherwise the
+   // legacy inp_max_loss_dollars (default 300). Set both to 0 for exact Divergence.txt
+   // NO-STOP parity.
+   double ref_dollar_stop = (inp_reference_emergency_stop_dollars > 0.0)
+                            ? inp_reference_emergency_stop_dollars : inp_max_loss_dollars;
+   if(ref_dollar_stop > 0.0)
    {
       double floating_net = 0.0;
       string stop_comment = BuildComment(g_setups[idx].setup_id);
@@ -45408,11 +45414,11 @@ void ManageReferenceSetup(const int idx)
       if(GetNetBasketCostData(idx, stop_open_costs, stop_close_cost, stop_swap,
                               stop_volume, stop_positions))
          floating_net += stop_open_costs;
-      if(floating_net <= -inp_reference_emergency_stop_dollars)
+      if(floating_net <= -ref_dollar_stop)
       {
-         Print("DIVERGENCE_TXT_OPTIONAL_EMERGENCY_STOP|Setup=",g_setups[idx].setup_id,
+         Print("DIVERGENCE_TXT_DOLLAR_STOP|Setup=",g_setups[idx].setup_id,
                "|Net=",DoubleToString(floating_net,2),
-               "|Limit=",DoubleToString(inp_reference_emergency_stop_dollars,2));
+               "|Limit=",DoubleToString(ref_dollar_stop,2));
          CloseSetupWithReason(idx, "SL_DOLLAR");
          return;
       }
@@ -47269,7 +47275,14 @@ int OnInit()
       Print("DIVERGENCE_TXT_EXECUTION|Broker=FIRST_TRADABLE_TICK_AFTER_CONFIRMATION|TP=BROKER_LIMIT",
             "|TV_REPLAY=",(g_testing && inp_reference_tester_replay ? "SEPARATE_OHLC_JOURNAL" : "OFF"),
             "|EstimatedBE=MODEL_PERCENT_NOT_BROKER_COSTS");
-      if(inp_reference_emergency_stop_dollars <= 0.0 && inp_broker_protection_sl_atr <= 0.0)
+      double ref_stop_active = (inp_reference_emergency_stop_dollars > 0.0)
+                               ? inp_reference_emergency_stop_dollars : inp_max_loss_dollars;
+      if(ref_stop_active > 0.0)
+         Print("DIVERGENCE_TXT_DOLLAR_STOP|Limit=",DoubleToString(ref_stop_active,2),
+               "|Source=",(inp_reference_emergency_stop_dollars > 0.0 ? "REFERENCE_EMERGENCY" : "MAX_LOSS_DOLLARS"));
+      if(inp_broker_protection_sl_atr > 0.0)
+         Print("DIVERGENCE_TXT_BROKER_SL|AtrMult=",DoubleToString(inp_broker_protection_sl_atr,2));
+      if(ref_stop_active <= 0.0 && inp_broker_protection_sl_atr <= 0.0)
          Print("DIVERGENCE_TXT_RISK_WARNING|Source=NO_STOP|PotentialLossIsNotCapped=YES|PeakFilledExposure=15xBaseLot");
    }
    g_profile_m1_atr_handle=iATR(_Symbol,PERIOD_M1,inp_atr_period);
