@@ -1033,6 +1033,7 @@ input ENUM_PIVOT_CONFIG inp_pivot_zone_config_2 = PIVOT_DONT_CARE;
 input ENUM_PIVOT_CONFIG inp_pivot_zone_config_3 = PIVOT_DONT_CARE;
 input group "=============== Risk Management ==============="
 input double   inp_max_loss_dollars  = 300.0;
+input double   inp_account_stop_dollars = 300.0; // Account-level kill: ACCOUNT_EQUITY-ACCOUNT_BALANCE <= -X closes ALL this EA positions/orders and blocks new entries; 0=off
 input double   inp_broker_protection_sl_atr = 0.0;  // FIX-E2: 0=off (keeps backtest parity); >0 = wide broker-side disaster SL at N*ATR on every entry (recommend >= 4.0 for live)
 input int      inp_atr_period        = 4;
 input double   inp_atr_multiplier    = 2.5;
@@ -1124,6 +1125,7 @@ input bool     inp_enable_export         = false;
 input string   inp_export_file_name      = "RUN_T0_BASELINE";
 input bool     inp_export_on_signal      = false;
 input bool     inp_export_on_close       = false;
+input bool     inp_chart_hotkeys_enabled = true; // Chart hotkeys (E=export, P=EMA stats, D=dashboard, G=group stats); E/D also require inp_enable_export=true
 // v9.21: dedicated switch for the position-open research dataset.
 // Works WITHOUT inp_enable_export (which pulls in the heavy RL export chain).
 input bool     inp_export_position_open_dataset = true;
@@ -1154,10 +1156,10 @@ input double   inp_dominance_min_pct    = 33.0;
 input double   inp_polarized_sum        = 65.0;
 input bool     inp_force_close_at_target = false;
 input group "=============== Persistence / Resume ==============="
-input bool  inp_enable_state_persistence = false;
-input bool  inp_load_state_on_init       = false;
+input bool  inp_enable_state_persistence = true;
+input bool  inp_load_state_on_init       = true;
 input bool  inp_autosave_state_on_close  = false;
-input bool  inp_autosave_state_on_timer  = false;
+input bool  inp_autosave_state_on_timer  = true;
 input group "=============== Fast Backtest Mode ==============="
 input bool  inp_fast_backtest_mode = true;
 //========================================================
@@ -13007,7 +13009,7 @@ datetime g_last_signal_time=0, g_last_bull_p1_time=0, g_last_bull_p2_time=0;
 datetime g_last_bear_p1_time=0, g_last_bear_p2_time=0;
 datetime g_last_bull_sig_time=0, g_last_bear_sig_time=0, g_last_pivot_check=0;
 datetime g_pos_open_time=0, g_last_stats_update=0;
-bool g_testing=false, g_visual=false, g_last_was_bull=false, g_processing=false;
+bool g_testing=false, g_visual=false, g_last_was_bull=false;
 string g_symbol_name="";
 string g_export_path="", g_entry_date="", g_entry_time="", g_stats_comment="";
 int g_piv1_dist=0, g_piv2_dist=0;
@@ -13892,6 +13894,13 @@ ENUM_ORDER_TYPE_FILLING GetFilling() {
    if((m & SYMBOL_FILLING_IOC) != 0) return ORDER_FILLING_IOC;
    return ORDER_FILLING_RETURN;
 }
+// Pending (limit) orders prefer RETURN (Pine L2..L5 semantics) but fall back to
+// a mode the broker actually supports; some symbols do not allow RETURN.
+ENUM_ORDER_TYPE_FILLING GetPendingFilling() {
+   uint m = (uint)SymbolInfoInteger(_Symbol, SYMBOL_FILLING_MODE);
+   if((m & SYMBOL_FILLING_RETURN) != 0) return ORDER_FILLING_RETURN;
+   return GetFilling();
+}
 // Non-executing broker preflight. It does not accept/reject a strategy signal;
 // it only suppresses an OrderSend request when the server reports MARKET_CLOSED.
 bool CanSubmitMarketOrder(bool is_long,double volume)
@@ -14012,7 +14021,7 @@ double CalcHistProfit(int id, datetime from)
    {
       if(!HistorySelect(from - 86400, TimeCurrent() + 60))
       {
-         if(attempt < 2) Sleep(200);
+         if(attempt < 2 && !MQLInfoInteger(MQL_TESTER)) Sleep(200);
          continue;
       }
       // مرحله ۱: پیدا کردن POSITION_IDهای مربوط به این setup
@@ -14046,7 +14055,7 @@ double CalcHistProfit(int id, datetime from)
       }
       if(pos_count == 0)
       {
-         if(attempt < 2) Sleep(200);
+         if(attempt < 2 && !MQLInfoInteger(MQL_TESTER)) Sleep(200);
          continue;
       }
       // مرحله ۲: نتیجه واقعی همه dealهای مربوط به این positionها.
@@ -14222,6 +14231,7 @@ bool ValidateInputs()
    if(inp_atr_period < 1 || inp_atr_period > 100) { LogError("ATR period invalid"); ok = false; err++; }
    if(inp_atr_multiplier <= 0) { LogError("ATR multiplier must be positive"); ok = false; err++; }
    if(inp_net_be_safety_buffer_dollars < 0.0) { LogError("NET_BASKET_BE safety buffer must be >= 0"); ok = false; err++; }
+   if(inp_account_stop_dollars < 0.0) { LogError("Account stop must be >= 0"); ok = false; err++; }
    if(inp_use_divergence_reference_strategy && !ReferenceInputsValid())
       { LogError("Invalid Divergence.txt parameters"); ok = false; err++; }
    if(inp_enable_market_edge_collector && inp_market_edge_version!=V923_MARKET_TARGET_VERSION)
@@ -15307,6 +15317,7 @@ void SaveSetupBackup(int idx)
       return;
    }
    FileWriteString(h, "VERSION=4\n");
+   FileWriteString(h, "Magic=" + IntegerToString(inp_magic_number) + "\n");
    FileWriteString(h, "SetupID="           + IntegerToString(g_setups[idx].setup_id)                  + "\n");
    FileWriteString(h, "IsBullish="         + IntegerToString(g_setups[idx].is_bullish ? 1 : 0)        + "\n");
    FileWriteString(h, "CreatedTime="       + IntegerToString((long)g_setups[idx].created_time)        + "\n");
@@ -15364,6 +15375,7 @@ void SaveStepBackup(int step)
    int h = FileOpen(fn, FILE_WRITE| FILE_TXT| FILE_COMMON);
    if(h == INVALID_HANDLE) return;
    FileWriteString(h, "CurrentStep=" + IntegerToString(step) + "\n");
+   FileWriteString(h, "Magic=" + IntegerToString(inp_magic_number) + "\n");
    for(int s = 0; s < step; s++)
    {
       FileWriteString(h, "[Step" + IntegerToString(s + 1) + "]\n");
@@ -15419,6 +15431,7 @@ bool LoadSetupBackup(string fn, int &idx)
    }
    CSetupTracker temp;
    temp.Reset();
+   long file_magic = 0;
    int valid_fields = 0;
    while(!FileIsEnding(h))
    {
@@ -15570,9 +15583,16 @@ bool LoadSetupBackup(string fn, int &idx)
          temp.mfe_money = StringToDouble(val);
       else if(key == "MAE_Money")
          temp.mae_money = StringToDouble(val);
+      else if(key == "Magic")
+         file_magic = StringToInteger(val);
       // === END NEW ===
    }
    FileClose(h);
+   if(file_magic > 0 && file_magic != (long)inp_magic_number)
+   {
+      Print("BACKUP_SKIP_FOREIGN|File=", fn, "|FileMagic=", file_magic, "|MyMagic=", inp_magic_number);
+      return false;
+   }
    if(valid_fields < 5 || temp.setup_id <= 0 || temp.created_time <= 0 || temp.current_step < 1)
    {
       FileDelete(fn, FILE_COMMON);
@@ -15643,6 +15663,30 @@ bool LoadStepBackup(int id)
    //✅ FIX: استفاده از FILE_TXT به جای FILE_ANSI
    int h = FileOpen(fn, FILE_READ| FILE_TXT| FILE_COMMON);
    if(h == INVALID_HANDLE) return false;
+   // Skip foreign-instance backups: Magic= sits right after CurrentStep, before
+   // the first [StepN] section. Legacy files without Magic are accepted.
+   {
+      long step_file_magic = 0;
+      bool step_magic_seen = false;
+      while(!FileIsEnding(h))
+      {
+         string mline = FileReadString(h);
+         if(StringFind(mline, "[Step") == 0) break;
+         if(StringFind(mline, "Magic=") == 0)
+         {
+            step_file_magic = StringToInteger(StringSubstr(mline, 6));
+            step_magic_seen = true;
+            break;
+         }
+      }
+      if(step_magic_seen && step_file_magic != (long)inp_magic_number)
+      {
+         FileClose(h);
+         Print("BACKUP_SKIP_FOREIGN|StepBackup=", fn, "|FileMagic=", step_file_magic, "|MyMagic=", inp_magic_number);
+         return false;
+      }
+      FileSeek(h, 0, SEEK_SET);
+   }
    int cur_sec = -1;
    while(!FileIsEnding(h))
    {
@@ -15816,6 +15860,7 @@ double               g_ref_atr14 = EMPTY_VALUE, g_ref_step_atr = EMPTY_VALUE;
 datetime             g_ref_processed_open = 0;
 int                  g_rsi_handle = INVALID_HANDLE;   // optional on-chart RSI subwindow for the reference divergence RSI lines
 int                  g_rsi_window = -1;
+int                  g_rsi_period_built = 0;
 string               g_ref_drawn_bull[];  // DREF_ base prefixes kept on chart (Divergence.txt keepPatterns ring)
 string               g_ref_drawn_bear[];
 
@@ -16305,6 +16350,23 @@ void ReferenceReset()
 // (e.g. Strategy Tester without a chart) is tolerated and RSI drawing is simply skipped.
 void ReferenceEnsureRSISubwindow()
 {
+   // RSI period input changed since the pane/handle was built: drop both and rebuild.
+   if(g_rsi_period_built != 0 && g_rsi_period_built != inp_reference_rsi_period)
+   {
+      if(g_rsi_window > 0 && g_rsi_window < (int)ChartGetInteger(0, CHART_WINDOWS_TOTAL))
+      {
+         string old_name = "RSI(" + IntegerToString(g_rsi_period_built) + ")";
+         for(int k = ChartIndicatorsTotal(0, g_rsi_window) - 1; k >= 0; k--)
+         {
+            string nm = ChartIndicatorName(0, g_rsi_window, k);
+            if(nm == old_name || StringFind(nm, old_name + ",") == 0)
+               ChartIndicatorDelete(0, g_rsi_window, nm);
+         }
+      }
+      if(g_rsi_handle != INVALID_HANDLE) { IndicatorRelease(g_rsi_handle); g_rsi_handle = INVALID_HANDLE; }
+      g_rsi_window = -1;
+      g_rsi_period_built = 0;
+   }
    // Reuse the pane we already resolved for as long as it still exists on the chart.
    if(g_rsi_window > 0 && g_rsi_window < (int)ChartGetInteger(0, CHART_WINDOWS_TOTAL)) return;
    g_rsi_window = -1;
@@ -16333,6 +16395,7 @@ void ReferenceEnsureRSISubwindow()
    {
       g_rsi_handle = iRSI(_Symbol, _Period, inp_reference_rsi_period, PRICE_CLOSE);
       if(g_rsi_handle == INVALID_HANDLE) return;
+      g_rsi_period_built = inp_reference_rsi_period;
    }
    // No pane yet: attach the RSI to a NEW subwindow. The window index must equal
    // CHART_WINDOWS_TOTAL read BEFORE the add; window 0 would hide the RSI inside
@@ -16440,20 +16503,25 @@ void ReferenceDrawPattern(const bool bullish, const SReferencePattern &pattern)
    if(bullish) ReferenceTrackPattern(g_ref_drawn_bull, base);
    else        ReferenceTrackPattern(g_ref_drawn_bear, base);
 }
-bool ReferenceCanOpenNewSetup()
+bool ReferenceCanOpenNewSetup(string &reason)
 {
-   if(CountActiveSetups() > 0) return false;
+   reason = "";
+   if(CountActiveSetups() > 0) { reason = "SETUP_ACTIVE"; return false; }
    bool hedging = AccountInfoInteger(ACCOUNT_MARGIN_MODE) == ACCOUNT_MARGIN_MODE_RETAIL_HEDGING;
    for(int i = 0; i < PositionsTotal(); i++)
    {
       if(PositionGetTicket(i) == 0 || PositionGetString(POSITION_SYMBOL) != _Symbol) continue;
       // Netting accounts cannot isolate a second strategy on this symbol.
-      if(!hedging || PositionGetInteger(POSITION_MAGIC) == (long)inp_magic_number) return false;
+      if(!hedging) { reason = "NETTING_ACCOUNT"; return false; }
+      if(PositionGetInteger(POSITION_MAGIC) == (long)inp_magic_number)
+         { reason = "OWN_POSITION_NO_ACTIVE_SETUP"; return false; }
    }
    for(int i = 0; i < OrdersTotal(); i++)
    {
       if(OrderGetTicket(i) == 0 || OrderGetString(ORDER_SYMBOL) != _Symbol) continue;
-      if(!hedging || OrderGetInteger(ORDER_MAGIC) == (long)inp_magic_number) return false;
+      if(!hedging) { reason = "NETTING_ACCOUNT"; return false; }
+      if(OrderGetInteger(ORDER_MAGIC) == (long)inp_magic_number)
+         { reason = "OWN_ORDER_NO_ACTIVE_SETUP"; return false; }
    }
    return true;
 }
@@ -16464,7 +16532,24 @@ void ReferenceHandleSignal(const bool bullish, const SReferencePattern &pattern,
          "|Bar=",TimeToString(bar.time,TIME_DATE|TIME_MINUTES),"|Close=",DoubleToString(bar.close,_Digits),
          "|P1=",pattern.points[0].price,"|P2=",pattern.points[1].price,"|P3=",pattern.points[2].price,
          "|RSI1=",pattern.points[0].rsi,"|RSI2=",pattern.points[1].rsi,"|RSI3=",pattern.points[2].rsi);
-   if(!(bullish ? inp_trade_long_positions : inp_trade_short_positions) || !ReferenceCanOpenNewSetup()) return;
+   if(!(bullish ? inp_trade_long_positions : inp_trade_short_positions))
+   {
+      Print("DIVERGENCE_TXT_SIGNAL_BLOCKED|Reason=DIRECTION|Side=", bullish ? "BUY" : "SELL");
+      return;
+   }
+   if(!IsSessionActive())
+   {
+      Print("DIVERGENCE_TXT_SIGNAL_BLOCKED|Reason=SESSION_FILTER|Side=", bullish ? "BUY" : "SELL",
+            "|Hint=inp_use_session_filter");
+      return;
+   }
+   string gate_reason = "";
+   if(!ReferenceCanOpenNewSetup(gate_reason))
+   {
+      Print("DIVERGENCE_TXT_SIGNAL_BLOCKED|Reason=", gate_reason, "|Side=", bullish ? "BUY" : "SELL",
+            gate_reason == "NETTING_ACCOUNT" ? "|Hint=HEDGING_ACCOUNT_REQUIRED" : "");
+      return;
+   }
    // Publish only the selected geometry to passive exports. Detection itself
    // never consults the legacy pivot buffers, profile, OB or LIVE_P3 stream.
    for(int p = 0; p < 3; p++)
@@ -21701,6 +21786,14 @@ bool PlaceEntry(int id, bool is_long, int step)
    if(now == 0) now = TimeCurrent();
    if(g_trade_blocked_until > 0 && now < g_trade_blocked_until)
       return false;
+   // Account-level kill switch: while the account is at/below the stop, block
+   // new entries from this EA (prevents open->immediate-close churn).
+   if(inp_account_stop_dollars > 0.0 &&
+      AccountInfoDouble(ACCOUNT_EQUITY) - AccountInfoDouble(ACCOUNT_BALANCE) <= -inp_account_stop_dollars)
+   {
+      Print("ACCOUNT_STOP|EntryBlocked|Setup=", id, "|Step=", step);
+      return false;
+   }
    if(!IsMarketOpen() || !IsSpreadOK()) return false;
    int ref_idx = FindSetupIndexById(id);
    bool reference = ref_idx >= 0 && g_setups[ref_idx].uses_reference_strategy;
@@ -44305,6 +44398,64 @@ void CalculateGroupStats()
    Print("   RISKY: ", g_group_risky.count, " trades| WR: ", DoubleToString(g_group_risky.GetWinRate(), 1), "%");
 }
 //| ManageSetups - FIXED: No race condition|
+// Account-level kill switch: when total account floating loss (equity - balance,
+// swap included, every position on the account) reaches -inp_account_stop_dollars,
+// close everything this EA manages. Re-arms automatically once this EA has no
+// exposure left. 0 = off.
+void AccountStopCheck()
+{
+   if(inp_account_stop_dollars <= 0.0) return;
+   double floating = AccountInfoDouble(ACCOUNT_EQUITY) - AccountInfoDouble(ACCOUNT_BALANCE);
+   if(floating > -inp_account_stop_dollars) return;
+   if(!IsMarketOpen()) return;
+   bool any = CountActiveSetups() > 0;
+   if(!any)
+   {
+      for(int p = 0; p < PositionsTotal() && !any; p++)
+      {
+         ulong t = PositionGetTicket(p);
+         if(t == 0) continue;
+         if(PositionGetString(POSITION_SYMBOL) != _Symbol) continue;
+         if(PositionGetInteger(POSITION_MAGIC) != (long)inp_magic_number) continue;
+         any = true;
+      }
+   }
+   if(!any)
+   {
+      for(int o = 0; o < OrdersTotal() && !any; o++)
+      {
+         ulong t = OrderGetTicket(o);
+         if(t == 0) continue;
+         if(OrderGetString(ORDER_SYMBOL) != _Symbol) continue;
+         if(OrderGetInteger(ORDER_MAGIC) != (long)inp_magic_number) continue;
+         any = true;
+      }
+   }
+   // No EA exposure: nothing to close (foreign losses must not spam the log).
+   if(!any) return;
+   Print("ACCOUNT_STOP|AccountFloating=", DoubleToString(floating, 2),
+         "|Limit=", DoubleToString(-inp_account_stop_dollars, 2),
+         "|Action=CLOSE_ALL_EA_POSITIONS");
+   for(int i = 0; i < g_setup_cnt; i++)
+      if(g_setups[i].is_active) CloseSetupWithReason(i, "ACCOUNT_STOP");
+   // Sweep orphans: our magic/symbol positions and orders with no active setup.
+   for(int p = PositionsTotal() - 1; p >= 0; p--)
+   {
+      ulong t = PositionGetTicket(p);
+      if(t == 0) continue;
+      if(PositionGetString(POSITION_SYMBOL) != _Symbol) continue;
+      if(PositionGetInteger(POSITION_MAGIC) != (long)inp_magic_number) continue;
+      g_trade.PositionClose(t, inp_slippage_points);
+   }
+   for(int o = OrdersTotal() - 1; o >= 0; o--)
+   {
+      ulong t = OrderGetTicket(o);
+      if(t == 0) continue;
+      if(OrderGetString(ORDER_SYMBOL) != _Symbol) continue;
+      if(OrderGetInteger(ORDER_MAGIC) != (long)inp_magic_number) continue;
+      g_trade.OrderDelete(t);
+   }
+}
 void ManageSetups()
 {
    if(!IsMarketOpen()) return;
@@ -45317,7 +45468,7 @@ bool ReferencePlaceLimitEntry(const int idx, const int step, const double target
    // Pine L2..L5/S2..S5 are limits, including after resuming. A broker
    // rejection is not permission to substitute an unbounded market order.
    string comment = BuildComment(g_setups[idx].setup_id);
-   g_trade.SetTypeFilling(ORDER_FILLING_RETURN);
+   g_trade.SetTypeFilling(GetPendingFilling());
    bool sent = bullish
       ? g_trade.BuyLimit(volume, price, _Symbol, sl, target, ORDER_TIME_GTC, 0, comment)
       : g_trade.SellLimit(volume, price, _Symbol, sl, target, ORDER_TIME_GTC, 0, comment);
@@ -47282,6 +47433,8 @@ int OnInit()
                "|Source=",(inp_reference_emergency_stop_dollars > 0.0 ? "REFERENCE_EMERGENCY" : "MAX_LOSS_DOLLARS"));
       if(inp_broker_protection_sl_atr > 0.0)
          Print("DIVERGENCE_TXT_BROKER_SL|AtrMult=",DoubleToString(inp_broker_protection_sl_atr,2));
+      if(inp_account_stop_dollars > 0.0)
+         Print("ACCOUNT_STOP|Limit=",DoubleToString(inp_account_stop_dollars,2),"|Basis=ACCOUNT_EQUITY_MINUS_BALANCE");
       if(ref_stop_active <= 0.0 && inp_broker_protection_sl_atr <= 0.0)
          Print("DIVERGENCE_TXT_RISK_WARNING|Source=NO_STOP|PotentialLossIsNotCapped=YES|PeakFilledExposure=15xBaseLot");
    }
@@ -47415,8 +47568,10 @@ int OnInit()
    g_trade.SetExpertMagicNumber(inp_magic_number);
    g_trade.SetDeviationInPoints(inp_slippage_points);
    g_trade.SetTypeFilling(GetFilling());
-   //Load setup backups
-   LoadAllSetupBackups();
+   //Load setup backups (live only: the strategy tester shares Common\Files with
+   //the live terminal, and LoadSetupBackup would DELETE live backups it cannot
+   //match against tester positions).
+   if(!g_testing) LoadAllSetupBackups();
    Print("=== ANALYSIS LOADING START ===");
    InitAllAnalysis();
    // NEW: Initialize Research Framework
@@ -47657,6 +47812,9 @@ void S2D_FinalCleanupOnly(const int reason)
       IndicatorRelease(g_profile_m1_atr_handle);
       g_profile_m1_atr_handle=INVALID_HANDLE;
    }
+   if(g_rsi_handle != INVALID_HANDLE) { IndicatorRelease(g_rsi_handle); g_rsi_handle = INVALID_HANDLE; }
+   g_rsi_window = -1;
+   g_rsi_period_built = 0;
    g_snap_map_count = 0;
    g_snap_map_dirty = true;
    ArrayFree(g_snap_map_ids);
@@ -49296,8 +49454,6 @@ void OnTick()
       last_bar = cur_bar;
       ProcessNewBar();
    }
-   if(g_processing)
-      return;
    // Retry an incomplete CopyRates on the same bar, but process each
    // confirmed bar at most once. Never arm LIVE_P3 in reference mode.
    if(inp_use_divergence_reference_strategy)
@@ -49307,6 +49463,7 @@ void OnTick()
       CheckLiveThreePivotDivergence();
       EvaluateArmedDivergencePipeline();
    }
+   AccountStopCheck();
    bool market_open = IsMarketOpen();
    static bool was_market_closed = true;
    if(was_market_closed && market_open)
@@ -49508,7 +49665,7 @@ void HandleExternalClose(int idx)
                                    g_setups[idx].created_time);
    if(MathAbs(profit) < 0.0000001)
    {
-      Sleep(500);
+      if(!MQLInfoInteger(MQL_TESTER)) Sleep(500);
       profit = CalcHistProfit(g_setups[idx].setup_id, g_setups[idx].created_time);
    }
    string final_path = BuildEventPath(idx);
@@ -49550,11 +49707,12 @@ void OnChartEvent(const int id,
                   const string &sparam)
 {
    if(inp_div3_span_shadow_enabled && inp_div3_span_shadow_audit_only) return;
-   if(id == CHARTEVENT_KEYDOWN)
+   if(id == CHARTEVENT_KEYDOWN && inp_chart_hotkeys_enabled)
    {
       switch((int)lparam)
       {
          case 69: //'E'
+            if(!inp_enable_export) { Alert("Hotkey E requires inp_enable_export=true"); break; }
             Print("Exporting all analysis files...");
             ExportAllAnalysis();
             Alert("All files exported!");
@@ -49563,6 +49721,7 @@ void OnChartEvent(const int id,
             PrintEMAStats();
             break;
          case 68: //'D'
+            if(!inp_enable_export) { Alert("Hotkey D requires inp_enable_export=true"); break; }
             Print("Exporting Dashboard...");
             ExportUnifiedDashboard();
             Alert("Dashboard exported!");
