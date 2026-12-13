@@ -13894,13 +13894,6 @@ ENUM_ORDER_TYPE_FILLING GetFilling() {
    if((m & SYMBOL_FILLING_IOC) != 0) return ORDER_FILLING_IOC;
    return ORDER_FILLING_RETURN;
 }
-// Pending (limit) orders prefer RETURN (Pine L2..L5 semantics) but fall back to
-// a mode the broker actually supports; some symbols do not allow RETURN.
-ENUM_ORDER_TYPE_FILLING GetPendingFilling() {
-   uint m = (uint)SymbolInfoInteger(_Symbol, SYMBOL_FILLING_MODE);
-   if((m & SYMBOL_FILLING_RETURN) != 0) return ORDER_FILLING_RETURN;
-   return GetFilling();
-}
 // Non-executing broker preflight. It does not accept/reject a strategy signal;
 // it only suppresses an OrderSend request when the server reports MARKET_CLOSED.
 bool CanSubmitMarketOrder(bool is_long,double volume)
@@ -45468,7 +45461,10 @@ bool ReferencePlaceLimitEntry(const int idx, const int step, const double target
    // Pine L2..L5/S2..S5 are limits, including after resuming. A broker
    // rejection is not permission to substitute an unbounded market order.
    string comment = BuildComment(g_setups[idx].setup_id);
-   g_trade.SetTypeFilling(GetPendingFilling());
+   // Pending (limit) orders must use ORDER_FILLING_RETURN: MQL5 mandates Return
+   // filling for pending orders regardless of SYMBOL_TRADE_EXEMODE, and the
+   // SYMBOL_FILLING_MODE mask has no RETURN bit (Return has no identifier).
+   g_trade.SetTypeFilling(ORDER_FILLING_RETURN);
    bool sent = bullish
       ? g_trade.BuyLimit(volume, price, _Symbol, sl, target, ORDER_TIME_GTC, 0, comment)
       : g_trade.SellLimit(volume, price, _Symbol, sl, target, ORDER_TIME_GTC, 0, comment);
