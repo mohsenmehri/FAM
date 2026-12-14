@@ -1027,27 +1027,17 @@ input group "=============== RSI Range Filter ==============="
 input bool     inp_use_rsi_range_filter = false;
 input double   inp_bull_rsi_max_value   = 60.0;
 input double   inp_bear_rsi_min_value   = 40.0;
-// Signal-filter modes calibrated on the 2014-2026 research run (6,741
-// Divergence.txt setups, discovery 2014-2019 / validation 2020-2026).
-// Mode 0 (default) keeps the pre-research behavior exactly; the numeric
-// defaults below are the calibrated research thresholds.
-enum ENUM_SIGNAL_FILTER_MODE
-{
-   SIGNAL_FILTER_OFF          = 0, // Off: every signal is taken (unchanged behavior)
-   SIGNAL_FILTER_RISK_SCORE   = 1, // A: risk-score (6 flags, allow when score <= max)
-   SIGNAL_FILTER_ALIGN_ADX    = 2, // B: EMA200 alignment + H1 ADX slope cap
-   SIGNAL_FILTER_ALIGN_SPREAD = 3  // C: EMA200 alignment + spread/ATR floor
-};
-input group "=============== Signal Filters (Research 2014-2026) ==============="
-input ENUM_SIGNAL_FILTER_MODE inp_signal_filter_mode       = SIGNAL_FILTER_OFF; // Which filter gates new setups
-input int    inp_filter_min_ema200_align    = 5;       // Min TFs (of 6) whose EMA200 side matches the signal
-input double inp_filter_max_h1_adx_slope    = 1.0991;  // B: max H1 ADX 5-bar slope
-input double inp_filter_min_spread_atr_norm = 0.5286;  // A/C: min spread/ATR (completed M1 bar)
-input int    inp_filter_min_di_align        = 5;       // A: min TFs (of 6) whose DI+/- side matches the signal
-input double inp_filter_max_m30_adx_slope   = 1.0141;  // A: max M30 ADX 5-bar slope
-input double inp_filter_max_m1_atr_regime   = 1.7266;  // A: max M1 ATR / ATR-5-bars-ago ratio
-input double inp_filter_max_candle_atr_norm = 1.0735;  // A: max signal-candle range / ATR
-input int    inp_filter_max_risk_score      = 1;       // A: allow entries with at most this many risk flags
+// Signal filter D — selected as the best validated rule from the 2014-2026
+// research (6,741 Divergence.txt setups; discovery 2014-2019, validation
+// 2020-2026: keeps 1,935 setups, +1,552 vs -7,639 unfiltered, 11/13 years
+// positive, 12 of 86 stops). A new setup is taken only when ALL three hold:
+//   D1. H4 EMA200 side agrees with the signal direction (completed bar)
+//   D2. M30 EMA-compression/ATR is NOT below the calibrated floor
+//   D3. confirmed-swing-to-BOS bar gap is NOT above the calibrated cap
+input group "=============== Signal Filter D (Research 2014-2026) ==============="
+input bool   inp_use_signal_filter_d          = true;    // Gate new Divergence.txt setups with filter D
+input double inp_filter_d_min_m30_compression = 1.7532;  // D2: block when M30 EMA-compression/ATR is below this
+input int    inp_filter_d_max_bars_since_bos  = 41;      // D3: block when swing-to-BOS bar gap exceeds this
 input group "=============== Pivot Zone Configuration ==============="
 input ENUM_PIVOT_CONFIG inp_pivot_zone_config_1 = PIVOT_DONT_CARE;
 input ENUM_PIVOT_CONFIG inp_pivot_zone_config_2 = PIVOT_DONT_CARE;
@@ -16539,85 +16529,56 @@ bool ReferenceCanOpenNewSetup(string &reason)
    }
    return true;
 }
-// --- Signal filter (2014-2026 research: 6,741 setups) ----------------------
+// --- Signal filter D (2014-2026 research: best validated rule) --------------
 // Gates NEW Divergence.txt setups before any setup state is written. Every
-// value is recomputed with the exact RX research formulas: indicators from the
-// last completed bar (RX_FEATURE_SHIFT=1), slope baselines from shift
-// RX_SLOPE_SHIFT=6, and the candle/spread terms following Fill_PriceAction
-// (completed M1 bar range divided by M1 ATR at shift 1). Thresholds are the
-// calibrated research constants exposed as inputs; mode 0 returns true so the
-// pre-research behavior is byte-for-byte unchanged.
-bool SignalFilterAllows(const bool is_buy, string &detail)
+// value is recomputed with the same completed-bar (shift=1) formulas the
+// research used; missing inputs block (never loosen). Disabling the input
+// returns true immediately, restoring the pre-filter behavior exactly.
+bool SignalFilterDAllows(const bool is_buy, string &detail)
 {
    detail = "";
-   if(inp_signal_filter_mode == SIGNAL_FILTER_OFF) return true;
-   int ema_align = 0, di_align = 0;
-   double h1_adx_slope = RX_NA, m30_adx_slope = RX_NA, m1_atr_regime = RX_NA, m1_atr = RX_NA;
+   if(!inp_use_signal_filter_d) return true;
+   bool h4_side_ok = false;
+   double m30_compression = RX_NA;
    for(int t = 0; t < TF_COUNT; t++)
    {
       if(!g_tf[t].CopyIndicatorBuffers(MIN_BUFFER_DEPTH)) continue;
-      const double rsi    = RX_Buf(g_tf[t].buffer_rsi, RX_FEATURE_SHIFT);
-      const double atr    = RX_Buf(g_tf[t].buffer_atr, RX_FEATURE_SHIFT);
-      const double ema200 = RX_Buf(g_tf[t].buffer_ema_200, RX_FEATURE_SHIFT);
-      const double px     = iClose(_Symbol, g_tf[t].timeframe, RX_FEATURE_SHIFT);
-      // Same TF-valid gate as the RX capture: a TF only votes when its core
-      // indicators are present, and DI votes only when both DI lines are valid.
-      if(RX_Pos(rsi) && RX_Pos(atr) && RX_Pos(ema200) && px > 0.0)
+      if(g_tf[t].timeframe == PERIOD_H4)
       {
-         if((px > ema200) == is_buy) ema_align++;
-         const double pdi = RX_Buf(g_tf[t].buffer_plus_di, RX_FEATURE_SHIFT);
-         const double mdi = RX_Buf(g_tf[t].buffer_minus_di, RX_FEATURE_SHIFT);
-         if(RX_Ok(pdi) && RX_Ok(mdi) && ((is_buy && pdi > mdi) || (!is_buy && mdi > pdi)))
-            di_align++;
+         const double e200 = RX_Buf(g_tf[t].buffer_ema_200, RX_FEATURE_SHIFT);
+         const double px   = iClose(_Symbol, PERIOD_H4, RX_FEATURE_SHIFT);
+         h4_side_ok = RX_Pos(e200) && px > 0.0 && ((px > e200) == is_buy);
       }
-      const double adx   = RX_Buf(g_tf[t].buffer_adx, RX_FEATURE_SHIFT);
-      const double adx_b = RX_Buf(g_tf[t].buffer_adx, RX_SLOPE_SHIFT);
-      const double slope = (RX_Pos(adx) && RX_Pos(adx_b)) ? (adx - adx_b) / RX_SLOPE_LOOKBACK : RX_NA;
-      if(g_tf[t].timeframe == PERIOD_H1)       h1_adx_slope  = slope;
-      else if(g_tf[t].timeframe == PERIOD_M30) m30_adx_slope = slope;
-      if(g_tf[t].timeframe == PERIOD_M1)
+      else if(g_tf[t].timeframe == PERIOD_M30)
       {
-         m1_atr = atr;
-         const double atr_b = RX_Buf(g_tf[t].buffer_atr, RX_SLOPE_SHIFT);
-         m1_atr_regime = (RX_Pos(atr) && RX_Pos(atr_b)) ? atr / atr_b : RX_NA;
+         const double e20  = RX_Buf(g_tf[t].buffer_ema_20,  RX_FEATURE_SHIFT);
+         const double e50  = RX_Buf(g_tf[t].buffer_ema_50,  RX_FEATURE_SHIFT);
+         const double e100 = RX_Buf(g_tf[t].buffer_ema_100, RX_FEATURE_SHIFT);
+         const double e200 = RX_Buf(g_tf[t].buffer_ema_200, RX_FEATURE_SHIFT);
+         const double atr  = RX_Buf(g_tf[t].buffer_atr,     RX_FEATURE_SHIFT);
+         if(RX_Pos(atr) && RX_Pos(e20) && RX_Pos(e50) && RX_Pos(e100) && RX_Pos(e200))
+         {
+            const double hi = MathMax(MathMax(e20, e50), MathMax(e100, e200));
+            const double lo = MathMin(MathMin(e20, e50), MathMin(e100, e200));
+            m30_compression = (hi - lo) / atr;
+         }
       }
    }
-   // Completed signal-candle terms (Fill_PriceAction formulas, shift 1).
-   double candle_atr_norm = 0.0, spread_atr_norm = 0.0;
-   if(RX_Pos(m1_atr))
-   {
-      const double hi = iHigh(_Symbol, PERIOD_CURRENT, RX_FEATURE_SHIFT);
-      const double lo = iLow(_Symbol, PERIOD_CURRENT, RX_FEATURE_SHIFT);
-      if(hi > 0.0 && lo > 0.0) candle_atr_norm = (hi - lo) / m1_atr;
-      spread_atr_norm = (double)SymbolInfoInteger(_Symbol, SYMBOL_SPREAD) * _Point / m1_atr;
-   }
-   // Six risk flags of research mode A (missing inputs count as risk, so a
-   // broken buffer can only make the gate stricter, never looser).
-   int score = 0;
-   string flags = "";
-   if(ema_align < inp_filter_min_ema200_align)                                { score++; flags += "ALIGN;"; }
-   if(!RX_Ok(m30_adx_slope) || m30_adx_slope > inp_filter_max_m30_adx_slope)  { score++; flags += "M30ADX;"; }
-   if(spread_atr_norm < inp_filter_min_spread_atr_norm)                        { score++; flags += "SPREAD;"; }
-   if(!RX_Ok(m1_atr_regime) || m1_atr_regime > inp_filter_max_m1_atr_regime)  { score++; flags += "ATRREG;"; }
-   if(candle_atr_norm > inp_filter_max_candle_atr_norm)                        { score++; flags += "CANDLE;"; }
-   if(di_align < inp_filter_min_di_align)                                      { score++; flags += "DIALIGN;"; }
-   bool allow = true;
-   if(inp_signal_filter_mode == SIGNAL_FILTER_RISK_SCORE)
-      allow = (score <= inp_filter_max_risk_score);
-   else if(inp_signal_filter_mode == SIGNAL_FILTER_ALIGN_ADX)
-      allow = (ema_align >= inp_filter_min_ema200_align) && RX_Ok(h1_adx_slope) &&
-              (h1_adx_slope < inp_filter_max_h1_adx_slope);
-   else if(inp_signal_filter_mode == SIGNAL_FILTER_ALIGN_SPREAD)
-      allow = (ema_align >= inp_filter_min_ema200_align) &&
-              (spread_atr_norm >= inp_filter_min_spread_atr_norm);
-   detail = "|Mode=" + IntegerToString((int)inp_signal_filter_mode)
-          + "|Align=" + IntegerToString(ema_align)
-          + "|DIAlign=" + IntegerToString(di_align)
-          + "|H1ADX=" + (RX_Ok(h1_adx_slope) ? DoubleToString(h1_adx_slope, 4) : "NA")
-          + "|SpreadN=" + DoubleToString(spread_atr_norm, 4)
-          + "|CandleN=" + DoubleToString(candle_atr_norm, 4)
-          + "|Score=" + IntegerToString(score)
-          + "|Flags=" + flags;
+   // D3: the exact structure capture the research snapshot used (reads the
+   // chart's confirmed swings; only candle_close and is_bullish are inputs).
+   SEntrySnapshot filter_sn;
+   filter_sn.Reset();
+   filter_sn.candle_close = iClose(_Symbol, PERIOD_CURRENT, RX_FEATURE_SHIFT);
+   filter_sn.is_bullish   = is_buy;
+   CaptureStructureEventFeatures(filter_sn);
+   const int    bos_gap      = filter_sn.bars_between_swing_and_bos;
+   const bool   comp_ok      = RX_Ok(m30_compression) && m30_compression >= inp_filter_d_min_m30_compression;
+   const bool   bos_ok       = (bos_gap <= inp_filter_d_max_bars_since_bos);
+   const bool   allow        = h4_side_ok && comp_ok && bos_ok;
+   detail = "|Mode=D|H4Side=" + (h4_side_ok ? "OK" : "BAD")
+          + "|M30Comp=" + (RX_Ok(m30_compression) ? DoubleToString(m30_compression, 4) : "NA")
+          + "|BOSGap=" + IntegerToString(bos_gap)
+          + "|Allow=" + (allow ? "1" : "0");
    return allow;
 }
 void ReferenceHandleSignal(const bool bullish, const SReferencePattern &pattern, const MqlRates &bar)
@@ -16645,13 +16606,13 @@ void ReferenceHandleSignal(const bool bullish, const SReferencePattern &pattern,
             gate_reason == "NETTING_ACCOUNT" ? "|Hint=HEDGING_ACCOUNT_REQUIRED" : "");
       return;
    }
-   // Research signal filter (modes A/B/C, see ENUM_SIGNAL_FILTER_MODE): runs
-   // before any setup state or geometry is written, so a blocked signal leaves
-   // no trace. Default mode 0 never reaches this branch's body effect.
+   // Research signal filter D (best validated rule, see the Signal Filter D
+   // inputs): runs before any setup state or geometry is written, so a
+   // blocked signal leaves no trace. Disabled input never reaches the body.
    string filter_detail = "";
-   if(!SignalFilterAllows(bullish, filter_detail))
+   if(!SignalFilterDAllows(bullish, filter_detail))
    {
-      Print("DIVERGENCE_TXT_SIGNAL_BLOCKED|Reason=SIGNAL_FILTER|Side=", bullish ? "BUY" : "SELL", filter_detail);
+      Print("DIVERGENCE_TXT_SIGNAL_BLOCKED|Reason=SIGNAL_FILTER_D|Side=", bullish ? "BUY" : "SELL", filter_detail);
       return;
    }
    // Publish only the selected geometry to passive exports. Detection itself
