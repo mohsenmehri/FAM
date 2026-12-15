@@ -928,19 +928,31 @@ input bool     inp_c2m2_collect_shift1_m0 = false;
 input int      inp_rsi_period        = 14;
 input int      inp_adx_period        = 14;
 input int      inp_cci_period        = 14;
+enum ENUM_TV_PANEL_CORNER
+{
+   TV_PANEL_TOP_RIGHT    = 0, // Top right
+   TV_PANEL_BOTTOM_RIGHT = 1, // Bottom right
+   TV_PANEL_TOP_LEFT     = 2, // Top left
+   TV_PANEL_BOTTOM_LEFT  = 3  // Bottom left
+};
 input group "=============== Display Options ==============="
-input bool     inp_show_divergence_lines = true;
-input bool     inp_show_level_labels     = true;
-input bool     inp_show_target_labels    = true;
-input bool     inp_show_breakeven_levels = true;
-input int      inp_signals_to_display    = 2;
-input int      inp_line_length_bars      = 100;
-input color    inp_bullish_color         = clrGreen;
-input color    inp_bearish_color         = clrRed;
-input color    inp_breakeven_color       = clrBlue;
-input color    inp_target_color          = clrYellow;
-input int      inp_level_line_width      = 1;
-input int      inp_divergence_line_width = 2; // Divergence.txt lineWidth default
+input bool     inp_show_divergence_lines  = true;
+input bool     inp_show_level_labels      = true;             // Pine showLevelLabels (1x..5x ●/○)
+input bool     inp_show_planned_targets   = false;            // Pine showPlanTargets (off by default; active cyan TP always shown)
+input bool     inp_show_target_labels     = false;            // Pine showTargetLabels (planned T1..T5 labels)
+input bool     inp_show_breakeven_levels  = false;            // Pine showRiskFree (planned BE2..BE5 levels)
+input int      inp_signals_to_display     = 2;                // Pine levelHistory (positions to keep on chart)
+input int      inp_line_length_bars       = 100;              // Unused for live setups (auto-extend while open, freeze on close)
+input bool     inp_show_position_panel    = true;             // Pine showPositionPanel (compact position table)
+input bool     inp_show_last_closed_panel = true;             // Pine showLastClosedPanel (keep last closed setup in panel)
+input ENUM_TV_PANEL_CORNER inp_panel_corner = TV_PANEL_TOP_RIGHT; // Pine panelCorner
+input color    inp_bullish_color          = C'67,182,83';     // Pine bullColor (#43b653)
+input color    inp_bearish_color          = C'255,69,82';     // Pine bearColor (#ff4552)
+input color    inp_breakeven_color        = clrBlue;          // Pine rfColor
+input color    inp_target_color           = C'242,255,0';     // Pine targetColor
+input color    inp_active_tp_color        = clrAqua;          // Pine active TP cyan line/label
+input int      inp_level_line_width       = 1;                // Pine levelWidth
+input int      inp_divergence_line_width  = 2;                // Divergence.txt lineWidth default
 input group "=============== Stop Screenshot Options ==============="
 input bool     inp_screenshot_on_stop          = true;              // Auto-capture chart PNG when a position/setup hits Stop (SL / SL_DOLLAR / ACCOUNT_STOP / STOP_OUT)
 input string   inp_stop_screenshot_folder      = "StopScreenshots"; // Subfolder under MQL5\Files\ (and Terminal\Common\Files\ when copy enabled)
@@ -12891,6 +12903,33 @@ bool                 g_setup_has_entry_snapshot[MAX_SETUPS];
 string               g_setup_signal_source[MAX_SETUPS];
 bool                 g_setup_stop_shot_taken[MAX_SETUPS];
 int                  g_stop_shot_seq = 0;
+
+// TradingView Pine v9 parity trade visuals (auto-extend while open, freeze on close)
+struct STVTradeVisual
+{
+   int      setup_id;
+   bool     is_bullish;
+   bool     is_live;
+   datetime start_time;
+   datetime end_time;
+   double   levels[5];
+   double   break_evens[4];
+   double   targets[5];
+   bool     filled[5];
+   double   avg_price;
+   double   active_target;
+   bool     has_active_target;
+   // Render cache to skip redundant chart updates on unchanged ticks
+   datetime last_drawn_end;
+   int      last_filled_mask;
+   double   last_drawn_tp;
+   double   last_drawn_avg;
+   bool     last_drawn_live;
+   bool     has_drawn;
+};
+STVTradeVisual       g_tv_visuals[];
+int                  g_tv_visual_cnt = 0;
+string               g_tv_panel_cache_key = "";
 CSignalData          g_signals[];
 CPivotPoint          g_pivots[];
 CPivotPoint          g_bull_pivots[3], g_bear_pivots[3];
@@ -19459,7 +19498,7 @@ bool ReferenceSyncFirstFill(const int idx)
    }
    g_profile_stats[(int)TestProfile].step_entries[0]++;
    StoreSignal(g_setups[idx].signal_time, bullish, ladder.levels, ladder.break_evens, ladder.targets);
-   if(!g_fast_mode_active && (!g_testing || g_visual)) DrawAllSignals();
+   TVVisualRegisterSetup(idx, price);
    ulong position_id = GetLatestSetupPositionId(id);
    RecordPositionOpenBySetup(idx, 1, position_id, price, fill_time);
    RX_CaptureStep1Snapshot(idx, position_id, price, fill_time);
@@ -42938,6 +42977,7 @@ void ManageReferenceSetup(const int idx)
    }
    bool ready = ReferenceBasketAverage(idx, average) &&
       ReferenceActiveTarget(g_setups[idx].is_bullish, step, g_setups[idx].target_levels[step-1], average, target, ema200_counter_target);
+   TVVisualUpdateLiveSetup(idx, average, target, ready);
    bool positions_ok = false, pending_ok = false;
    if(ready && ema200_counter_target > 0.0)
    {
@@ -43100,6 +43140,7 @@ void CloseSetupWithReason(int idx, string reason)
          S2D_CollectForwardRecord(idx, realized, evt_str);
       DeleteBackups(g_setups[idx].setup_id);
       g_setups[idx].is_active = false;
+      TVVisualFreezeSetup(g_setups[idx].setup_id, idx);
    }
    else
    {
@@ -44696,6 +44737,11 @@ int OnInit()
       Print("TRUE FORWARD MODE: frozen winner loaded and ready.");
    }
    RX_BeginRun();
+   TVVisualResetAll();
+   for(int i = 0; i < g_setup_cnt; i++)
+      if(g_setups[i].is_active && g_setups[i].reference_leg_filled[0])
+         TVVisualRegisterSetup(i, g_setups[i].stop_levels[0]);
+   TVVisualUpdatePanel(true);
    return INIT_SUCCEEDED;
 }
 struct SDecisionResult
@@ -44944,9 +44990,7 @@ void S2D_FinalCleanupOnly(const int reason)
    ObjectsDeleteAll(0, "DIV_");
    ObjectsDeleteAll(0, "DREF_");
    ObjectsDeleteAll(0, "DIVSIG_");
-   ObjectsDeleteAll(0, "LVL_");
-   ObjectsDeleteAll(0, "TGT_");
-   ObjectsDeleteAll(0, "BE_");
+   TVVisualResetAll();
    Comment("");
    string reason_str = GetDeinitReasonString(reason);
    Print("=== OnDeinit END | Reason: ", reason_str, " ===");
@@ -46697,6 +46741,7 @@ void HandleExternalClose(int idx)
       S2D_CollectForwardRecord(idx, profit, evt_str);
    DeleteBackups(g_setups[idx].setup_id);
    g_setups[idx].is_active = false;
+   TVVisualFreezeSetup(g_setups[idx].setup_id, idx);
 }
 void OnChartEvent(const int id,
                   const long &lparam,
@@ -47174,40 +47219,551 @@ void CaptureStopScreenshotForSetup(const int idx, const string reason,
                                  reason, pnl, prebuilt_overlay);
 }
 //|DRAWING FUNCTIONS|
-void DrawAllSignals()
+// TradingView Pine Script v6 ("Triple Divergence + MT5 Steps v9") visual parity:
+// - Lines & labels begin on the exact Step-1 fill bar and extend bar-by-bar ONLY
+//   while the setup is open; the moment the position closes, every line freezes at
+//   the close bar and the cyan TP label switches from "TP" to "TP last".
+// - Filled steps render solid/bright ("N× ●"); unfilled steps render dotted/muted ("N× ○").
+// - Compact dark-slate Position Panel shows LIVE / CLOSED / WAITING status & ladder.
+bool TVVisualShouldDraw()
 {
-   ObjectsDeleteAll(0, "LVL_"); ObjectsDeleteAll(0, "TGT_"); ObjectsDeleteAll(0, "BE_");
-   int start = MathMax(0, g_signal_cnt - inp_signals_to_display);
-   for(int i = start; i < g_signal_cnt; i++) DrawSignalLevels(i);
+   return (!g_fast_mode_active && (!g_testing || g_visual));
 }
-void DrawSignalLevels(int idx)
+color TVGetChartBgColor()
 {
-   if(idx < 0|| idx >= g_signal_cnt) return;
-   if(g_signals[idx].GetCurrentBarShift() < 0) return;
-   datetime st = g_signals[idx].signal_time;
-   datetime et = st + PeriodSeconds() * inp_line_length_bars;
-   color lc = g_signals[idx].is_bullish ? inp_bullish_color : inp_bearish_color;
-   string pf = "LVL_" + IntegerToString(idx) + "_";
+   long bg = ChartGetInteger(0, CHART_COLOR_BACKGROUND);
+   if(bg < 0 || bg == (long)clrNONE) return C'18,22,28';
+   return (color)bg;
+}
+color TVBlendColor(const color fg, const color bg, const double alpha)
+{
+   double a = MathMax(0.0, MathMin(1.0, alpha));
+   int fr = (int)(fg & 0xFF);
+   int fg_ = (int)((fg >> 8) & 0xFF);
+   int fb = (int)((fg >> 16) & 0xFF);
+   int br = (int)(bg & 0xFF);
+   int bg_ = (int)((bg >> 8) & 0xFF);
+   int bb = (int)((bg >> 16) & 0xFF);
+   int r = MathMax(0, MathMin(255, (int)MathRound(fr * a + br * (1.0 - a))));
+   int g = MathMax(0, MathMin(255, (int)MathRound(fg_ * a + bg_ * (1.0 - a))));
+   int b = MathMax(0, MathMin(255, (int)MathRound(fb * a + bb * (1.0 - a))));
+   return (color)(r | (g << 8) | (b << 16));
+}
+string TVVisualPrefix(const int setup_id)
+{
+   return "TVS_" + IntegerToString(setup_id) + "_";
+}
+int TVVisualFindBySetupId(const int setup_id)
+{
+   for(int i = 0; i < g_tv_visual_cnt; i++)
+      if(g_tv_visuals[i].setup_id == setup_id)
+         return i;
+   return -1;
+}
+int TVVisualFilledMask(const STVTradeVisual &v)
+{
+   int mask = 0;
    for(int i = 0; i < 5; i++)
-   {
-      DrawLine(pf + IntegerToString(i), st, g_signals[idx].entry_levels[i], et, g_signals[idx].entry_levels[i], lc, inp_level_line_width);
-      if(inp_show_level_labels) DrawLabel(pf + "L" + IntegerToString(i), st, g_signals[idx].entry_levels[i], IntegerToString(i + 1) + "x", lc);
-   }
-   pf = "TGT_" + IntegerToString(idx) + "_";
+      if(v.filled[i]) mask |= (1 << i);
+   return mask;
+}
+int TVVisualFilledCount(const STVTradeVisual &v)
+{
+   int cnt = 0;
    for(int i = 0; i < 5; i++)
+      if(v.filled[i]) cnt++;
+   return cnt;
+}
+void TVUpsertTrendLine(const string name, const datetime t1, const double p1,
+                       const datetime t2, const double p2, const color clr,
+                       const int width, const ENUM_LINE_STYLE style, const bool back)
+{
+   if(ObjectFind(0, name) < 0)
    {
-      DrawLine(pf + IntegerToString(i), st, g_signals[idx].target_levels[i], et, g_signals[idx].target_levels[i], inp_target_color, 1, STYLE_DOT);
-      if(inp_show_target_labels) DrawLabel(pf + "T" + IntegerToString(i), st, g_signals[idx].target_levels[i], "TP" + IntegerToString(i + 1), inp_target_color);
+      if(!ObjectCreate(0, name, OBJ_TREND, 0, t1, p1, t2, p2)) return;
+      ObjectSetInteger(0, name, OBJPROP_RAY_LEFT, false);
+      ObjectSetInteger(0, name, OBJPROP_RAY_RIGHT, false);
+      ObjectSetInteger(0, name, OBJPROP_SELECTABLE, false);
+      ObjectSetInteger(0, name, OBJPROP_HIDDEN, true);
    }
-   if(inp_show_breakeven_levels)
+   else
    {
-      pf = "BE_" + IntegerToString(idx) + "_";
-      for(int i = 0; i < 4; i++)
+      ObjectMove(0, name, 0, t1, p1);
+      ObjectMove(0, name, 1, t2, p2);
+   }
+   ObjectSetInteger(0, name, OBJPROP_COLOR, clr);
+   ObjectSetInteger(0, name, OBJPROP_WIDTH, width);
+   ObjectSetInteger(0, name, OBJPROP_STYLE, style);
+   ObjectSetInteger(0, name, OBJPROP_BACK, back);
+}
+void TVUpsertText(const string name, const datetime t, const double p,
+                  const string txt, const color clr, const ENUM_ANCHOR_POINT anchor,
+                  const string font_name, const int font_size)
+{
+   if(ObjectFind(0, name) < 0)
+   {
+      if(!ObjectCreate(0, name, OBJ_TEXT, 0, t, p)) return;
+      ObjectSetInteger(0, name, OBJPROP_SELECTABLE, false);
+      ObjectSetInteger(0, name, OBJPROP_HIDDEN, true);
+      ObjectSetInteger(0, name, OBJPROP_BACK, false);
+   }
+   else
+   {
+      ObjectMove(0, name, 0, t, p);
+   }
+   ObjectSetString(0, name, OBJPROP_TEXT, txt);
+   ObjectSetInteger(0, name, OBJPROP_COLOR, clr);
+   ObjectSetInteger(0, name, OBJPROP_ANCHOR, anchor);
+   ObjectSetString(0, name, OBJPROP_FONT, font_name);
+   ObjectSetInteger(0, name, OBJPROP_FONTSIZE, font_size);
+}
+void TVDeleteVisualObjects(const int setup_id)
+{
+   if(!TVVisualShouldDraw()) return;
+   ObjectsDeleteAll(0, TVVisualPrefix(setup_id));
+}
+void TVVisualPruneHistory()
+{
+   int keep = MathMax(1, inp_signals_to_display);
+   while(g_tv_visual_cnt > keep)
+   {
+      int evict = -1;
+      for(int i = 0; i < g_tv_visual_cnt; i++)
       {
-         DrawLine(pf + IntegerToString(i), st, g_signals[idx].break_even_levels[i], et, g_signals[idx].break_even_levels[i], inp_breakeven_color, 1, STYLE_DOT);
-         DrawLabel(pf + "L" + IntegerToString(i), st, g_signals[idx].break_even_levels[i], "BE" + IntegerToString(i + 2), inp_breakeven_color);
+         if(!g_tv_visuals[i].is_live)
+         {
+            evict = i;
+            break;
+         }
+      }
+      if(evict < 0) break; // Never evict an open live position
+      TVDeleteVisualObjects(g_tv_visuals[evict].setup_id);
+      for(int i = evict; i < g_tv_visual_cnt - 1; i++)
+         g_tv_visuals[i] = g_tv_visuals[i + 1];
+      g_tv_visual_cnt--;
+      ArrayResize(g_tv_visuals, g_tv_visual_cnt);
+   }
+}
+void TVVisualRenderOne(const int vidx, const bool force = false)
+{
+   if(!TVVisualShouldDraw()) return;
+   if(vidx < 0 || vidx >= g_tv_visual_cnt) return;
+   STVTradeVisual v = g_tv_visuals[vidx];
+   if(v.start_time <= 0) return;
+   int mask = TVVisualFilledMask(v);
+   int sec = MathMax(1, PeriodSeconds());
+   datetime t1 = v.start_time;
+   datetime t2 = (v.end_time > t1) ? v.end_time : (t1 + sec);
+   if(!force && v.has_drawn &&
+      v.last_drawn_end == t2 &&
+      v.last_filled_mask == mask &&
+      MathAbs(v.last_drawn_tp - v.active_target) < (_Point * 0.1) &&
+      MathAbs(v.last_drawn_avg - v.avg_price) < (_Point * 0.1) &&
+      v.last_drawn_live == v.is_live)
+      return;
+   string pf = TVVisualPrefix(v.setup_id);
+   color bg = TVGetChartBgColor();
+   color leg_color = v.is_bullish ? inp_bullish_color : inp_bearish_color;
+   color unfilled_line_clr = TVBlendColor(leg_color, bg, 0.35);
+   color unfilled_lbl_clr  = TVBlendColor(leg_color, bg, 0.50);
+   color rf_dim_clr        = TVBlendColor(inp_breakeven_color, bg, 0.55);
+   color tgt_dim_clr       = TVBlendColor(inp_target_color, bg, 0.55);
+   int lw = MathMax(1, inp_level_line_width);
+   // 1. Entry levels 1x..5x (solid bright if filled, dotted muted if pending)
+   for(int i = 0; i < 5; i++)
+   {
+      double lvl = v.levels[i];
+      if(lvl <= 0.0) continue;
+      bool is_f = v.filled[i];
+      color lclr = is_f ? leg_color : unfilled_line_clr;
+      ENUM_LINE_STYLE lst = is_f ? STYLE_SOLID : STYLE_DOT;
+      TVUpsertTrendLine(pf + "L" + IntegerToString(i), t1, lvl, t2, lvl, lclr, lw, lst, false);
+      string lbl_name = pf + "LL" + IntegerToString(i);
+      if(inp_show_level_labels)
+      {
+         string tag = IntegerToString(i + 1) + ShortToString(0x00D7) + " " +
+                      ShortToString((ushort)(is_f ? 0x25CF : 0x25CB)) + " ";
+         TVUpsertText(lbl_name, t1, lvl, tag, (is_f ? leg_color : unfilled_lbl_clr), ANCHOR_RIGHT, "Segoe UI", 8);
+      }
+      else if(ObjectFind(0, lbl_name) >= 0)
+         ObjectDelete(0, lbl_name);
+   }
+   // 2. Optional planned breakeven / R/F levels BE2..BE5 (off by default like Pine)
+   for(int i = 0; i < 4; i++)
+   {
+      string ln = pf + "BE" + IntegerToString(i);
+      string tn = pf + "BEL" + IntegerToString(i);
+      if(inp_show_breakeven_levels && v.break_evens[i] > 0.0)
+      {
+         TVUpsertTrendLine(ln, t1, v.break_evens[i], t2, v.break_evens[i], rf_dim_clr, 1, STYLE_DOT, true);
+         if(inp_show_target_labels)
+            TVUpsertText(tn, t1, v.break_evens[i], "BE" + IntegerToString(i + 2) + " ", rf_dim_clr, ANCHOR_RIGHT, "Segoe UI", 7);
+         else if(ObjectFind(0, tn) >= 0)
+            ObjectDelete(0, tn);
+      }
+      else
+      {
+         if(ObjectFind(0, ln) >= 0) ObjectDelete(0, ln);
+         if(ObjectFind(0, tn) >= 0) ObjectDelete(0, tn);
       }
    }
+   // 3. Optional planned targets T1..T5 (off by default like Pine)
+   for(int i = 0; i < 5; i++)
+   {
+      string ln = pf + "T" + IntegerToString(i);
+      string tn = pf + "TL" + IntegerToString(i);
+      if(inp_show_planned_targets && v.targets[i] > 0.0)
+      {
+         TVUpsertTrendLine(ln, t1, v.targets[i], t2, v.targets[i], tgt_dim_clr, 1, STYLE_DOT, true);
+         if(inp_show_target_labels)
+            TVUpsertText(tn, t1, v.targets[i], "T" + IntegerToString(i + 1) + " ", tgt_dim_clr, ANCHOR_RIGHT, "Segoe UI", 7);
+         else if(ObjectFind(0, tn) >= 0)
+            ObjectDelete(0, tn);
+      }
+      else
+      {
+         if(ObjectFind(0, ln) >= 0) ObjectDelete(0, ln);
+         if(ObjectFind(0, tn) >= 0) ObjectDelete(0, tn);
+      }
+   }
+   // 4. Live / last cyan Active TP line & right-edge label ("TP  ..." -> "TP last  ...")
+   string tp_ln = pf + "TP";
+   string tp_lb = pf + "TPL";
+   if(v.has_active_target && v.active_target > 0.0)
+   {
+      TVUpsertTrendLine(tp_ln, t1, v.active_target, t2, v.active_target, inp_active_tp_color, 2, STYLE_SOLID, false);
+      string tp_txt = (v.is_live ? " TP  " : " TP last  ") + DoubleToString(v.active_target, _Digits);
+      TVUpsertText(tp_lb, t2 + sec, v.active_target, tp_txt, inp_active_tp_color, ANCHOR_LEFT, "Segoe UI Bold", 8);
+   }
+   else
+   {
+      if(ObjectFind(0, tp_ln) >= 0) ObjectDelete(0, tp_ln);
+      if(ObjectFind(0, tp_lb) >= 0) ObjectDelete(0, tp_lb);
+   }
+   g_tv_visuals[vidx].last_drawn_end   = t2;
+   g_tv_visuals[vidx].last_filled_mask = mask;
+   g_tv_visuals[vidx].last_drawn_tp    = v.active_target;
+   g_tv_visuals[vidx].last_drawn_avg   = v.avg_price;
+   g_tv_visuals[vidx].last_drawn_live  = v.is_live;
+   g_tv_visuals[vidx].has_drawn        = true;
+}
+ENUM_BASE_CORNER TVPanelBaseCorner()
+{
+   switch(inp_panel_corner)
+   {
+      case TV_PANEL_BOTTOM_RIGHT: return CORNER_RIGHT_LOWER;
+      case TV_PANEL_TOP_LEFT:     return CORNER_LEFT_UPPER;
+      case TV_PANEL_BOTTOM_LEFT:  return CORNER_LEFT_LOWER;
+      default:                    return CORNER_RIGHT_UPPER;
+   }
+}
+void TVPanelSetRect(const string name, const ENUM_BASE_CORNER corner,
+                    const int x, const int y, const int w, const int h,
+                    const color bg, const color border)
+{
+   if(ObjectFind(0, name) < 0)
+   {
+      if(!ObjectCreate(0, name, OBJ_RECTANGLE_LABEL, 0, 0, 0)) return;
+      ObjectSetInteger(0, name, OBJPROP_SELECTABLE, false);
+      ObjectSetInteger(0, name, OBJPROP_HIDDEN, true);
+      ObjectSetInteger(0, name, OBJPROP_BACK, false);
+   }
+   ObjectSetInteger(0, name, OBJPROP_CORNER, corner);
+   ObjectSetInteger(0, name, OBJPROP_XDISTANCE, x);
+   ObjectSetInteger(0, name, OBJPROP_YDISTANCE, y);
+   ObjectSetInteger(0, name, OBJPROP_XSIZE, w);
+   ObjectSetInteger(0, name, OBJPROP_YSIZE, h);
+   ObjectSetInteger(0, name, OBJPROP_BGCOLOR, bg);
+   ObjectSetInteger(0, name, OBJPROP_COLOR, border);
+   ObjectSetInteger(0, name, OBJPROP_BORDER_TYPE, BORDER_FLAT);
+   ObjectSetInteger(0, name, OBJPROP_WIDTH, 1);
+}
+void TVPanelSetCell(const string name, const ENUM_BASE_CORNER corner,
+                    const ENUM_ANCHOR_POINT anchor, const int x, const int y,
+                    const string txt, const color clr, const string font_name, const int font_size)
+{
+   if(ObjectFind(0, name) < 0)
+   {
+      if(!ObjectCreate(0, name, OBJ_LABEL, 0, 0, 0)) return;
+      ObjectSetInteger(0, name, OBJPROP_SELECTABLE, false);
+      ObjectSetInteger(0, name, OBJPROP_HIDDEN, true);
+      ObjectSetInteger(0, name, OBJPROP_BACK, false);
+   }
+   ObjectSetInteger(0, name, OBJPROP_CORNER, corner);
+   ObjectSetInteger(0, name, OBJPROP_ANCHOR, anchor);
+   ObjectSetInteger(0, name, OBJPROP_XDISTANCE, x);
+   ObjectSetInteger(0, name, OBJPROP_YDISTANCE, y);
+   ObjectSetString(0, name, OBJPROP_TEXT, txt);
+   ObjectSetInteger(0, name, OBJPROP_COLOR, clr);
+   ObjectSetString(0, name, OBJPROP_FONT, font_name);
+   ObjectSetInteger(0, name, OBJPROP_FONTSIZE, font_size);
+}
+void TVPanelDrawBox(const int slot, const bool has_data, const STVTradeVisual &v)
+{
+   const ENUM_BASE_CORNER corner = TVPanelBaseCorner();
+   const bool is_right  = (corner == CORNER_RIGHT_UPPER || corner == CORNER_RIGHT_LOWER);
+   const bool is_bottom = (corner == CORNER_RIGHT_LOWER || corner == CORNER_LEFT_LOWER);
+   const color panel_bg    = C'20,28,36';
+   const color panel_frame = C'54,69,82';
+   const color muted_txt   = C'135,156,173';
+   const color body_txt    = C'231,239,244';
+   const color tp_txt      = C'100,222,205';
+   const color long_txt    = C'74,210,169';
+   const color short_txt   = C'255,128,135';
+   const int panel_w = 216;
+   const int row_h   = 18;
+   const int pad_x   = 14;
+   const int pad_y   = 18;
+   const int panel_h = has_data ? (row_h * 10 + 14) : (row_h * 2 + 14);
+   const int stack_stride = row_h * 10 + 22;
+   const int base_y = pad_y + slot * stack_stride;
+   const int rect_x = is_right ? (pad_x + panel_w) : pad_x;
+   const int rect_y = is_bottom ? (base_y + panel_h) : base_y;
+   // Column X coordinates inside [left_edge .. right_edge] of the panel
+   const int c0_x = is_right ? (pad_x + panel_w - 8)  : (pad_x + 8);
+   const int c1_x = is_right ? (pad_x + panel_w - 80) : (pad_x + 80);
+   const int c2_x = is_right ? (pad_x + 8)            : (pad_x + panel_w - 8);
+   string pf = "TVP_" + IntegerToString(slot) + "_";
+   TVPanelSetRect(pf + "BG", corner, rect_x, rect_y, panel_w, panel_h, panel_bg, panel_frame);
+   if(!has_data)
+   {
+      int y0 = is_bottom ? (base_y + panel_h - 7) : (base_y + 7);
+      int y1 = is_bottom ? (base_y + panel_h - 7 - row_h) : (base_y + 7 + row_h);
+      TVPanelSetCell(pf + "R0C0", corner, ANCHOR_LEFT_UPPER,  c0_x, y0, "POSITION", muted_txt, "Segoe UI", 8);
+      TVPanelSetCell(pf + "R0C1", corner, ANCHOR_LEFT_UPPER,  c1_x, y0, "WAITING",  muted_txt, "Segoe UI Bold", 8);
+      TVPanelSetCell(pf + "R1C0", corner, ANCHOR_LEFT_UPPER,  c0_x, y1, "No filled position", muted_txt, "Segoe UI", 8);
+      return;
+   }
+   color side_clr = v.is_bullish ? long_txt : short_txt;
+   string side_str = v.is_bullish ? "LONG" : "SHORT";
+   string state_str = v.is_live ? "LIVE" : "CLOSED";
+   color state_clr = v.is_live ? tp_txt : muted_txt;
+   double ref_stop = (inp_reference_emergency_stop_dollars > 0.0)
+                     ? inp_reference_emergency_stop_dollars : inp_max_loss_dollars;
+   int y_rows[10];
+   for(int r = 0; r < 10; r++)
+      y_rows[r] = is_bottom ? (base_y + panel_h - 7 - r * row_h) : (base_y + 7 + r * row_h);
+   // Row 0: POSITION | LONG/SHORT | LIVE/CLOSED
+   TVPanelSetCell(pf + "R0C0", corner, ANCHOR_LEFT_UPPER,  c0_x, y_rows[0], "POSITION", muted_txt, "Segoe UI", 8);
+   TVPanelSetCell(pf + "R0C1", corner, ANCHOR_LEFT_UPPER,  c1_x, y_rows[0], side_str,   side_clr,  "Segoe UI Bold", 8);
+   TVPanelSetCell(pf + "R0C2", corner, ANCHOR_RIGHT_UPPER, c2_x, y_rows[0], state_str,  state_clr, "Segoe UI Bold", 8);
+   // Row 1: AVG | avg_price
+   string avg_str = (v.avg_price > 0.0) ? DoubleToString(v.avg_price, _Digits) : "-";
+   TVPanelSetCell(pf + "R1C0", corner, ANCHOR_LEFT_UPPER,  c0_x, y_rows[1], "AVG",      muted_txt, "Segoe UI", 8);
+   TVPanelSetCell(pf + "R1C1", corner, ANCHOR_LEFT_UPPER,  c1_x, y_rows[1], avg_str,    body_txt,  "Consolas", 8);
+   // Rows 2..6: 1x..5x | level | ● / ○
+   for(int i = 0; i < 5; i++)
+   {
+      int r = i + 2;
+      bool is_f = v.filled[i];
+      string step_lbl = IntegerToString(i + 1) + ShortToString(0x00D7);
+      string px_lbl   = (v.levels[i] > 0.0) ? DoubleToString(v.levels[i], _Digits) : "-";
+      string dot_lbl  = ShortToString((ushort)(is_f ? 0x25CF : 0x25CB));
+      TVPanelSetCell(pf + "R" + IntegerToString(r) + "C0", corner, ANCHOR_LEFT_UPPER,  c0_x, y_rows[r], step_lbl, (is_f ? side_clr : muted_txt), "Segoe UI", 8);
+      TVPanelSetCell(pf + "R" + IntegerToString(r) + "C1", corner, ANCHOR_LEFT_UPPER,  c1_x, y_rows[r], px_lbl,   body_txt,                      "Consolas", 8);
+      TVPanelSetCell(pf + "R" + IntegerToString(r) + "C2", corner, ANCHOR_RIGHT_UPPER, c2_x, y_rows[r], dot_lbl,  (is_f ? tp_txt : muted_txt),   "Segoe UI", 8);
+   }
+   // Row 7: TP | active_target
+   string tp_val = (v.has_active_target && v.active_target > 0.0) ? DoubleToString(v.active_target, _Digits) : "-";
+   TVPanelSetCell(pf + "R7C0", corner, ANCHOR_LEFT_UPPER, c0_x, y_rows[7], "TP",     tp_txt, "Segoe UI Bold", 8);
+   TVPanelSetCell(pf + "R7C1", corner, ANCHOR_LEFT_UPPER, c1_x, y_rows[7], tp_val,   tp_txt, "Consolas", 8);
+   // Row 8: FILLED | X/5
+   TVPanelSetCell(pf + "R8C0", corner, ANCHOR_LEFT_UPPER, c0_x, y_rows[8], "FILLED", muted_txt, "Segoe UI", 8);
+   TVPanelSetCell(pf + "R8C1", corner, ANCHOR_LEFT_UPPER, c1_x, y_rows[8], IntegerToString(TVVisualFilledCount(v)) + "/5", body_txt, "Consolas", 8);
+   // Row 9: STOP / NO STOP
+   if(ref_stop > 0.0)
+   {
+      TVPanelSetCell(pf + "R9C0", corner, ANCHOR_LEFT_UPPER, c0_x, y_rows[9], "STOP", side_clr, "Segoe UI Bold", 8);
+      TVPanelSetCell(pf + "R9C1", corner, ANCHOR_LEFT_UPPER, c1_x, y_rows[9], "-$" + DoubleToString(ref_stop, 0), side_clr, "Consolas", 8);
+   }
+   else
+   {
+      TVPanelSetCell(pf + "R9C0", corner, ANCHOR_LEFT_UPPER, c0_x, y_rows[9], "NO STOP", side_clr, "Segoe UI Bold", 8);
+   }
+}
+void TVVisualUpdatePanel(const bool force = false)
+{
+   if(!TVVisualShouldDraw()) return;
+   if(!inp_show_position_panel)
+   {
+      if(g_tv_panel_cache_key != "OFF")
+      {
+         ObjectsDeleteAll(0, "TVP_");
+         g_tv_panel_cache_key = "OFF";
+      }
+      return;
+   }
+   // Collect all currently live setups (supports concurrent BUY + SELL stacking)
+   int live_indices[4];
+   int live_cnt = 0;
+   for(int i = 0; i < g_tv_visual_cnt && live_cnt < 4; i++)
+      if(g_tv_visuals[i].is_live)
+         live_indices[live_cnt++] = i;
+   int last_closed_idx = -1;
+   if(live_cnt == 0 && inp_show_last_closed_panel)
+   {
+      for(int i = g_tv_visual_cnt - 1; i >= 0; i--)
+      {
+         if(!g_tv_visuals[i].is_live)
+         {
+            last_closed_idx = i;
+            break;
+         }
+      }
+   }
+   // Build compact cache key to avoid redundant UI object churn
+   string key = IntegerToString((int)inp_panel_corner) + "|";
+   if(live_cnt > 0)
+   {
+      for(int k = 0; k < live_cnt; k++)
+      {
+         int vi = live_indices[k];
+         key += "L:" + IntegerToString(g_tv_visuals[vi].setup_id) + ":" +
+                IntegerToString(TVVisualFilledMask(g_tv_visuals[vi])) + ":" +
+                DoubleToString(g_tv_visuals[vi].avg_price, _Digits) + ":" +
+                DoubleToString(g_tv_visuals[vi].active_target, _Digits) + ";";
+      }
+   }
+   else if(last_closed_idx >= 0)
+   {
+      key += "C:" + IntegerToString(g_tv_visuals[last_closed_idx].setup_id) + ":" +
+             IntegerToString(TVVisualFilledMask(g_tv_visuals[last_closed_idx])) + ":" +
+             DoubleToString(g_tv_visuals[last_closed_idx].avg_price, _Digits) + ":" +
+             DoubleToString(g_tv_visuals[last_closed_idx].active_target, _Digits);
+   }
+   else
+   {
+      key += "W";
+   }
+   if(!force && key == g_tv_panel_cache_key) return;
+   ObjectsDeleteAll(0, "TVP_");
+   if(live_cnt > 0)
+   {
+      for(int k = 0; k < live_cnt; k++)
+         TVPanelDrawBox(k, true, g_tv_visuals[live_indices[k]]);
+   }
+   else if(last_closed_idx >= 0)
+   {
+      TVPanelDrawBox(0, true, g_tv_visuals[last_closed_idx]);
+   }
+   else
+   {
+      STVTradeVisual empty_v;
+      ZeroMemory(empty_v);
+      TVPanelDrawBox(0, false, empty_v);
+   }
+   g_tv_panel_cache_key = key;
+}
+void TVVisualRegisterSetup(const int setup_idx, const double fill_price)
+{
+   if(!TVVisualShouldDraw()) return;
+   if(setup_idx < 0 || setup_idx >= g_setup_cnt) return;
+   int sid = g_setups[setup_idx].setup_id;
+   int vidx = TVVisualFindBySetupId(sid);
+   if(vidx < 0)
+   {
+      vidx = g_tv_visual_cnt;
+      g_tv_visual_cnt++;
+      ArrayResize(g_tv_visuals, g_tv_visual_cnt);
+      ZeroMemory(g_tv_visuals[vidx]);
+      g_tv_visuals[vidx].setup_id = sid;
+   }
+   datetime cur_bar = iTime(_Symbol, PERIOD_CURRENT, 0);
+   datetime st = cur_bar;
+   if(g_setups[setup_idx].step_times[0] > 0)
+   {
+      int sh = iBarShift(_Symbol, PERIOD_CURRENT, g_setups[setup_idx].step_times[0], false);
+      if(sh >= 0)
+      {
+         datetime bt = iTime(_Symbol, PERIOD_CURRENT, sh);
+         if(bt > 0) st = bt;
+      }
+   }
+   g_tv_visuals[vidx].is_bullish = g_setups[setup_idx].is_bullish;
+   g_tv_visuals[vidx].is_live    = true;
+   g_tv_visuals[vidx].start_time = st;
+   g_tv_visuals[vidx].end_time   = (cur_bar >= st) ? cur_bar : st;
+   for(int i = 0; i < 5; i++)
+   {
+      g_tv_visuals[vidx].levels[i]  = g_setups[setup_idx].stop_levels[i];
+      g_tv_visuals[vidx].targets[i] = g_setups[setup_idx].target_levels[i];
+      g_tv_visuals[vidx].filled[i]  = g_setups[setup_idx].reference_leg_filled[i];
+   }
+   for(int i = 0; i < 4; i++)
+      g_tv_visuals[vidx].break_evens[i] = g_setups[setup_idx].break_even_levels[i];
+   g_tv_visuals[vidx].avg_price = (fill_price > 0.0) ? fill_price : g_setups[setup_idx].stop_levels[0];
+   g_tv_visuals[vidx].has_drawn = false;
+   TVVisualPruneHistory();
+   vidx = TVVisualFindBySetupId(sid);
+   if(vidx >= 0) TVVisualRenderOne(vidx, true);
+   TVVisualUpdatePanel(true);
+}
+void TVVisualUpdateLiveSetup(const int setup_idx, const double avg_price,
+                             const double active_target, const bool has_target)
+{
+   if(!TVVisualShouldDraw()) return;
+   if(setup_idx < 0 || setup_idx >= g_setup_cnt || !g_setups[setup_idx].is_active) return;
+   int sid = g_setups[setup_idx].setup_id;
+   int vidx = TVVisualFindBySetupId(sid);
+   if(vidx < 0)
+   {
+      TVVisualRegisterSetup(setup_idx, (avg_price > 0.0) ? avg_price : g_setups[setup_idx].stop_levels[0]);
+      vidx = TVVisualFindBySetupId(sid);
+      if(vidx < 0) return;
+   }
+   datetime cur_bar = iTime(_Symbol, PERIOD_CURRENT, 0);
+   g_tv_visuals[vidx].is_live = true;
+   if(cur_bar >= g_tv_visuals[vidx].start_time)
+      g_tv_visuals[vidx].end_time = cur_bar;
+   for(int i = 0; i < 5; i++)
+      g_tv_visuals[vidx].filled[i] = g_setups[setup_idx].reference_leg_filled[i];
+   if(avg_price > 0.0)
+      g_tv_visuals[vidx].avg_price = avg_price;
+   g_tv_visuals[vidx].has_active_target = (has_target && active_target > 0.0);
+   if(g_tv_visuals[vidx].has_active_target)
+      g_tv_visuals[vidx].active_target = active_target;
+   TVVisualRenderOne(vidx, false);
+   TVVisualUpdatePanel(false);
+}
+void TVVisualFreezeSetup(const int setup_id, const int setup_idx = -1)
+{
+   if(!TVVisualShouldDraw()) return;
+   int vidx = TVVisualFindBySetupId(setup_id);
+   if(vidx < 0) return;
+   if(setup_idx >= 0 && setup_idx < g_setup_cnt && g_setups[setup_idx].setup_id == setup_id)
+   {
+      for(int i = 0; i < 5; i++)
+         g_tv_visuals[vidx].filled[i] = g_setups[setup_idx].reference_leg_filled[i];
+   }
+   datetime close_bar = iTime(_Symbol, PERIOD_CURRENT, 0);
+   g_tv_visuals[vidx].is_live = false;
+   if(close_bar >= g_tv_visuals[vidx].start_time)
+      g_tv_visuals[vidx].end_time = close_bar;
+   TVVisualRenderOne(vidx, true);
+   TVVisualPruneHistory();
+   TVVisualUpdatePanel(true);
+   ChartRedraw(0);
+}
+void TVVisualResetAll()
+{
+   ObjectsDeleteAll(0, "LVL_");
+   ObjectsDeleteAll(0, "TGT_");
+   ObjectsDeleteAll(0, "BE_");
+   ObjectsDeleteAll(0, "TVS_");
+   ObjectsDeleteAll(0, "TVP_");
+   ArrayFree(g_tv_visuals);
+   g_tv_visual_cnt = 0;
+   g_tv_panel_cache_key = "";
+}
+void DrawAllSignals()
+{
+   // Clean any legacy fixed-length objects and redraw active/recent TradingView-style visuals
+   ObjectsDeleteAll(0, "LVL_");
+   ObjectsDeleteAll(0, "TGT_");
+   ObjectsDeleteAll(0, "BE_");
+   for(int i = 0; i < g_tv_visual_cnt; i++)
+      TVVisualRenderOne(i, true);
+   TVVisualUpdatePanel(true);
 }
 void DrawLine(string name, datetime t1, double p1, datetime t2, double p2, color clr, int w, ENUM_LINE_STYLE st = STYLE_SOLID)
 {
@@ -47216,6 +47772,7 @@ void DrawLine(string name, datetime t1, double p1, datetime t2, double p2, color
    ObjectSetInteger(0, name, OBJPROP_COLOR, clr);
    ObjectSetInteger(0, name, OBJPROP_WIDTH, w);
    ObjectSetInteger(0, name, OBJPROP_STYLE, st);
+   ObjectSetInteger(0, name, OBJPROP_RAY_LEFT, false);
    ObjectSetInteger(0, name, OBJPROP_RAY_RIGHT, false);
    ObjectSetInteger(0, name, OBJPROP_BACK, true);
 }
