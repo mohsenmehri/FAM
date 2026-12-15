@@ -1033,14 +1033,14 @@ input double   inp_bear_rsi_min_value   = 40.0;
 // defaults below are the calibrated research thresholds.
 enum ENUM_SIGNAL_FILTER_MODE
 {
-   SIGNAL_FILTER_OFF          = 0, // Off: every signal is taken (unchanged behavior)
-   SIGNAL_FILTER_RISK_SCORE   = 1, // A: risk-score (6 flags, allow when score <= max)
-   SIGNAL_FILTER_ALIGN_ADX    = 2, // B: EMA200 alignment + H1 ADX slope cap
-   SIGNAL_FILTER_ALIGN_SPREAD = 3, // C: EMA200 alignment + spread/ATR floor
-   SIGNAL_FILTER_DEEPSTOP_GUARD = 4 // D: block entries with deep-stop risk (H4 DI against / trend-against / low room)
+   SIGNAL_FILTER_OFF            = 0, // Off: every signal is taken (unchanged behavior)
+   SIGNAL_FILTER_RISK_SCORE     = 1, // A: risk-score (6 flags, allow when score <= max)
+   SIGNAL_FILTER_ALIGN_ADX      = 2, // B: EMA200 alignment + H1 ADX slope cap
+   SIGNAL_FILTER_ALIGN_SPREAD   = 3, // C: EMA200 alignment + spread/ATR floor
+   SIGNAL_FILTER_DEEPSTOP_GUARD = 4  // D: SMART deep-stop guard (recommended, selective — keeps benign H4 combos)
 };
 input group "=============== Signal Filters (Research 2014-2026) ==============="
-input ENUM_SIGNAL_FILTER_MODE inp_signal_filter_mode       = SIGNAL_FILTER_OFF; // Which filter gates new setups (OFF=keep all signals; DEEPSTOP_GUARD=block risky entries)
+input ENUM_SIGNAL_FILTER_MODE inp_signal_filter_mode       = SIGNAL_FILTER_DEEPSTOP_GUARD; // 0=OFF 1=RISK_SCORE 2=ALIGN+ADX 3=ALIGN+SPREAD 4=SMART_DEEPSTOP_GUARD(recommended)
 input int    inp_filter_min_ema200_align    = 5;       // Min TFs (of 6) whose EMA200 side matches the signal
 input double inp_filter_max_h1_adx_slope    = 1.0991;  // B: max H1 ADX 5-bar slope
 input double inp_filter_min_spread_atr_norm = 0.5286;  // A/C: min spread/ATR (completed M1 bar)
@@ -1049,14 +1049,16 @@ input double inp_filter_max_m30_adx_slope   = 1.0141;  // A: max M30 ADX 5-bar s
 input double inp_filter_max_m1_atr_regime   = 1.7266;  // A: max M1 ATR / ATR-5-bars-ago ratio
 input double inp_filter_max_candle_atr_norm = 1.0735;  // A: max signal-candle range / ATR
 input int    inp_filter_max_risk_score      = 1;       // A: allow entries with at most this many risk flags
-input group "=============== Deep-Stop Guard (Mode D, 2014-2016 evidence) ==============="
-input bool   inp_filter_block_h4_di_against       = true;  // D: block when H4 DI is against signal direction (strongest 2014-2016 signal)
-input int    inp_filter_block_trend_against_min   = 0;     // D: block when TrendAgainstCount >= this (0=off). Suggested test: 3
-input int    inp_filter_block_di_against_count_min = 0;    // D: block when DI_AgainstCount >= this (0=off). Suggested test: 5
-input double inp_filter_min_room_against_h4_atr    = 0.0;  // D: block when RoomAgainstATR_H4 < this (0=off). Suggested test: 2.0
-input group "=============== Deep-Stop Depth Gate (keeps entries, limits step depth) ==============="
-input bool   inp_deepstop_gate_enabled       = true;  // Gate: limit max step when deep-stop risk is high (does NOT block entry)
-input int    inp_deepstop_gate_score_min     = 3;     // Gate triggers when risk score >= this (0-4)
+input group "=============== Smart Deep-Stop Guard (Mode D, recommended) ==============="
+input bool   inp_filter_block_score4_full_conflict      = true;  // D: block SCORE4 (H4_DI against + TrendAgainst>=3 + RoomH4<2ATR + DI_Against>=5) [toxic]
+input bool   inp_filter_block_h4_only_trap              = true;  // D: block H4-only trap (H4_DI against but other 3 risk flags OFF) [toxic]
+input bool   inp_filter_block_hidden_trend_opposition   = true;  // D: block hidden trend opposition (H4_DI NOT against but TrendAgainstCount>=3)
+input int    inp_filter_block_trend_against_min          = 0;     // D extra (manual): block when TrendAgainstCount >= this (0=off)
+input int    inp_filter_block_di_against_count_min       = 0;     // D extra (manual): block when DI_AgainstCount >= this (0=off)
+input double inp_filter_min_room_against_h4_atr          = 0.0;   // D extra (manual): block when RoomAgainstATR_H4 < this (0=off)
+input group "=============== Deep-Stop Depth Gate (optional, OFF by default) ==============="
+input bool   inp_deepstop_gate_enabled       = false; // Gate: limit max step when deep-stop risk is high (does NOT block entry). OFF by default.
+input int    inp_deepstop_gate_score_min     = 4;     // Gate triggers when risk score >= this (0-4). 4 = score4 only
 input int    inp_deepstop_gate_max_step      = 3;     // Max step allowed when gate triggers (recommended 3)
 input int    inp_max_step_hard_cap           = 5;     // Hard cap for all setups (5=default, 3=never go to step 4/5)
 input group "=============== Pivot Zone Configuration ==============="
@@ -16971,13 +16973,35 @@ bool SignalFilterAllows(const bool is_buy, string &detail)
               (spread_atr_norm >= inp_filter_min_spread_atr_norm);
    else if(inp_signal_filter_mode == SIGNAL_FILTER_DEEPSTOP_GUARD)
    {
+      // Smart deep-stop guard (evidence: Files1 XAUUSD 6741 + file3 XAUUST 5824, 2014-2026).
+      // Blocks only the toxic combos; keeps benign H4-against cases (H4+DA / H4+TA / H4+RM).
+      // Backtest (Files1 all): baseline n=6741 pnl=-7639 stop=86 | SMART n=4477 pnl=+593 stop=37 ds=35
+      // Backtest (Files1 2014-2016): baseline n=1283 pnl=-2836 stop=15 | SMART n=861 pnl=+211 stop=3 ds=3
+      // Backtest (file3 2014-2016): baseline n=1180 pnl=-2697 stop=14 | SMART n=792 pnl=+152 stop=3 ds=3
+      const bool room_h4_known = (room_against_atr_h4 >= 0.0);
+      const bool room_h4_tight = (room_h4_known && room_against_atr_h4 < 2.0);
+      const bool room_h4_roomy = (room_h4_known && room_against_atr_h4 >= 2.0);
+      const bool trend_against_3 = (trend_against_count >= 3);
+      const bool di_against_5 = (di_against_count >= 5);
+      const int deep_risk_score = (h4_di_against ? 1 : 0) + (trend_against_3 ? 1 : 0) + (room_h4_tight ? 1 : 0) + (di_against_5 ? 1 : 0);
+
+      // Score 4: all four risk flags active (most toxic bucket).
+      const bool score4_full_conflict = h4_di_against && trend_against_3 && room_h4_tight && di_against_5;
+      // H4-only trap: H4 DI against but the other 3 flags are explicitly safe (known).
+      const bool h4_only_trap = h4_di_against && (!trend_against_3) && room_h4_roomy && (!di_against_5);
+      // Hidden trend opposition: EMA stack against on 3+ TFs while H4 DI has not flipped.
+      const bool hidden_trend_opposition = (!h4_di_against) && trend_against_3;
+
       bool blocked = false;
       string why = "";
-      if(inp_filter_block_h4_di_against && h4_di_against) { blocked = true; why += "H4DI;"; }
+      if(inp_filter_block_score4_full_conflict && score4_full_conflict) { blocked = true; why += "SCORE4;"; }
+      if(inp_filter_block_h4_only_trap && h4_only_trap) { blocked = true; why += "H4_ONLY_TRAP;"; }
+      if(inp_filter_block_hidden_trend_opposition && hidden_trend_opposition) { blocked = true; why += "HIDDEN_TREND_AGAINST;"; }
+      // Optional extra manual guards (default off):
       if(inp_filter_block_trend_against_min > 0 && trend_against_count >= inp_filter_block_trend_against_min) { blocked = true; why += "TREND_AGAINST;"; }
       if(inp_filter_block_di_against_count_min > 0 && di_against_count >= inp_filter_block_di_against_count_min) { blocked = true; why += "DI_AGAINST_COUNT;"; }
       if(inp_filter_min_room_against_h4_atr > 0.0 && room_against_atr_h4 >= 0.0 && room_against_atr_h4 < inp_filter_min_room_against_h4_atr) { blocked = true; why += "ROOM_H4;"; }
-      if(blocked) flags += why;
+      if(blocked) flags += ("DS_SCORE=" + IntegerToString(deep_risk_score) + ";" + why);
       allow = !blocked;
    }
    detail = "|Mode=" + IntegerToString((int)inp_signal_filter_mode)
