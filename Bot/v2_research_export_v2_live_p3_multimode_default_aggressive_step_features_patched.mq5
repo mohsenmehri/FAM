@@ -813,7 +813,7 @@ input ENUM_S2B_FU_RUN_MODE inp_s2b_fu_run_mode = FU_DISABLED;
 input group "=============== Stage 2B StopFlag Phase B ==============="
 input bool inp_s2b_phase_b_threshold_only = false;
 input group "=============== EMA200 Counter Target (Optional) ==============="
-input bool inp_use_ema200_counter_step12_target = true; // NEW: counter-to-M1-EMA200 target for step<=2 (LONG below EMA200 or SHORT above EMA200 => TP=fixed EMA200 at entry). Step>=3 uses normal formula.
+input bool inp_use_ema200_counter_step12_target = true; // Counter-to-M1-EMA200 target for step<=2 (LONG below EMA200 or SHORT above EMA200 => TP follows live M1 EMA200). Step>=3 uses normal formula.
 enum ENUM_REFERENCE_MA_MODE { REF_MA_IGNORE, REF_MA_TREND };
 enum ENUM_REFERENCE_RSI_SOURCE
 {
@@ -16077,10 +16077,10 @@ bool ReferenceActiveTarget(const bool bullish, const int step, const double plan
    double net_be = 0.0;
    if(step < 1 || step > 5 || !ReferenceNetBreakEven(bullish, average, net_be)) return false;
    // Counter-to-M1-EMA200 target (user rule): when LONG is below EMA200 or SHORT is above EMA200
-   // and max step reached is <= 2, use fixed EMA200(at entry) as TP. Step >= 3 uses normal formula.
+   // and step <= 2, track live M1 EMA200 as TP (clamped by net_be). Step >= 3 uses normal formula.
    if(ema200_counter_fixed_target > 0.0 && step <= 2)
    {
-      double ema_tp = ema200_counter_fixed_target;
+      double ema_tp = ReferenceRoundToTick(ema200_counter_fixed_target);
       if(bullish) target = MathMax(ema_tp, net_be); // at least net BE; prefer EMA200 when higher
       else        target = MathMin(ema_tp, net_be); // at least net BE; prefer EMA200 when lower
       // Safety: if result ended up on wrong side of average, fall back to net BE.
@@ -17853,7 +17853,10 @@ void RecordPositionOpenBySetup(int setup_idx,
       bool counter_long  = g_setups[setup_idx].is_bullish && !g_setups[setup_idx].is_above_ema200;
       bool counter_short = (!g_setups[setup_idx].is_bullish) && g_setups[setup_idx].is_above_ema200;
       if(counter_long || counter_short)
-         ema200_counter_fixed_target = g_setups[setup_idx].ema200_at_entry;
+      {
+         double live_ema200 = g_tf[0].GetBufferValue(g_tf[0].buffer_ema_200, 1);
+         ema200_counter_fixed_target = (live_ema200 > 0.0) ? live_ema200 : g_setups[setup_idx].ema200_at_entry;
+      }
    }
    ReferenceActiveTarget(rec.is_buy, step_no, planned, rec.actual_basket_be, rec.current_target_price, ema200_counter_fixed_target);
    rec.recovery_to_current_target_points = PO_RecoveryPoints(rec.is_buy, fill_price, rec.current_target_price);
@@ -42715,6 +42718,22 @@ bool ReferenceModificationOK(const bool sent)
    uint result = g_trade.ResultRetcode();
    return sent && (result == TRADE_RETCODE_DONE || result == TRADE_RETCODE_NO_CHANGES);
 }
+bool ReferenceAllPositionsHaveTP(const int idx)
+{
+   string comment = BuildComment(g_setups[idx].setup_id);
+   int found = 0;
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+   {
+      ulong ticket = PositionGetTicket(i);
+      if(ticket == 0 || !PositionSelectByTicket(ticket)) continue;
+      if(PositionGetString(POSITION_SYMBOL) != _Symbol ||
+         PositionGetInteger(POSITION_MAGIC) != (long)inp_magic_number ||
+         PositionGetString(POSITION_COMMENT) != comment) continue;
+      found++;
+      if(PositionGetDouble(POSITION_TP) <= 0.0) return false;
+   }
+   return found > 0;
+}
 // Equivalent of strategy.exit(..., limit=target): a common broker-side TP
 // on every matching position, retaining any explicitly configured SL. Never
 // use iHigh/iLow, a past touch or a floating-P&L test to send a market exit.
@@ -42906,20 +42925,60 @@ void ManageReferenceSetup(const int idx)
    int step = g_setups[idx].current_step;
    if(step < 1 || step > 5) return;
    double average = 0.0, target = 0.0;
-   double ema200_counter_fixed_target = 0.0;
+   double ema200_counter_target = 0.0;
    if(inp_use_ema200_counter_step12_target && step <= 2 && g_setups[idx].ema200_at_entry > 0.0)
    {
       bool counter_long  = g_setups[idx].is_bullish && !g_setups[idx].is_above_ema200;
       bool counter_short = (!g_setups[idx].is_bullish) && g_setups[idx].is_above_ema200;
       if(counter_long || counter_short)
-         ema200_counter_fixed_target = g_setups[idx].ema200_at_entry;
+      {
+         double live_ema200 = g_tf[0].GetBufferValue(g_tf[0].buffer_ema_200, 1);
+         ema200_counter_target = (live_ema200 > 0.0) ? live_ema200 : g_setups[idx].ema200_at_entry;
+      }
    }
    bool ready = ReferenceBasketAverage(idx, average) &&
-      ReferenceActiveTarget(g_setups[idx].is_bullish, step, g_setups[idx].target_levels[step-1], average, target, ema200_counter_fixed_target);
-   // A missing estimate cancels stale exits. A rejected broker TP is not a
-   // fill either. By default pause pending legs until the TP can be applied.
-   bool positions_ok = ReferenceSetPositionTargets(idx, target);
-   bool pending_ok = ReferenceSetPendingTargets(idx, target);
+      ReferenceActiveTarget(g_setups[idx].is_bullish, step, g_setups[idx].target_levels[step-1], average, target, ema200_counter_target);
+   bool positions_ok = false, pending_ok = false;
+   if(ready && ema200_counter_target > 0.0)
+   {
+      double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+      double ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+      bool ema_hit = g_setups[idx].is_bullish
+                     ? (bid > 0.0 && bid >= target)
+                     : (ask > 0.0 && ask <= target);
+      if(ema_hit)
+      {
+         Print("EMA200_DYNAMIC_TARGET_HIT|Setup=", g_setups[idx].setup_id,
+               "|Side=", (g_setups[idx].is_bullish ? "BUY" : "SELL"),
+               "|Step=", step, "|Target=", DoubleToString(target, _Digits),
+               "|Price=", DoubleToString(g_setups[idx].is_bullish ? bid : ask, _Digits));
+         g_setups[idx].hit_ema200 = true;
+         CloseSetupWithReason(idx, "EMA200");
+         return;
+      }
+      double min_stop = (double)SymbolInfoInteger(_Symbol, SYMBOL_TRADE_STOPS_LEVEL) * _Point;
+      bool too_close = (min_stop > 0.0) &&
+                       (g_setups[idx].is_bullish
+                        ? (bid > 0.0 && (target - bid) <= min_stop)
+                        : (ask > 0.0 && (ask - target) <= min_stop));
+      if(too_close && ReferenceAllPositionsHaveTP(idx))
+      {
+         positions_ok = true;
+         pending_ok = true;
+      }
+      else
+      {
+         positions_ok = ReferenceSetPositionTargets(idx, target);
+         pending_ok = ReferenceSetPendingTargets(idx, target);
+      }
+   }
+   else
+   {
+      // A missing estimate cancels stale exits. A rejected broker TP is not a
+      // fill either. By default pause pending legs until the TP can be applied.
+      positions_ok = ReferenceSetPositionTargets(idx, target);
+      pending_ok = ReferenceSetPendingTargets(idx, target);
+   }
    if(inp_reference_pause_entries_without_target && (!ready || !positions_ok || !pending_ok))
       changed = CancelReferencePendingOrders(idx) || changed;
    else
