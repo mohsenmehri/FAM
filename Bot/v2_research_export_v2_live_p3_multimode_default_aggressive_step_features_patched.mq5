@@ -12879,6 +12879,9 @@ CTrade               g_trade;
 STimeframeData       g_tf[TF_COUNT];
 SStepData            g_step[5];
 CSetupTracker        g_setups[];
+SEntrySnapshot       g_setup_entry_snapshots[MAX_SETUPS];
+bool                 g_setup_has_entry_snapshot[MAX_SETUPS];
+string               g_setup_signal_source[MAX_SETUPS];
 CSignalData          g_signals[];
 CPivotPoint          g_pivots[];
 CPivotPoint          g_bull_pivots[3], g_bear_pivots[3];
@@ -15318,7 +15321,12 @@ void DeleteBackups(int id)
 void SaveAllSetups()
 {
    for(int i = 0; i < g_setup_cnt; i++)
-      if(g_setups[i].is_active) { SaveSetupBackup(i); SaveStepBackup(g_setups[i].current_step); }
+      if(g_setups[i].is_active)
+      {
+         g_current_setup_id = g_setups[i].setup_id;
+         SaveSetupBackup(i);
+         SaveStepBackup(g_setups[i].current_step);
+      }
 }
 //|LOAD SETUP BACKUP - ENHANCED|
 bool LoadSetupBackup(string fn, int &idx)
@@ -15557,6 +15565,12 @@ bool LoadSetupBackup(string fn, int &idx)
    g_setups[idx] = temp;
    g_setups[idx].is_active = true;
    g_setups[idx].external_close_handled = false;
+   if(idx >= 0 && idx < MAX_SETUPS)
+   {
+      g_setup_entry_snapshots[idx].Reset();
+      g_setup_has_entry_snapshot[idx] = false;
+      g_setup_signal_source[idx] = "";
+   }
    g_current_setup_id = temp.setup_id;
    Print("Restored Setup #", temp.setup_id, "| Step:", temp.current_step, "| ",
          temp.is_bullish ? "LONG" : "SHORT");
@@ -16390,24 +16404,57 @@ void ReferenceDrawPattern(const bool bullish, const SReferencePattern &pattern)
    if(bullish) ReferenceTrackPattern(g_ref_drawn_bull, base);
    else        ReferenceTrackPattern(g_ref_drawn_bear, base);
 }
-bool ReferenceCanOpenNewSetup(string &reason)
+bool ReferenceCommentBelongsToActiveSetup(const string comment, const bool expected_bullish)
+{
+   for(int i = 0; i < g_setup_cnt; i++)
+   {
+      if(!g_setups[i].is_active || g_setups[i].is_bullish != expected_bullish) continue;
+      if(comment == BuildComment(g_setups[i].setup_id)) return true;
+   }
+   return false;
+}
+bool ReferenceCanOpenNewSetup(const bool bullish, string &reason)
 {
    reason = "";
-   if(CountActiveSetups() > 0) { reason = "SETUP_ACTIVE"; return false; }
    bool hedging = AccountInfoInteger(ACCOUNT_MARGIN_MODE) == ACCOUNT_MARGIN_MODE_RETAIL_HEDGING;
+   for(int i = 0; i < g_setup_cnt; i++)
+   {
+      if(!g_setups[i].is_active) continue;
+      // While a setup is open, never open another setup in the same direction.
+      if(g_setups[i].is_bullish == bullish)
+         { reason = "SAME_DIRECTION_SETUP_ACTIVE"; return false; }
+      // Opposite-direction concurrent setup requires a hedging account.
+      if(!hedging)
+         { reason = "NETTING_ACCOUNT"; return false; }
+   }
    for(int i = 0; i < PositionsTotal(); i++)
    {
       if(PositionGetTicket(i) == 0 || PositionGetString(POSITION_SYMBOL) != _Symbol) continue;
-      // Netting accounts cannot isolate a second strategy on this symbol.
+      // Netting accounts cannot isolate a second strategy or opposite side on this symbol.
       if(!hedging) { reason = "NETTING_ACCOUNT"; return false; }
-      if(PositionGetInteger(POSITION_MAGIC) == (long)inp_magic_number)
+      if(PositionGetInteger(POSITION_MAGIC) != (long)inp_magic_number) continue;
+      bool pos_bullish = (PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY);
+      if(pos_bullish == bullish)
+         { reason = "SAME_DIRECTION_POSITION_OPEN"; return false; }
+      if(!ReferenceCommentBelongsToActiveSetup(PositionGetString(POSITION_COMMENT), pos_bullish))
          { reason = "OWN_POSITION_NO_ACTIVE_SETUP"; return false; }
    }
    for(int i = 0; i < OrdersTotal(); i++)
    {
       if(OrderGetTicket(i) == 0 || OrderGetString(ORDER_SYMBOL) != _Symbol) continue;
       if(!hedging) { reason = "NETTING_ACCOUNT"; return false; }
-      if(OrderGetInteger(ORDER_MAGIC) == (long)inp_magic_number)
+      if(OrderGetInteger(ORDER_MAGIC) != (long)inp_magic_number) continue;
+      ENUM_ORDER_TYPE otype = (ENUM_ORDER_TYPE)OrderGetInteger(ORDER_TYPE);
+      bool is_buy_order  = (otype == ORDER_TYPE_BUY || otype == ORDER_TYPE_BUY_LIMIT ||
+                            otype == ORDER_TYPE_BUY_STOP || otype == ORDER_TYPE_BUY_STOP_LIMIT);
+      bool is_sell_order = (otype == ORDER_TYPE_SELL || otype == ORDER_TYPE_SELL_LIMIT ||
+                            otype == ORDER_TYPE_SELL_STOP || otype == ORDER_TYPE_SELL_STOP_LIMIT);
+      if(!is_buy_order && !is_sell_order)
+         { reason = "OWN_ORDER_NO_ACTIVE_SETUP"; return false; }
+      bool ord_bullish = is_buy_order;
+      if(ord_bullish == bullish)
+         { reason = "SAME_DIRECTION_ORDER_OPEN"; return false; }
+      if(!ReferenceCommentBelongsToActiveSetup(OrderGetString(ORDER_COMMENT), ord_bullish))
          { reason = "OWN_ORDER_NO_ACTIVE_SETUP"; return false; }
    }
    return true;
@@ -16431,7 +16478,7 @@ void ReferenceHandleSignal(const bool bullish, const SReferencePattern &pattern,
       return;
    }
    string gate_reason = "";
-   if(!ReferenceCanOpenNewSetup(gate_reason))
+   if(!ReferenceCanOpenNewSetup(bullish, gate_reason))
    {
       Print("DIVERGENCE_TXT_SIGNAL_BLOCKED|Reason=", gate_reason, "|Side=", bullish ? "BUY" : "SELL",
             gate_reason == "NETTING_ACCOUNT" ? "|Hint=HEDGING_ACCOUNT_REQUIRED" : "");
@@ -19388,6 +19435,13 @@ bool ReferenceSyncFirstFill(const int idx)
    g_setups[idx].step_prices[0] = price;
    g_setups[idx].is_above_ema200 = g_setups[idx].ema200_at_entry > 0.0 && price > g_setups[idx].ema200_at_entry;
    g_current_setup_id = id;
+   if(idx >= 0 && idx < MAX_SETUPS)
+   {
+      if(g_setup_has_entry_snapshot[idx])
+         g_current_snapshot = g_setup_entry_snapshots[idx];
+      if(g_setup_signal_source[idx] != "")
+         g_current_signal_source = g_setup_signal_source[idx];
+   }
    g_profile_stats[(int)TestProfile].step_entries[0]++;
    StoreSignal(g_setups[idx].signal_time, bullish, ladder.levels, ladder.break_evens, ladder.targets);
    if(!g_fast_mode_active && (!g_testing || g_visual)) DrawAllSignals();
@@ -19436,6 +19490,12 @@ bool CreateSetupWithPrediction(bool is_bull, double &ent[], double &be[], double
    g_setups[idx].feat_signal_body_ratio = g_current_snapshot.signal_body_ratio;
    g_setups[idx].feat_ob_age_bars = g_current_snapshot.ob_age_bars;
    g_setups[idx].feat_ob_width_atr = g_current_snapshot.ob_width_atr;
+   if(idx >= 0 && idx < MAX_SETUPS)
+   {
+      g_setup_entry_snapshots[idx] = g_current_snapshot;
+      g_setup_has_entry_snapshot[idx] = true;
+      g_setup_signal_source[idx] = g_current_signal_source;
+   }
    g_current_setup_id = g_next_setup_id;
    g_pos_open_time = TimeCurrent();
    MqlDateTime dt; TimeToStruct(g_pos_open_time, dt);
@@ -21077,6 +21137,8 @@ void FinalizeSnapshot(int setup_idx, double profit, string close_evt)
 {
    if(setup_idx < 0 || setup_idx >= g_setup_cnt)
       return;
+   if(setup_idx < MAX_SETUPS && g_setup_has_entry_snapshot[setup_idx])
+      g_current_snapshot = g_setup_entry_snapshots[setup_idx];
    if(inp_s2b_stop_d2024_run_mode != STOP_D2024_DISABLED &&
       g_current_snapshot.entry_time >= StringToTime("2024.01.01"))
    {
@@ -21084,11 +21146,8 @@ void FinalizeSnapshot(int setup_idx, double profit, string close_evt)
       return;
    }
    int current_id = g_setups[setup_idx].setup_id;
-   if(g_snapshot_count > 0)
-   {
-      if(g_snapshots[g_snapshot_count - 1].setup_id == current_id)
-         return;
-   }
+   if(FindSnapshotIndexBySetupId(current_id) >= 0)
+      return;
    g_current_snapshot.actual_max_step = g_setups[setup_idx].max_step_reached;
    g_current_snapshot.final_profit    = profit;
    g_current_snapshot.hit_tp1         = g_setups[setup_idx].hit_tp1;
