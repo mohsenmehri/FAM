@@ -12945,6 +12945,27 @@ struct STVTradeVisual
 STVTradeVisual       g_tv_visuals[];
 int                  g_tv_visual_cnt = 0;
 string               g_tv_panel_cache_key = "";
+// Left Dashboard exact closed-trade net profit (after broker commission + fee + swap)
+struct SLastClosedTradeInfo
+{
+   bool     valid;
+   int      setup_id;
+   bool     is_bullish;
+   int      max_step;
+   string   reason;
+   double   gross_profit;
+   double   commission_fee;
+   double   swap;
+   double   net_profit;
+   datetime close_time;
+};
+SLastClosedTradeInfo g_last_closed_info;
+double               g_session_closed_gross = 0.0;
+double               g_session_closed_comm  = 0.0;
+double               g_session_closed_swap  = 0.0;
+double               g_session_closed_net   = 0.0;
+int                  g_session_closed_cnt   = 0;
+string               g_tv_left_cache_key    = "";
 CSignalData          g_signals[];
 CPivotPoint          g_pivots[];
 CPivotPoint          g_bull_pivots[3], g_bear_pivots[3];
@@ -14077,6 +14098,107 @@ double CalcHistProfit(int id, datetime from)
          return total;
    }
    return 0.0;
+}
+bool CalcHistProfitBreakdown(const int id, const datetime from,
+                             double &out_gross, double &out_comm_fee,
+                             double &out_swap, double &out_net)
+{
+   out_gross = 0.0;
+   out_comm_fee = 0.0;
+   out_swap = 0.0;
+   out_net = 0.0;
+   string cf = BuildComment(id);
+   for(int attempt = 0; attempt < 3; attempt++)
+   {
+      if(!HistorySelect(from - 86400, TimeCurrent() + 60))
+      {
+         if(attempt < 2 && !MQLInfoInteger(MQL_TESTER)) Sleep(200);
+         continue;
+      }
+      ulong pos_ids[];
+      int pos_count = 0;
+      int deals_total = HistoryDealsTotal();
+      for(int i = 0; i < deals_total; i++)
+      {
+         ulong ticket = HistoryDealGetTicket(i);
+         if(ticket == 0) continue;
+         string deal_comment = HistoryDealGetString(ticket, DEAL_COMMENT);
+         if(StringFind(deal_comment, cf) >= 0)
+         {
+            ulong pid = (ulong)HistoryDealGetInteger(ticket, DEAL_POSITION_ID);
+            if(pid == 0) continue;
+            bool found = false;
+            for(int p = 0; p < pos_count; p++)
+            {
+               if(pos_ids[p] == pid) { found = true; break; }
+            }
+            if(!found)
+            {
+               ArrayResize(pos_ids, pos_count + 1);
+               pos_ids[pos_count++] = pid;
+            }
+         }
+      }
+      if(pos_count == 0)
+      {
+         if(attempt < 2 && !MQLInfoInteger(MQL_TESTER)) Sleep(200);
+         continue;
+      }
+      double gross = 0.0, comm_fee = 0.0, swap = 0.0;
+      for(int i = 0; i < deals_total; i++)
+      {
+         ulong ticket = HistoryDealGetTicket(i);
+         if(ticket == 0) continue;
+         ulong deal_pid = (ulong)HistoryDealGetInteger(ticket, DEAL_POSITION_ID);
+         if(deal_pid == 0) continue;
+         bool belongs = false;
+         for(int p = 0; p < pos_count; p++)
+         {
+            if(pos_ids[p] == deal_pid) { belongs = true; break; }
+         }
+         if(!belongs) continue;
+         gross    += HistoryDealGetDouble(ticket, DEAL_PROFIT);
+         swap     += HistoryDealGetDouble(ticket, DEAL_SWAP);
+         comm_fee += HistoryDealGetDouble(ticket, DEAL_COMMISSION);
+         comm_fee += HistoryDealGetDouble(ticket, DEAL_FEE);
+      }
+      ArrayFree(pos_ids);
+      out_gross    = gross;
+      out_comm_fee = comm_fee;
+      out_swap     = swap;
+      out_net      = gross + comm_fee + swap;
+      return true;
+   }
+   return false;
+}
+void RecordLastClosedTradePnL(const int idx, const string reason, const double fallback_net)
+{
+   if(idx < 0 || idx >= g_setup_cnt) return;
+   double gross = fallback_net, comm_fee = 0.0, swap = 0.0, net = fallback_net;
+   if(!CalcHistProfitBreakdown(g_setups[idx].setup_id, g_setups[idx].created_time,
+                               gross, comm_fee, swap, net))
+   {
+      gross = fallback_net;
+      comm_fee = 0.0;
+      swap = 0.0;
+      net = fallback_net;
+   }
+   g_last_closed_info.valid          = true;
+   g_last_closed_info.setup_id       = g_setups[idx].setup_id;
+   g_last_closed_info.is_bullish     = g_setups[idx].is_bullish;
+   g_last_closed_info.max_step       = g_setups[idx].max_step_reached;
+   g_last_closed_info.reason         = (reason != "") ? reason : "CLOSED";
+   g_last_closed_info.gross_profit   = gross;
+   g_last_closed_info.commission_fee = comm_fee;
+   g_last_closed_info.swap           = swap;
+   g_last_closed_info.net_profit     = net;
+   g_last_closed_info.close_time     = TimeCurrent();
+   g_session_closed_gross += gross;
+   g_session_closed_comm  += comm_fee;
+   g_session_closed_swap  += swap;
+   g_session_closed_net   += net;
+   g_session_closed_cnt++;
+   TVLeftDashboardUpdate(true);
 }
 double GetOpenSetupFloatingProfit(int id)
 {
@@ -19514,6 +19636,7 @@ bool ReferenceSyncFirstFill(const int idx)
    g_profile_stats[(int)TestProfile].step_entries[0]++;
    StoreSignal(g_setups[idx].signal_time, bullish, ladder.levels, ladder.break_evens, ladder.targets);
    TVVisualRegisterSetup(idx, price);
+   TVLeftDashboardUpdate(true);
    ulong position_id = GetLatestSetupPositionId(id);
    RecordPositionOpenBySetup(idx, 1, position_id, price, fill_time);
    RX_CaptureStep1Snapshot(idx, position_id, price, fill_time);
@@ -43044,7 +43167,11 @@ void ManageReferenceSetup(const int idx)
          if(ReferencePlaceLimitEntry(idx, leg, target)) changed = true;
       }
    }
-   if(changed) SaveSetupBackup(idx);
+   if(changed)
+   {
+      SaveSetupBackup(idx);
+      TVLeftDashboardUpdate(true);
+   }
 }
 string GetLastEventTokenFromPath(string path)
 {
@@ -43155,6 +43282,7 @@ void CloseSetupWithReason(int idx, string reason)
          S2D_CollectForwardRecord(idx, realized, evt_str);
       DeleteBackups(g_setups[idx].setup_id);
       g_setups[idx].is_active = false;
+      RecordLastClosedTradePnL(idx, reason, realized);
       TVVisualFreezeSetup(g_setups[idx].setup_id, idx);
    }
    else
@@ -44755,11 +44883,29 @@ int OnInit()
    ArrayFree(g_pending_stop_shots);
    g_pending_stop_shot_cnt = 0;
    g_stop_shot_overlay_until_ms = 0;
+   g_last_closed_info.valid          = false;
+   g_last_closed_info.setup_id       = 0;
+   g_last_closed_info.is_bullish     = false;
+   g_last_closed_info.max_step       = 0;
+   g_last_closed_info.reason         = "";
+   g_last_closed_info.gross_profit   = 0.0;
+   g_last_closed_info.commission_fee = 0.0;
+   g_last_closed_info.swap           = 0.0;
+   g_last_closed_info.net_profit     = 0.0;
+   g_last_closed_info.close_time     = 0;
+   g_session_closed_gross = 0.0;
+   g_session_closed_comm  = 0.0;
+   g_session_closed_swap  = 0.0;
+   g_session_closed_net   = 0.0;
+   g_session_closed_cnt   = 0;
    TVVisualResetAll();
+   TVLeftDashboardReset();
    for(int i = 0; i < g_setup_cnt; i++)
       if(g_setups[i].is_active && g_setups[i].reference_leg_filled[0])
          TVVisualRegisterSetup(i, g_setups[i].stop_levels[0]);
    TVVisualUpdatePanel(true);
+   Comment("");
+   TVLeftDashboardUpdate(true);
    return INIT_SUCCEEDED;
 }
 struct SDecisionResult
@@ -45009,6 +45155,7 @@ void S2D_FinalCleanupOnly(const int reason)
    ObjectsDeleteAll(0, "DREF_");
    ObjectsDeleteAll(0, "DIVSIG_");
    TVVisualResetAll();
+   TVLeftDashboardReset();
    Comment("");
    string reason_str = GetDeinitReasonString(reason);
    Print("=== OnDeinit END | Reason: ", reason_str, " ===");
@@ -46764,6 +46911,7 @@ void HandleExternalClose(int idx)
       S2D_CollectForwardRecord(idx, profit, evt_str);
    DeleteBackups(g_setups[idx].setup_id);
    g_setups[idx].is_active = false;
+   RecordLastClosedTradePnL(idx, reason, profit);
    TVVisualFreezeSetup(g_setups[idx].setup_id, idx);
 }
 void OnChartEvent(const int id,
@@ -46932,85 +47080,327 @@ void PrintEMAStats()
    Print("===============================================================");
 }
 //|DISPLAY FUNCTIONS|
-void BuildStatsComment()
+string TVFormatSignedMoney(const double val)
 {
-   int pos_cnt = 0;
-   double vol = 0, profit = 0;
+   if(val > 0.004)  return "+$" + DoubleToString(val, 2);
+   if(val < -0.004) return "-$" + DoubleToString(MathAbs(val), 2);
+   return "$0.00";
+}
+color TVPnLColor(const double val)
+{
+   if(val > 0.004)  return C'74,210,169';
+   if(val < -0.004) return C'255,128,135';
+   return C'135,156,173';
+}
+void TVLeftGetLivePnL(int &pos_cnt, double &vol,
+                      double &gross, double &comm_fee,
+                      double &swap, double &net)
+{
+   pos_cnt = 0;
+   vol = 0.0;
+   gross = 0.0;
+   comm_fee = 0.0;
+   swap = 0.0;
+   net = 0.0;
+   ulong pids[];
+   int pid_cnt = 0;
    for(int i = 0; i < PositionsTotal(); i++)
    {
       ulong t = PositionGetTicket(i);
-      if(t > 0 && PositionSelectByTicket(t))
+      if(t == 0 || !PositionSelectByTicket(t)) continue;
+      if(PositionGetString(POSITION_SYMBOL) != _Symbol) continue;
+      if((ulong)PositionGetInteger(POSITION_MAGIC) != inp_magic_number) continue;
+      pos_cnt++;
+      vol   += PositionGetDouble(POSITION_VOLUME);
+      gross += PositionGetDouble(POSITION_PROFIT);
+      swap  += PositionGetDouble(POSITION_SWAP);
+      ulong pid = (ulong)PositionGetInteger(POSITION_IDENTIFIER);
+      if(pid > 0)
       {
-         if(PositionGetString(POSITION_SYMBOL) == _Symbol && (ulong)PositionGetInteger(POSITION_MAGIC) == inp_magic_number)
-         { pos_cnt++; vol += PositionGetDouble(POSITION_VOLUME); profit += PositionGetDouble(POSITION_PROFIT); }
+         bool exists = false;
+         for(int k = 0; k < pid_cnt; k++)
+            if(pids[k] == pid) { exists = true; break; }
+         if(!exists)
+         {
+            ArrayResize(pids, pid_cnt + 1);
+            pids[pid_cnt++] = pid;
+         }
       }
    }
+   for(int k = 0; k < pid_cnt; k++)
+   {
+      if(!HistorySelectByPosition(pids[k])) continue;
+      int dt = HistoryDealsTotal();
+      for(int d = 0; d < dt; d++)
+      {
+         ulong dticket = HistoryDealGetTicket(d);
+         if(dticket == 0) continue;
+         comm_fee += HistoryDealGetDouble(dticket, DEAL_COMMISSION);
+         comm_fee += HistoryDealGetDouble(dticket, DEAL_FEE);
+      }
+   }
+   ArrayFree(pids);
+   net = gross + swap + comm_fee;
+}
+void TVLeftDashboardReset()
+{
+   ObjectsDeleteAll(0, "TVL_");
+   g_tv_left_cache_key = "";
+}
+void TVLeftDashboardUpdate(const bool force = false)
+{
+   if(!TVVisualShouldDraw()) return;
+   if(!inp_show_stats_table)
+   {
+      if(g_tv_left_cache_key != "OFF")
+      {
+         ObjectsDeleteAll(0, "TVL_");
+         g_tv_left_cache_key = "OFF";
+      }
+      return;
+   }
+   int pos_cnt = 0;
+   double vol = 0.0, live_gross = 0.0, live_comm = 0.0, live_swap = 0.0, live_net = 0.0;
+   TVLeftGetLivePnL(pos_cnt, vol, live_gross, live_comm, live_swap, live_net);
    double bal = AccountInfoDouble(ACCOUNT_BALANCE);
-   double eq = AccountInfoDouble(ACCOUNT_EQUITY);
+   double eq  = AccountInfoDouble(ACCOUNT_EQUITY);
    double lot = ReferenceStepLot(1);
    int closed = g_stats[1];
-   double p1 = (closed > 0) ? (g_stats[2] * 100.0 / closed) : 0;
-   double p2 = (closed > 0) ? (g_stats[3] * 100.0 / closed) : 0;
-   double p3 = (closed > 0) ? (g_stats[4] * 100.0 / closed) : 0;
-   double p4 = (closed > 0) ? (g_stats[5] * 100.0 / closed) : 0;
-   double p5 = (closed > 0) ? (g_stats[6] * 100.0 / closed) : 0;
-   string s = "\n";
-   s += StringFormat("| Balance: $%.2f| Equity: $%.2f| Lot: %.2f\n", bal, eq, lot);
-   s += "+-----------------------------------------------------------------------------------+\n";
-   s += StringFormat("| Opened: %d| Positions: %d| Volume: %.2f| Profit: $%.2f\n", g_stats[0], pos_cnt, vol, profit);
-   s += "+-----------------------------------------------------------------------------------+\n";
-   s += StringFormat("| S1: %d (%.1f%%)| S2: %d (%.1f%%)| S3: %d (%.1f%%)| S4: %d (%.1f%%)| S5: %d (%.1f%%)\n",
-                     g_stats[2], p1, g_stats[3], p2, g_stats[4], p3, g_stats[5], p4, g_stats[6], p5);
-   //Main TF Table
-   s += "+------------------------------- " + g_tf[0].name + " (Main) -------------------------------+\n";
-   s += "|Step|  RSI| ADX|  CCI|  ATR| DI|      Time|    Day| Position| EMA Order| TP|\n";
-   s += "+------------------------------------------------------------------------------------------------+\n";
+   double p1 = (closed > 0) ? (g_stats[2] * 100.0 / closed) : 0.0;
+   double p2 = (closed > 0) ? (g_stats[3] * 100.0 / closed) : 0.0;
+   double p3 = (closed > 0) ? (g_stats[4] * 100.0 / closed) : 0.0;
+   double p4 = (closed > 0) ? (g_stats[5] * 100.0 / closed) : 0.0;
+   double p5 = (closed > 0) ? (g_stats[6] * 100.0 / closed) : 0.0;
+   // Build compact cache key to avoid unnecessary object updates on identical ticks
+   string key = StringFormat("%.2f|%.2f|%d|%d|%.2f|%.2f|%.2f|%d|%d|%d|%d|%d|%d|%.2f|%.2f|%d",
+                             bal, eq, g_stats[0], pos_cnt, vol, live_gross, live_net,
+                             g_stats[1], g_stats[2], g_stats[3], g_stats[4], g_stats[5], g_stats[6],
+                             g_last_closed_info.net_profit, g_session_closed_net, g_last_closed_info.setup_id);
+   for(int i = 0; i < 5; i++)
+      key += "|" + (g_step[i].is_valid[0] ? (IntegerToString((int)g_step[i].step_time) + g_step[i].tp_status) : "0");
+   if(!force && key == g_tv_left_cache_key && ObjectFind(0, "TVL_BG") >= 0) return;
+   const ENUM_BASE_CORNER corner = CORNER_LEFT_UPPER;
+   const color panel_bg     = C'20,28,36';
+   const color panel_frame  = C'54,69,82';
+   const color header_bg    = C'27,37,48';
+   const color sub_bg       = C'17,24,31';
+   const color sub_frame    = C'40,54,67';
+   const color pnl_bg       = C'23,36,46';
+   const color pnl_frame    = C'48,70,88';
+   const color muted_txt    = C'135,156,173';
+   const color empty_txt    = C'84,101,115';
+   const color body_txt     = C'231,239,244';
+   const color accent_txt   = C'100,222,205';
+   const color long_txt     = C'74,210,169';
+   const color short_txt    = C'255,128,135';
+   const int x0 = 10;
+   const int y0 = 14;
+   const int W  = 684;
+   const int H  = 478;
+   // Outer card
+   TVPanelSetRect("TVL_BG", corner, x0, y0, W, H, panel_bg, panel_frame);
+   // Top Title Bar
+   TVPanelSetRect("TVL_HDR_BG", corner, x0 + 1, y0 + 1, W - 2, 22, header_bg, sub_frame);
+   TVPanelSetCell("TVL_HDR_L", corner, ANCHOR_LEFT_UPPER, x0 + 10, y0 + 4,
+                  "DASHBOARD  |  " + _Symbol + "  " + g_tf[0].name, accent_txt, "Segoe UI Bold", 8);
+   string sess_hdr = "SESSION NET: " + TVFormatSignedMoney(g_session_closed_net) +
+                     " (" + IntegerToString(g_session_closed_cnt) + ")";
+   TVPanelSetCell("TVL_HDR_R", corner, ANCHOR_RIGHT_UPPER, x0 + W - 10, y0 + 4,
+                  sess_hdr, TVPnLColor(g_session_closed_net), "Consolas", 8);
+   // Row 1: Balance | Equity | Lot | Opened | Closed
+   int y_r1 = y0 + 27;
+   TVPanelSetCell("TVL_R1_L0", corner, ANCHOR_LEFT_UPPER, x0 + 10,  y_r1, "BALANCE", muted_txt, "Segoe UI", 8);
+   TVPanelSetCell("TVL_R1_V0", corner, ANCHOR_LEFT_UPPER, x0 + 68,  y_r1, "$" + DoubleToString(bal, 2), body_txt, "Consolas", 8);
+   TVPanelSetCell("TVL_R1_L1", corner, ANCHOR_LEFT_UPPER, x0 + 190, y_r1, "EQUITY",  muted_txt, "Segoe UI", 8);
+   TVPanelSetCell("TVL_R1_V1", corner, ANCHOR_LEFT_UPPER, x0 + 242, y_r1, "$" + DoubleToString(eq, 2),  body_txt, "Consolas", 8);
+   TVPanelSetCell("TVL_R1_L2", corner, ANCHOR_LEFT_UPPER, x0 + 366, y_r1, "LOT",     muted_txt, "Segoe UI", 8);
+   TVPanelSetCell("TVL_R1_V2", corner, ANCHOR_LEFT_UPPER, x0 + 398, y_r1, DoubleToString(lot, 2),       body_txt, "Consolas", 8);
+   TVPanelSetCell("TVL_R1_L3", corner, ANCHOR_LEFT_UPPER, x0 + 462, y_r1, "OPENED",  muted_txt, "Segoe UI", 8);
+   TVPanelSetCell("TVL_R1_V3", corner, ANCHOR_LEFT_UPPER, x0 + 516, y_r1, IntegerToString(g_stats[0]),  body_txt, "Consolas", 8);
+   TVPanelSetCell("TVL_R1_L4", corner, ANCHOR_LEFT_UPPER, x0 + 572, y_r1, "CLOSED",  muted_txt, "Segoe UI", 8);
+   TVPanelSetCell("TVL_R1_V4", corner, ANCHOR_LEFT_UPPER, x0 + 626, y_r1, IntegerToString(g_stats[1]),  body_txt, "Consolas", 8);
+   // Row 2: Positions | Volume | Live Float Gross | Live Float Net (after Comm+Swap)
+   int y_r2 = y0 + 44;
+   TVPanelSetCell("TVL_R2_L0", corner, ANCHOR_LEFT_UPPER, x0 + 10,  y_r2, "POSITIONS",   muted_txt, "Segoe UI", 8);
+   TVPanelSetCell("TVL_R2_V0", corner, ANCHOR_LEFT_UPPER, x0 + 80,  y_r2, IntegerToString(pos_cnt),     body_txt, "Consolas", 8);
+   TVPanelSetCell("TVL_R2_L1", corner, ANCHOR_LEFT_UPPER, x0 + 132, y_r2, "VOLUME",      muted_txt, "Segoe UI", 8);
+   TVPanelSetCell("TVL_R2_V1", corner, ANCHOR_LEFT_UPPER, x0 + 188, y_r2, DoubleToString(vol, 2),       body_txt, "Consolas", 8);
+   TVPanelSetCell("TVL_R2_L2", corner, ANCHOR_LEFT_UPPER, x0 + 258, y_r2, "FLOAT GROSS", muted_txt, "Segoe UI", 8);
+   TVPanelSetCell("TVL_R2_V2", corner, ANCHOR_LEFT_UPPER, x0 + 344, y_r2, TVFormatSignedMoney(live_gross), TVPnLColor(live_gross), "Consolas", 8);
+   TVPanelSetCell("TVL_R2_L3", corner, ANCHOR_LEFT_UPPER, x0 + 448, y_r2, "FLOAT NET",   muted_txt, "Segoe UI", 8);
+   TVPanelSetCell("TVL_R2_V3", corner, ANCHOR_LEFT_UPPER, x0 + 520, y_r2, TVFormatSignedMoney(live_net),   TVPnLColor(live_net),   "Consolas", 8);
+   // Row 3: Dedicated PROFIT / LAST CLOSED EXACT NET PROFIT (after exact Commission + Fee + Swap)
+   int y_r3 = y0 + 62;
+   TVPanelSetRect("TVL_PNL_BG", corner, x0 + 6, y_r3, W - 12, 22, pnl_bg, pnl_frame);
+   if(g_last_closed_info.valid)
+   {
+      color side_clr = g_last_closed_info.is_bullish ? long_txt : short_txt;
+      string side_tag = StringFormat("#%d %s S%d (%s)",
+                                     g_last_closed_info.setup_id,
+                                     (g_last_closed_info.is_bullish ? "LONG" : "SHORT"),
+                                     g_last_closed_info.max_step,
+                                     g_last_closed_info.reason);
+      string net_str = "NET " + TVFormatSignedMoney(g_last_closed_info.net_profit);
+      string det_str = "Gross " + TVFormatSignedMoney(g_last_closed_info.gross_profit) +
+                       " | Comm " + TVFormatSignedMoney(g_last_closed_info.commission_fee) +
+                       " | Swap " + TVFormatSignedMoney(g_last_closed_info.swap);
+      TVPanelSetCell("TVL_PNL_TAG",  corner, ANCHOR_LEFT_UPPER,  x0 + 14,     y_r3 + 4, "LAST CLOSED", accent_txt, "Segoe UI Bold", 8);
+      TVPanelSetCell("TVL_PNL_SIDE", corner, ANCHOR_LEFT_UPPER,  x0 + 100,    y_r3 + 4, side_tag,      side_clr,   "Segoe UI Bold", 8);
+      TVPanelSetCell("TVL_PNL_NET",  corner, ANCHOR_LEFT_UPPER,  x0 + 278,    y_r3 + 3, net_str,       TVPnLColor(g_last_closed_info.net_profit), "Consolas", 9);
+      TVPanelSetCell("TVL_PNL_DET",  corner, ANCHOR_RIGHT_UPPER, x0 + W - 14, y_r3 + 5, det_str,       muted_txt,  "Consolas", 7);
+   }
+   else
+   {
+      TVPanelSetCell("TVL_PNL_TAG",  corner, ANCHOR_LEFT_UPPER,  x0 + 14,     y_r3 + 4, "PROFIT (NET)", accent_txt, "Segoe UI Bold", 8);
+      TVPanelSetCell("TVL_PNL_SIDE", corner, ANCHOR_LEFT_UPPER,  x0 + 104,    y_r3 + 4, "Exact realized Net Profit (Gross - Commission + Swap) updates on close", muted_txt, "Segoe UI", 8);
+      TVPanelSetCell("TVL_PNL_NET",  corner, ANCHOR_LEFT_UPPER,  x0 + 278,    y_r3 + 3, "", muted_txt, "Consolas", 9);
+      TVPanelSetCell("TVL_PNL_DET",  corner, ANCHOR_RIGHT_UPPER, x0 + W - 14, y_r3 + 5, "", muted_txt, "Consolas", 7);
+   }
+   // Row 4: Step Distribution S1..S5
+   int y_r4 = y0 + 88;
+   string step_line = StringFormat("S1: %d (%.1f%%)   S2: %d (%.1f%%)   S3: %d (%.1f%%)   S4: %d (%.1f%%)   S5: %d (%.1f%%)",
+                                   g_stats[2], p1, g_stats[3], p2, g_stats[4], p3, g_stats[5], p4, g_stats[6], p5);
+   TVPanelSetCell("TVL_ST_LBL", corner, ANCHOR_LEFT_UPPER, x0 + 10, y_r4, "STEPS", muted_txt, "Segoe UI", 8);
+   TVPanelSetCell("TVL_ST_VAL", corner, ANCHOR_LEFT_UPPER, x0 + 62, y_r4, step_line, body_txt, "Consolas", 8);
+   // Main Timeframe Table (M1 Main - all 11 columns)
+   int y_m1 = y0 + 106;
+   TVPanelSetRect("TVL_M1_BOX", corner, x0 + 6, y_m1, W - 12, 92, sub_bg, sub_frame);
+   TVPanelSetRect("TVL_M1_HDR", corner, x0 + 7, y_m1 + 1, W - 14, 15, header_bg, sub_frame);
+   TVPanelSetCell("TVL_M1_TTL", corner, ANCHOR_LEFT_UPPER, x0 + 14, y_m1 + 2, g_tf[0].name + " (MAIN)", accent_txt, "Segoe UI Bold", 8);
+   TVPanelSetCell("TVL_M1_COL", corner, ANCHOR_LEFT_UPPER, x0 + 14, y_m1 + 18,
+                  "St   RSI   ADX   CCI     ATR  DI Time             Day       Position    EMA Order          TP",
+                  muted_txt, "Consolas", 7);
    for(int i = 0; i < 5; i++)
    {
+      string rn = "TVL_M1_R" + IntegerToString(i);
+      int yr = y_m1 + 31 + i * 12;
       if(g_step[i].is_valid[0])
       {
          string tp = (g_step[i].tp_status != "") ? g_step[i].tp_status : "--";
-         s += StringFormat("| %d|%5.1f|%5.1f|%6.0f|%7.*f| %s| %s| %s| %s| %s| %s|\n",
-               i + 1, g_step[i].rsi_value[0], g_step[i].adx_value[0], g_step[i].cci_value[0],
-               _Digits, g_step[i].atr_value[0], g_step[i].di_status[0],
-               TimeToString(g_step[i].step_time, TIME_DATE|TIME_MINUTES), g_step[i].day_name,
-               g_step[i].position_status[0], g_step[i].ema_order[0], tp);
+         string row_txt = StringFormat("%d  %5.1f %5.1f %5.0f %7.*f  %-2s %-16s %-9s %-11s %-17s %s",
+                                       i + 1, g_step[i].rsi_value[0], g_step[i].adx_value[0], g_step[i].cci_value[0],
+                                       _Digits, g_step[i].atr_value[0], g_step[i].di_status[0],
+                                       TimeToString(g_step[i].step_time, TIME_DATE | TIME_MINUTES),
+                                       g_step[i].day_name, g_step[i].position_status[0],
+                                       g_step[i].ema_order[0], tp);
+         TVPanelSetCell(rn, corner, ANCHOR_LEFT_UPPER, x0 + 14, yr, row_txt, body_txt, "Consolas", 7);
       }
-      else s += StringFormat("| %d|  --|  --|  --|   --| --|       --|    --|    --|    --| --|\n", i + 1);
+      else
+      {
+         string row_txt = StringFormat("%d     --    --    --      --  -- --               --        --          --                 --", i + 1);
+         TVPanelSetCell(rn, corner, ANCHOR_LEFT_UPPER, x0 + 14, yr, row_txt, empty_txt, "Consolas", 7);
+      }
    }
-   s += "+------------------------------------------------------------------------------------------------+\n\n";
-   //MTF Tables
-   for(int tf = 1; tf < TF_COUNT; tf++)
+   // Higher Timeframe Grid (2 columns x 3 rows: M5, M15, M30, H1, H4 + Profit/Commission Summary card)
+   const int grid_y0 = y0 + 202;
+   const int box_w   = 333;
+   const int box_h   = 88;
+   const int gap_x   = 6;
+   const int gap_y   = 4;
+   for(int tf = 1; tf < TF_COUNT && tf <= 5; tf++)
    {
-      s += "+----------------------- " + g_tf[tf].name + " -----------------------+\n";
-      s += "|Step| RSI| ADX|  CCI| ATR| DI| Position| EMA Order|\n";
-      s += "+------------------------------------------------------------+\n";
+      int slot = tf - 1;
+      int col  = slot % 2;
+      int row  = slot / 2;
+      int bx   = x0 + 6 + col * (box_w + gap_x);
+      int by   = grid_y0 + row * (box_h + gap_y);
+      string tpf = "TVL_TF" + IntegerToString(tf) + "_";
+      TVPanelSetRect(tpf + "BOX", corner, bx, by, box_w, box_h, sub_bg, sub_frame);
+      TVPanelSetRect(tpf + "HDR", corner, bx + 1, by + 1, box_w - 2, 15, header_bg, sub_frame);
+      TVPanelSetCell(tpf + "TTL", corner, ANCHOR_LEFT_UPPER, bx + 8, by + 2, g_tf[tf].name, accent_txt, "Segoe UI Bold", 8);
+      TVPanelSetCell(tpf + "COL", corner, ANCHOR_LEFT_UPPER, bx + 8, by + 17,
+                     "St  RSI   ADX  CCI   ATR D Position    EMA Order", muted_txt, "Consolas", 7);
       for(int i = 0; i < 5; i++)
       {
+         int yr = by + 29 + i * 11;
+         string rn = tpf + "R" + IntegerToString(i);
          if(g_step[i].is_valid[tf])
          {
-            s += StringFormat("| %d|%5.1f|%5.1f|%5.0f|%5.*f| %s| %s| %s|\n",
-                  i + 1, g_step[i].rsi_value[tf], g_step[i].adx_value[tf], g_step[i].cci_value[tf],
-                  _Digits, g_step[i].atr_value[tf], g_step[i].di_status[tf],
-                  g_step[i].position_status[tf], g_step[i].ema_order[tf]);
+            string row_txt = StringFormat("%d %5.1f %5.1f %4.0f %5.*f %1s %-11s %s",
+                                          i + 1, g_step[i].rsi_value[tf], g_step[i].adx_value[tf],
+                                          g_step[i].cci_value[tf], _Digits, g_step[i].atr_value[tf],
+                                          g_step[i].di_status[tf], g_step[i].position_status[tf],
+                                          g_step[i].ema_order[tf]);
+            TVPanelSetCell(rn, corner, ANCHOR_LEFT_UPPER, bx + 8, yr, row_txt, body_txt, "Consolas", 7);
          }
-         else s += StringFormat("| %d|  --|  --|  --|  --| --|    --|    --|\n", i + 1);
+         else
+         {
+            string row_txt = StringFormat("%d    --    --   --    -- - --          --", i + 1);
+            TVPanelSetCell(rn, corner, ANCHOR_LEFT_UPPER, bx + 8, yr, row_txt, empty_txt, "Consolas", 7);
+         }
       }
-      s += "+------------------------------------------------------------+\n\n";
    }
-   g_stats_comment = s;
+   // Slot 5 (bottom-right of left dashboard, beside H4): Profit & Exact Commission Breakdown Card
+   {
+      int bx = x0 + 6 + (box_w + gap_x);
+      int by = grid_y0 + 2 * (box_h + gap_y);
+      TVPanelSetRect("TVL_SUM_BOX", corner, bx, by, box_w, box_h, pnl_bg, pnl_frame);
+      TVPanelSetRect("TVL_SUM_HDR", corner, bx + 1, by + 1, box_w - 2, 15, header_bg, pnl_frame);
+      TVPanelSetCell("TVL_SUM_TTL", corner, ANCHOR_LEFT_UPPER, bx + 8, by + 2,
+                     "PROFIT & COMMISSION (NET)", accent_txt, "Segoe UI Bold", 8);
+      int vx = bx + box_w - 8;
+      // Line 0: Live Float Net (after open commission + swap)
+      TVPanelSetCell("TVL_SUM_L0", corner, ANCHOR_LEFT_UPPER,  bx + 8, by + 19, "LIVE FLOAT NET", muted_txt, "Segoe UI", 7);
+      TVPanelSetCell("TVL_SUM_V0", corner, ANCHOR_RIGHT_UPPER, vx,     by + 19,
+                     TVFormatSignedMoney(live_net) + " (Comm " + TVFormatSignedMoney(live_comm) + ")",
+                     TVPnLColor(live_net), "Consolas", 7);
+      // Line 1: Last Closed Net (exact realized after all broker comm/fee/swap)
+      string last_net_txt = g_last_closed_info.valid
+                            ? (TVFormatSignedMoney(g_last_closed_info.net_profit) + " (#" +
+                               IntegerToString(g_last_closed_info.setup_id) + " " + g_last_closed_info.reason + ")")
+                            : "--";
+      color last_net_clr = g_last_closed_info.valid ? TVPnLColor(g_last_closed_info.net_profit) : empty_txt;
+      TVPanelSetCell("TVL_SUM_L1", corner, ANCHOR_LEFT_UPPER,  bx + 8, by + 32, "LAST CLOSED NET", muted_txt, "Segoe UI", 7);
+      TVPanelSetCell("TVL_SUM_V1", corner, ANCHOR_RIGHT_UPPER, vx,     by + 32, last_net_txt, last_net_clr, "Consolas", 7);
+      // Line 2: Last Closed Gross / Comm / Swap
+      string last_brk_txt = g_last_closed_info.valid
+                            ? (TVFormatSignedMoney(g_last_closed_info.gross_profit) + " / " +
+                               TVFormatSignedMoney(g_last_closed_info.commission_fee) + " / " +
+                               TVFormatSignedMoney(g_last_closed_info.swap))
+                            : "--";
+      TVPanelSetCell("TVL_SUM_L2", corner, ANCHOR_LEFT_UPPER,  bx + 8, by + 45, "LAST GRS/COM/SWP", muted_txt, "Segoe UI", 7);
+      TVPanelSetCell("TVL_SUM_V2", corner, ANCHOR_RIGHT_UPPER, vx,     by + 45, last_brk_txt, body_txt, "Consolas", 7);
+      // Line 3: Session Cumulative Gross / Comm
+      string sess_brk_txt = TVFormatSignedMoney(g_session_closed_gross) + " / " +
+                            TVFormatSignedMoney(g_session_closed_comm);
+      TVPanelSetCell("TVL_SUM_L3", corner, ANCHOR_LEFT_UPPER,  bx + 8, by + 58, "SESS GROSS/COMM", muted_txt, "Segoe UI", 7);
+      TVPanelSetCell("TVL_SUM_V3", corner, ANCHOR_RIGHT_UPPER, vx,     by + 58, sess_brk_txt, body_txt, "Consolas", 7);
+      // Line 4: Session Cumulative Exact Net Profit
+      TVPanelSetCell("TVL_SUM_L4", corner, ANCHOR_LEFT_UPPER,  bx + 8, by + 71, "SESSION TOTAL NET", accent_txt, "Segoe UI Bold", 7);
+      TVPanelSetCell("TVL_SUM_V4", corner, ANCHOR_RIGHT_UPPER, vx,     by + 71,
+                     TVFormatSignedMoney(g_session_closed_net) + " (" + IntegerToString(g_session_closed_cnt) + " trades)",
+                     TVPnLColor(g_session_closed_net), "Consolas", 8);
+   }
+   g_tv_left_cache_key = key;
+}
+void BuildStatsComment()
+{
+   // Kept for lightweight logging / compatibility; chart display now uses sleek TVLeftDashboardUpdate()
+   int pos_cnt = 0;
+   double vol = 0.0, gross = 0.0, comm = 0.0, swap = 0.0, net = 0.0;
+   TVLeftGetLivePnL(pos_cnt, vol, gross, comm, swap, net);
+   g_stats_comment = StringFormat("Balance: $%.2f | Equity: $%.2f | Pos: %d (%.2f) | Float Net: %s | Last Net: %s | Session Net: %s",
+                                  AccountInfoDouble(ACCOUNT_BALANCE), AccountInfoDouble(ACCOUNT_EQUITY),
+                                  pos_cnt, vol, TVFormatSignedMoney(net),
+                                  (g_last_closed_info.valid ? TVFormatSignedMoney(g_last_closed_info.net_profit) : "--"),
+                                  TVFormatSignedMoney(g_session_closed_net));
 }
 void DisplayStats()
 {
    if(MQLInfoInteger(MQL_OPTIMIZATION)) return;
    if(g_stop_shot_overlay_until_ms > 0 && GetTickCount64() < g_stop_shot_overlay_until_ms) return;
-   if(!inp_show_stats_table) { Comment(""); return; }
+   if(!inp_show_stats_table)
+   {
+      TVLeftDashboardReset();
+      Comment("");
+      return;
+   }
    if(g_testing && !g_visual) { Comment(""); return; }
-   if(TimeCurrent() - g_last_stats_update < inp_stats_update_seconds)
-   { if(g_stats_comment != "") Comment(g_stats_comment); return; }
+   if(TimeCurrent() - g_last_stats_update < inp_stats_update_seconds && g_tv_left_cache_key != "")
+      return;
    g_last_stats_update = TimeCurrent();
-   BuildStatsComment();
-   Comment(g_stats_comment);
+   Comment("");
+   TVLeftDashboardUpdate(false);
 }
 //|AUTO STOP SCREENSHOT HELPERS|
 bool IsStopCloseEvent(const string reason, const string evt_str)
@@ -47299,8 +47689,7 @@ void FlushPendingStopShots(const bool is_deinit = false)
       if(g_stop_shot_overlay_until_ms > 0 && GetTickCount64() >= g_stop_shot_overlay_until_ms)
       {
          g_stop_shot_overlay_until_ms = 0;
-         if(inp_show_stats_table && (!g_testing || g_visual))
-            Comment(g_stats_comment);
+         Comment("");
       }
       return;
    }
@@ -47370,8 +47759,7 @@ void FlushPendingStopShots(const bool is_deinit = false)
    if(g_pending_stop_shot_cnt == 0 && g_stop_shot_overlay_until_ms > 0)
    {
       g_stop_shot_overlay_until_ms = 0;
-      if(inp_show_stats_table && (!g_testing || g_visual))
-         Comment(g_stats_comment);
+      Comment("");
    }
 }
 bool CaptureStopScreenshotInternal(const int setup_id, const bool has_dir,
@@ -47416,17 +47804,19 @@ bool CaptureStopScreenshotInternal(const int setup_id, const bool has_dir,
    if(h < 240) h = 240;
    if(h > 2160) h = 2160;
    if(inp_show_stats_table)
-      BuildStatsComment();
-   string shot_comment = inp_show_stats_table ? g_stats_comment : "";
-   if(inp_stop_screenshot_show_trades)
+      TVLeftDashboardUpdate(true);
+   TVVisualUpdatePanel(true);
+   if(!inp_show_stats_table && inp_stop_screenshot_show_trades)
    {
       string overlay = (prebuilt_overlay != "")
                        ? prebuilt_overlay
                        : BuildStopScreenshotTradesOverlay(setup_id, has_dir, is_bull, step, reason, pnl);
-      shot_comment = (shot_comment != "") ? (overlay + shot_comment) : overlay;
+      Comment(overlay);
    }
-   // Keep stop overlay visible until async ChartScreenShot finishes writing PNG
-   Comment(shot_comment);
+   else
+   {
+      Comment("");
+   }
    ChartRedraw(0);
    string used_src = rel_path;
    int used_w = w, used_h = h, err = 0;
@@ -47441,7 +47831,7 @@ bool CaptureStopScreenshotInternal(const int setup_id, const bool has_dir,
          if(common_ok)
          {
             g_stop_shot_overlay_until_ms = 0;
-            Comment(inp_show_stats_table ? g_stats_comment : "");
+            Comment("");
             Print("STOP_SCREENSHOT_SAVED|Setup=", setup_id, "|Side=", side_tok, "|Step=", step,
                   "|Reason=", reason, "|PnL=", DoubleToString(pnl, 2),
                   "|Src=", used_src, "|CommonFile=", rel_path,
@@ -47467,7 +47857,7 @@ bool CaptureStopScreenshotInternal(const int setup_id, const bool has_dir,
       }
       return true;
    }
-   Comment(inp_show_stats_table ? g_stats_comment : "");
+   Comment("");
    Print("STOP_SCREENSHOT_FAILED|Setup=", setup_id, "|Reason=", reason,
          "|File=", rel_path, "|Error=", err,
          "|DataPath=", TerminalInfoString(TERMINAL_DATA_PATH));
