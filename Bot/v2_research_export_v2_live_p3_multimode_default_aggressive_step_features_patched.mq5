@@ -1027,40 +1027,6 @@ input group "=============== RSI Range Filter ==============="
 input bool     inp_use_rsi_range_filter = false;
 input double   inp_bull_rsi_max_value   = 60.0;
 input double   inp_bear_rsi_min_value   = 40.0;
-// Signal-filter modes calibrated on the 2014-2026 research run (6,741
-// Divergence.txt setups, discovery 2014-2019 / validation 2020-2026).
-// Mode 0 (default) keeps the pre-research behavior exactly; the numeric
-// defaults below are the calibrated research thresholds.
-enum ENUM_SIGNAL_FILTER_MODE
-{
-   SIGNAL_FILTER_OFF            = 0, // Off: every signal is taken (unchanged behavior)
-   SIGNAL_FILTER_RISK_SCORE     = 1, // A: risk-score (6 flags, allow when score <= max)
-   SIGNAL_FILTER_ALIGN_ADX      = 2, // B: EMA200 alignment + H1 ADX slope cap
-   SIGNAL_FILTER_ALIGN_SPREAD   = 3, // C: EMA200 alignment + spread/ATR floor
-   SIGNAL_FILTER_DEEPSTOP_GUARD = 4  // D: SMART deep-stop guard (recommended, selective — keeps benign H4 combos)
-};
-input group "=============== Signal Filters (Research 2014-2026) ==============="
-input ENUM_SIGNAL_FILTER_MODE inp_signal_filter_mode       = SIGNAL_FILTER_DEEPSTOP_GUARD; // 0=OFF 1=RISK_SCORE 2=ALIGN+ADX 3=ALIGN+SPREAD 4=SMART_DEEPSTOP_GUARD(recommended)
-input int    inp_filter_min_ema200_align    = 5;       // Min TFs (of 6) whose EMA200 side matches the signal
-input double inp_filter_max_h1_adx_slope    = 1.0991;  // B: max H1 ADX 5-bar slope
-input double inp_filter_min_spread_atr_norm = 0.5286;  // A/C: min spread/ATR (completed M1 bar)
-input int    inp_filter_min_di_align        = 5;       // A: min TFs (of 6) whose DI+/- side matches the signal
-input double inp_filter_max_m30_adx_slope   = 1.0141;  // A: max M30 ADX 5-bar slope
-input double inp_filter_max_m1_atr_regime   = 1.7266;  // A: max M1 ATR / ATR-5-bars-ago ratio
-input double inp_filter_max_candle_atr_norm = 1.0735;  // A: max signal-candle range / ATR
-input int    inp_filter_max_risk_score      = 1;       // A: allow entries with at most this many risk flags
-input group "=============== Smart Deep-Stop Guard (Mode D, recommended) ==============="
-input bool   inp_filter_block_score4_full_conflict      = true;  // D: block SCORE4 (H4_DI against + TrendAgainst>=3 + RoomH4<2ATR + DI_Against>=5) [toxic]
-input bool   inp_filter_block_h4_only_trap              = true;  // D: block H4-only trap (H4_DI against but other 3 risk flags OFF) [toxic]
-input bool   inp_filter_block_hidden_trend_opposition   = true;  // D: block hidden trend opposition (H4_DI NOT against but TrendAgainstCount>=3)
-input int    inp_filter_block_trend_against_min          = 0;     // D extra (manual): block when TrendAgainstCount >= this (0=off)
-input int    inp_filter_block_di_against_count_min       = 0;     // D extra (manual): block when DI_AgainstCount >= this (0=off)
-input double inp_filter_min_room_against_h4_atr          = 0.0;   // D extra (manual): block when RoomAgainstATR_H4 < this (0=off)
-input group "=============== Deep-Stop Depth Gate (optional, OFF by default) ==============="
-input bool   inp_deepstop_gate_enabled       = false; // Gate: limit max step when deep-stop risk is high (does NOT block entry). OFF by default.
-input int    inp_deepstop_gate_score_min     = 4;     // Gate triggers when risk score >= this (0-4). 4 = score4 only
-input int    inp_deepstop_gate_max_step      = 3;     // Max step allowed when gate triggers (recommended 3)
-input int    inp_max_step_hard_cap           = 5;     // Hard cap for all setups (5=default, 3=never go to step 4/5)
 input group "=============== Pivot Zone Configuration ==============="
 input ENUM_PIVOT_CONFIG inp_pivot_zone_config_1 = PIVOT_DONT_CARE;
 input ENUM_PIVOT_CONFIG inp_pivot_zone_config_2 = PIVOT_DONT_CARE;
@@ -16763,261 +16729,6 @@ bool ReferenceCanOpenNewSetup(string &reason)
    }
    return true;
 }
-// --- Deep-Stop risk score (2014-2026 research) ------------------------------
-// Score 0-4. Each component was confirmed on 2014-2026 XAUUSD M1 data.
-// Used by DeepStop Depth Gate (limits step depth) and by Mode D entry filter.
-int DeepStopRiskScore(const bool is_buy, double &room_h4_out)
-{
-   room_h4_out = -1.0;
-   int score = 0;
-   bool h4_di_against = false;
-   int trend_against_count = 0;
-   int di_against_count = 0;
-   for(int t = 0; t < TF_COUNT; t++)
-      g_tf[t].CopyIndicatorBuffers(MIN_BUFFER_DEPTH);
-   for(int t = 0; t < TF_COUNT; t++)
-   {
-      const double pdi = RX_Buf(g_tf[t].buffer_plus_di, RX_FEATURE_SHIFT);
-      const double mdi = RX_Buf(g_tf[t].buffer_minus_di, RX_FEATURE_SHIFT);
-      if(RX_Ok(pdi) && RX_Ok(mdi))
-      {
-         bool da = (is_buy ? (pdi < mdi) : (mdi < pdi));
-         if(da) di_against_count++;
-         if(g_tf[t].timeframe == PERIOD_H4) h4_di_against = da;
-      }
-      const double e20  = RX_Buf(g_tf[t].buffer_ema_20, RX_FEATURE_SHIFT);
-      const double e50  = RX_Buf(g_tf[t].buffer_ema_50, RX_FEATURE_SHIFT);
-      const double e100 = RX_Buf(g_tf[t].buffer_ema_100, RX_FEATURE_SHIFT);
-      const double e200 = RX_Buf(g_tf[t].buffer_ema_200, RX_FEATURE_SHIFT);
-      if(RX_Pos(e20) && RX_Pos(e50) && RX_Pos(e100) && RX_Pos(e200))
-      {
-         string ord = GetEMAOrder(e20,e50,e100,e200);
-         bool ta = (is_buy ? (ord == "E200>E100>E50>E20") : (ord == "E20>E50>E100>E200"));
-         if(ta) trend_against_count++;
-      }
-   }
-   // Room against on H4
-   double h4_atr = 0.0;
-   for(int t = 0; t < TF_COUNT; t++) if(g_tf[t].timeframe == PERIOD_H4) { h4_atr = RX_Buf(g_tf[t].buffer_atr, RX_FEATURE_SHIFT); break; }
-   if(RX_Pos(h4_atr))
-   {
-      int lookback = 50;
-      int bars = iBars(_Symbol, PERIOD_H4);
-      if(bars < lookback + 2) lookback = MathMax(10, bars - 2);
-      double hi = -1e100, lo = 1e100;
-      for(int b=1; b<=lookback; b++)
-      {
-         double hh = iHigh(_Symbol, PERIOD_H4, b);
-         double ll = iLow(_Symbol, PERIOD_H4, b);
-         if(hh > hi) hi = hh;
-         if(ll < lo) lo = ll;
-      }
-      double entry_ref = iClose(_Symbol, PERIOD_CURRENT, RX_FEATURE_SHIFT);
-      if(entry_ref <= 0.0) entry_ref = SymbolInfoDouble(_Symbol, SYMBOL_BID);
-      room_h4_out = is_buy ? ((entry_ref - lo) / h4_atr) : ((hi - entry_ref) / h4_atr);
-   }
-   if(h4_di_against) score++;
-   if(trend_against_count >= 3) score++;
-   if(room_h4_out >= 0.0 && room_h4_out < 2.0) score++;
-   if(di_against_count >= 5) score++;
-   return score;
-}
-
-bool DeepStopGateAllowsStep(const int step, const bool is_buy)
-{
-   if(step <= 0) return true;
-   int hard_cap = inp_max_step_hard_cap;
-   if(hard_cap < 1) hard_cap = 1;
-   if(hard_cap > 5) hard_cap = 5;
-   if(step > hard_cap) return false;
-   if(!inp_deepstop_gate_enabled) return true;
-   if(step <= inp_deepstop_gate_max_step) return true; // steps 1..gate_max_step always allowed
-   // For deeper steps, require risk score below threshold
-   double room_h4 = -1.0;
-   int score = DeepStopRiskScore(is_buy, room_h4);
-   if(score >= inp_deepstop_gate_score_min)
-   {
-      static datetime last_log = 0;
-      datetime now = TimeCurrent();
-      if(now != last_log)
-      {
-         last_log = now;
-         Print("DEEPSTOP_GATE_BLOCK|Step=", step, "|Score=", score, "|MinScore=", inp_deepstop_gate_score_min,
-               "|RoomH4=", DoubleToString(room_h4,4), "|MaxStepAllowed=", inp_deepstop_gate_max_step);
-      }
-      return false;
-   }
-   return true;
-}
-
-// --- Signal filter (2014-2026 research: 6,741 setups) ----------------------
-// Gates NEW Divergence.txt setups before any setup state is written. Every
-// value is recomputed with the exact RX research formulas: indicators from the
-// last completed bar (RX_FEATURE_SHIFT=1), slope baselines from shift
-// RX_SLOPE_SHIFT=6, and the candle/spread terms following Fill_PriceAction
-// (completed M1 bar range divided by M1 ATR at shift 1). Thresholds are the
-// calibrated research constants exposed as inputs; mode 0 returns true so the
-// pre-research behavior is byte-for-byte unchanged.
-bool SignalFilterAllows(const bool is_buy, string &detail)
-{
-   detail = "";
-   if(inp_signal_filter_mode == SIGNAL_FILTER_OFF) return true;
-   int ema_align = 0, di_align = 0;
-   double h1_adx_slope = RX_NA, m30_adx_slope = RX_NA, m1_atr_regime = RX_NA, m1_atr = RX_NA;
-   for(int t = 0; t < TF_COUNT; t++)
-   {
-      if(!g_tf[t].CopyIndicatorBuffers(MIN_BUFFER_DEPTH)) continue;
-      const double rsi    = RX_Buf(g_tf[t].buffer_rsi, RX_FEATURE_SHIFT);
-      const double atr    = RX_Buf(g_tf[t].buffer_atr, RX_FEATURE_SHIFT);
-      const double ema200 = RX_Buf(g_tf[t].buffer_ema_200, RX_FEATURE_SHIFT);
-      const double px     = iClose(_Symbol, g_tf[t].timeframe, RX_FEATURE_SHIFT);
-      // Same TF-valid gate as the RX capture: a TF only votes when its core
-      // indicators are present, and DI votes only when both DI lines are valid.
-      if(RX_Pos(rsi) && RX_Pos(atr) && RX_Pos(ema200) && px > 0.0)
-      {
-         if((px > ema200) == is_buy) ema_align++;
-         const double pdi = RX_Buf(g_tf[t].buffer_plus_di, RX_FEATURE_SHIFT);
-         const double mdi = RX_Buf(g_tf[t].buffer_minus_di, RX_FEATURE_SHIFT);
-         if(RX_Ok(pdi) && RX_Ok(mdi) && ((is_buy && pdi > mdi) || (!is_buy && mdi > pdi)))
-            di_align++;
-      }
-      const double adx   = RX_Buf(g_tf[t].buffer_adx, RX_FEATURE_SHIFT);
-      const double adx_b = RX_Buf(g_tf[t].buffer_adx, RX_SLOPE_SHIFT);
-      const double slope = (RX_Pos(adx) && RX_Pos(adx_b)) ? (adx - adx_b) / RX_SLOPE_LOOKBACK : RX_NA;
-      if(g_tf[t].timeframe == PERIOD_H1)       h1_adx_slope  = slope;
-      else if(g_tf[t].timeframe == PERIOD_M30) m30_adx_slope = slope;
-      if(g_tf[t].timeframe == PERIOD_M1)
-      {
-         m1_atr = atr;
-         const double atr_b = RX_Buf(g_tf[t].buffer_atr, RX_SLOPE_SHIFT);
-         m1_atr_regime = (RX_Pos(atr) && RX_Pos(atr_b)) ? atr / atr_b : RX_NA;
-      }
-   }
-   // Completed signal-candle terms (Fill_PriceAction formulas, shift 1).
-   double candle_atr_norm = 0.0, spread_atr_norm = 0.0;
-   if(RX_Pos(m1_atr))
-   {
-      const double hi = iHigh(_Symbol, PERIOD_CURRENT, RX_FEATURE_SHIFT);
-      const double lo = iLow(_Symbol, PERIOD_CURRENT, RX_FEATURE_SHIFT);
-      if(hi > 0.0 && lo > 0.0) candle_atr_norm = (hi - lo) / m1_atr;
-      spread_atr_norm = (double)SymbolInfoInteger(_Symbol, SYMBOL_SPREAD) * _Point / m1_atr;
-   }
-   // Six risk flags of research mode A (missing inputs count as risk, so a
-   // broken buffer can only make the gate stricter, never looser).
-   int score = 0;
-   string flags = "";
-   if(ema_align < inp_filter_min_ema200_align)                                { score++; flags += "ALIGN;"; }
-   if(!RX_Ok(m30_adx_slope) || m30_adx_slope > inp_filter_max_m30_adx_slope)  { score++; flags += "M30ADX;"; }
-   if(spread_atr_norm < inp_filter_min_spread_atr_norm)                        { score++; flags += "SPREAD;"; }
-   if(!RX_Ok(m1_atr_regime) || m1_atr_regime > inp_filter_max_m1_atr_regime)  { score++; flags += "ATRREG;"; }
-   if(candle_atr_norm > inp_filter_max_candle_atr_norm)                        { score++; flags += "CANDLE;"; }
-   if(di_align < inp_filter_min_di_align)                                      { score++; flags += "DIALIGN;"; }
-   // --- Deep-Stop Guard (Mode D) metrics ---
-   bool h4_di_against = false;
-   int trend_against_count = 0;
-   int di_against_count = 0;
-   double room_against_atr_h4 = -1.0;
-   {
-      for(int t = 0; t < TF_COUNT; t++)
-      {
-         const double pdi = RX_Buf(g_tf[t].buffer_plus_di, RX_FEATURE_SHIFT);
-         const double mdi = RX_Buf(g_tf[t].buffer_minus_di, RX_FEATURE_SHIFT);
-         if(RX_Ok(pdi) && RX_Ok(mdi))
-         {
-            bool da = (is_buy ? (pdi < mdi) : (mdi < pdi));
-            if(da) di_against_count++;
-            if(g_tf[t].timeframe == PERIOD_H4) h4_di_against = da;
-         }
-         const double e20  = RX_Buf(g_tf[t].buffer_ema_20, RX_FEATURE_SHIFT);
-         const double e50  = RX_Buf(g_tf[t].buffer_ema_50, RX_FEATURE_SHIFT);
-         const double e100 = RX_Buf(g_tf[t].buffer_ema_100, RX_FEATURE_SHIFT);
-         const double e200 = RX_Buf(g_tf[t].buffer_ema_200, RX_FEATURE_SHIFT);
-         if(RX_Pos(e20) && RX_Pos(e50) && RX_Pos(e100) && RX_Pos(e200))
-         {
-            string ord = GetEMAOrder(e20,e50,e100,e200);
-            bool ta = (is_buy ? (ord == "E200>E100>E50>E20") : (ord == "E20>E50>E100>E200"));
-            if(ta) trend_against_count++;
-         }
-      }
-      // Room against on H4: distance from entry(close) to recent adverse swing in ATR(H4)
-      double h4_atr = RX_Buf(g_tf[ArraySize(g_tf)-1].buffer_atr, RX_FEATURE_SHIFT); // fallback
-      for(int t = 0; t < TF_COUNT; t++) if(g_tf[t].timeframe == PERIOD_H4) { h4_atr = RX_Buf(g_tf[t].buffer_atr, RX_FEATURE_SHIFT); break; }
-      if(RX_Pos(h4_atr))
-      {
-         int lookback = 50;
-         int bars = iBars(_Symbol, PERIOD_H4);
-         if(bars < lookback + 2) lookback = MathMax(10, bars - 2);
-         double hi = -1e100, lo = 1e100;
-         for(int b=1; b<=lookback; b++)
-         {
-            double hh = iHigh(_Symbol, PERIOD_H4, b);
-            double ll = iLow(_Symbol, PERIOD_H4, b);
-            if(hh > hi) hi = hh;
-            if(ll < lo) lo = ll;
-         }
-         double entry_ref = iClose(_Symbol, PERIOD_CURRENT, RX_FEATURE_SHIFT);
-         if(entry_ref <= 0.0) entry_ref = SymbolInfoDouble(_Symbol, SYMBOL_BID);
-         if(is_buy) room_against_atr_h4 = (entry_ref - lo) / h4_atr;
-         else       room_against_atr_h4 = (hi - entry_ref) / h4_atr;
-      }
-   }
-
-   bool allow = true;
-   if(inp_signal_filter_mode == SIGNAL_FILTER_RISK_SCORE)
-      allow = (score <= inp_filter_max_risk_score);
-   else if(inp_signal_filter_mode == SIGNAL_FILTER_ALIGN_ADX)
-      allow = (ema_align >= inp_filter_min_ema200_align) && RX_Ok(h1_adx_slope) &&
-              (h1_adx_slope < inp_filter_max_h1_adx_slope);
-   else if(inp_signal_filter_mode == SIGNAL_FILTER_ALIGN_SPREAD)
-      allow = (ema_align >= inp_filter_min_ema200_align) &&
-              (spread_atr_norm >= inp_filter_min_spread_atr_norm);
-   else if(inp_signal_filter_mode == SIGNAL_FILTER_DEEPSTOP_GUARD)
-   {
-      // Smart deep-stop guard (evidence: Files1 XAUUSD 6741 + file3 XAUUST 5824, 2014-2026).
-      // Blocks only the toxic combos; keeps benign H4-against cases (H4+DA / H4+TA / H4+RM).
-      // Backtest (Files1 all): baseline n=6741 pnl=-7639 stop=86 | SMART n=4477 pnl=+593 stop=37 ds=35
-      // Backtest (Files1 2014-2016): baseline n=1283 pnl=-2836 stop=15 | SMART n=861 pnl=+211 stop=3 ds=3
-      // Backtest (file3 2014-2016): baseline n=1180 pnl=-2697 stop=14 | SMART n=792 pnl=+152 stop=3 ds=3
-      const bool room_h4_known = (room_against_atr_h4 >= 0.0);
-      const bool room_h4_tight = (room_h4_known && room_against_atr_h4 < 2.0);
-      const bool room_h4_roomy = (room_h4_known && room_against_atr_h4 >= 2.0);
-      const bool trend_against_3 = (trend_against_count >= 3);
-      const bool di_against_5 = (di_against_count >= 5);
-      const int deep_risk_score = (h4_di_against ? 1 : 0) + (trend_against_3 ? 1 : 0) + (room_h4_tight ? 1 : 0) + (di_against_5 ? 1 : 0);
-
-      // Score 4: all four risk flags active (most toxic bucket).
-      const bool score4_full_conflict = h4_di_against && trend_against_3 && room_h4_tight && di_against_5;
-      // H4-only trap: H4 DI against but the other 3 flags are explicitly safe (known).
-      const bool h4_only_trap = h4_di_against && (!trend_against_3) && room_h4_roomy && (!di_against_5);
-      // Hidden trend opposition: EMA stack against on 3+ TFs while H4 DI has not flipped.
-      const bool hidden_trend_opposition = (!h4_di_against) && trend_against_3;
-
-      bool blocked = false;
-      string why = "";
-      if(inp_filter_block_score4_full_conflict && score4_full_conflict) { blocked = true; why += "SCORE4;"; }
-      if(inp_filter_block_h4_only_trap && h4_only_trap) { blocked = true; why += "H4_ONLY_TRAP;"; }
-      if(inp_filter_block_hidden_trend_opposition && hidden_trend_opposition) { blocked = true; why += "HIDDEN_TREND_AGAINST;"; }
-      // Optional extra manual guards (default off):
-      if(inp_filter_block_trend_against_min > 0 && trend_against_count >= inp_filter_block_trend_against_min) { blocked = true; why += "TREND_AGAINST;"; }
-      if(inp_filter_block_di_against_count_min > 0 && di_against_count >= inp_filter_block_di_against_count_min) { blocked = true; why += "DI_AGAINST_COUNT;"; }
-      if(inp_filter_min_room_against_h4_atr > 0.0 && room_against_atr_h4 >= 0.0 && room_against_atr_h4 < inp_filter_min_room_against_h4_atr) { blocked = true; why += "ROOM_H4;"; }
-      if(blocked) flags += ("DS_SCORE=" + IntegerToString(deep_risk_score) + ";" + why);
-      allow = !blocked;
-   }
-   detail = "|Mode=" + IntegerToString((int)inp_signal_filter_mode)
-          + "|Align=" + IntegerToString(ema_align)
-          + "|DIAlign=" + IntegerToString(di_align)
-          + "|H1ADX=" + (RX_Ok(h1_adx_slope) ? DoubleToString(h1_adx_slope, 4) : "NA")
-          + "|SpreadN=" + DoubleToString(spread_atr_norm, 4)
-          + "|CandleN=" + DoubleToString(candle_atr_norm, 4)
-          + "|Score=" + IntegerToString(score)
-          + "|Flags=" + flags
-          + "|H4DIAgainst=" + (h4_di_against ? "1" : "0")
-          + "|TrendAgainst=" + IntegerToString(trend_against_count)
-          + "|DIAgainstCount=" + IntegerToString(di_against_count)
-          + "|RoomH4=" + DoubleToString(room_against_atr_h4, 4);
-   return allow;
-}
 void ReferenceHandleSignal(const bool bullish, const SReferencePattern &pattern, const MqlRates &bar)
 {
    string source = "DIVERGENCE_TXT_" + ReferenceScaleName(pattern.scale);
@@ -17041,15 +16752,6 @@ void ReferenceHandleSignal(const bool bullish, const SReferencePattern &pattern,
    {
       Print("DIVERGENCE_TXT_SIGNAL_BLOCKED|Reason=", gate_reason, "|Side=", bullish ? "BUY" : "SELL",
             gate_reason == "NETTING_ACCOUNT" ? "|Hint=HEDGING_ACCOUNT_REQUIRED" : "");
-      return;
-   }
-   // Research signal filter (modes A/B/C, see ENUM_SIGNAL_FILTER_MODE): runs
-   // before any setup state or geometry is written, so a blocked signal leaves
-   // no trace. Default mode 0 never reaches this branch's body effect.
-   string filter_detail = "";
-   if(!SignalFilterAllows(bullish, filter_detail))
-   {
-      Print("DIVERGENCE_TXT_SIGNAL_BLOCKED|Reason=SIGNAL_FILTER|Side=", bullish ? "BUY" : "SELL", filter_detail);
       return;
    }
    // Publish only the selected geometry to passive exports. Detection itself
@@ -46055,7 +45757,6 @@ bool ReferenceSetPendingTargets(const int idx, const double target)
 bool ReferencePlaceLimitEntry(const int idx, const int step, const double target)
 {
    if(step < 2 || step > 5 || !IsMarketOpen()) return false;
-   if(idx >= 0 && idx < g_setup_cnt && !DeepStopGateAllowsStep(step, g_setups[idx].is_bullish)) return false;
    if(g_setups[idx].reference_leg_filled[step-1] || g_setups[idx].reference_order_tickets[step-1] != 0) return false;
    bool bullish = g_setups[idx].is_bullish;
    double price = g_setups[idx].stop_levels[step-1];
@@ -46203,7 +45904,6 @@ void ManageReferenceSetup(const int idx)
       for(int leg = 2; leg <= 5; leg++)
       {
          if(g_setups[idx].reference_leg_filled[leg-1] || g_setups[idx].reference_order_tickets[leg-1] != 0) continue;
-         if(!DeepStopGateAllowsStep(leg, g_setups[idx].is_bullish)) continue;
          if(ReferencePlaceLimitEntry(idx, leg, target)) changed = true;
       }
    }
