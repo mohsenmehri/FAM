@@ -13,6 +13,32 @@
 #define V923_MARKET_HORIZON_BARS 12
 #define V923_TARGET_ATR_MULTIPLE 1.0
 #include <Trade\Trade.mqh>
+// Optional Win32 GDI capture used ONLY in Strategy Tester Visual Mode when the
+// user has enabled "Allow DLL imports" (MT5 disables ChartScreenShot() inside
+// Strategy Tester). Every DLL call is strictly guarded by TERMINAL_DLLS_ALLOWED
+// and MQL_DLLS_ALLOWED; when disabled, the EA falls back to the 100% pure-MQL5
+// chart PNG renderer with zero DLL calls.
+#import "user32.dll"
+   long GetDesktopWindow();
+   long GetWindow(long hWnd, uint uCmd);
+   int  IsWindowVisible(long hWnd);
+   int  IsIconic(long hWnd);
+   int  GetWindowTextW(long hWnd, ushort &lpString[], int nMaxCount);
+   int  GetWindowRect(long hWnd, int &lpRect[]);
+   long GetDC(long hWnd);
+   int  ReleaseDC(long hWnd, long hDC);
+   int  PrintWindow(long hWnd, long hdcBlt, uint nFlags);
+   long GetForegroundWindow();
+#import
+#import "gdi32.dll"
+   long CreateCompatibleDC(long hdc);
+   int  DeleteDC(long hdc);
+   long CreateCompatibleBitmap(long hdc, int cx, int cy);
+   long SelectObject(long hdc, long h);
+   int  DeleteObject(long ho);
+   int  BitBlt(long hdcDest, int x, int y, int cx, int cy, long hdcSrc, int x1, int y1, uint rop);
+   int  GetDIBits(long hdc, long hbm, uint start, uint cLines, uchar &lpvBits[], int &lpbmi[], uint usage);
+#import
 // --- UTF-8 text output ---------------------------------------------------
 // MQL5 has no UTF-8 flag for text files. FILE_UNICODE (64) writes UTF-16LE and
 // the old "#define FILE_UTF8 8" was in fact FILE_CSV, which produced files with
@@ -12908,6 +12934,11 @@ struct SPendingStopShot
    string src_rel_path;   // Local/Agent MQL5\Files\ path passed to ChartScreenShot
    string dst_rel_path;   // Target path inside Terminal\Common\Files\
    int    setup_id;
+   bool   has_dir;
+   bool   is_bull;
+   int    step;
+   string reason;
+   double pnl;
    int    width;
    int    height;
    ulong  queued_ms;      // Real wall-clock GetTickCount64() when queued
@@ -12918,6 +12949,8 @@ struct SPendingStopShot
 SPendingStopShot     g_pending_stop_shots[];
 int                  g_pending_stop_shot_cnt = 0;
 ulong                g_stop_shot_overlay_until_ms = 0;
+bool                 g_ss_crc32_ready = false;
+uint                 g_ss_crc32_table[256];
 
 // TradingView Pine v9 parity trade visuals (auto-extend while open, freeze on close)
 struct STVTradeVisual
@@ -42370,7 +42403,7 @@ void AccountStopCheck()
    if(!had_active_setup && inp_screenshot_on_stop)
    {
       orphan_overlay = BuildStopScreenshotTradesOverlay(0, false, false, 0, "ACCOUNT_STOP", floating);
-      if(g_testing && g_visual)
+      if(g_testing)
          CaptureStopScreenshotInternal(0, false, false, 0, "ACCOUNT_STOP", floating, orphan_overlay);
    }
    // Sweep orphans: our magic/symbol positions and orders with no active setup.
@@ -43221,9 +43254,9 @@ void CloseSetupWithReason(int idx, string reason)
                                                       g_setups[idx].is_bullish,
                                                       g_setups[idx].current_step,
                                                       reason, pre_close_pnl);
-      // In Strategy Tester Visual Mode simulated time is frozen (0 slippage): capture
-      // BEFORE cancelling/closing so open position & pending LIMIT lines remain on chart.
-      if(g_testing && g_visual)
+      // In Strategy Tester simulated time is frozen (0 slippage): capture
+      // BEFORE cancelling/closing so open position & pending LIMIT lines remain visible.
+      if(g_testing)
          CaptureStopScreenshotForSetup(idx, reason, evt_str, pre_close_pnl, stop_overlay);
    }
    // RX audit only: EXIT_REQUESTED is never a final label.
@@ -44650,14 +44683,32 @@ int OnInit()
    g_fast_mode_active = (g_testing && !g_visual && inp_fast_backtest_mode);
    ArrayInitialize(g_setup_stop_shot_taken, false);
    g_stop_shot_seq = 0;
-   if(inp_screenshot_on_stop)
+   if(inp_screenshot_on_stop && !MQLInfoInteger(MQL_OPTIMIZATION))
    {
-      if(g_testing && !g_visual)
-         Print("STOP_SCREENSHOT|Enabled=YES|Status=INACTIVE_IN_NON_VISUAL_TESTER|Hint=Enable Visual mode in Strategy Tester to save stop screenshots");
-      else if(!MQLInfoInteger(MQL_OPTIMIZATION))
-         Print("STOP_SCREENSHOT|Enabled=YES|Folder=", (inp_stop_screenshot_folder == "" ? "<root>" : inp_stop_screenshot_folder),
-               "|Size=", inp_stop_screenshot_width, "x", inp_stop_screenshot_height,
+      bool ss_dll_ok = (TerminalInfoInteger(TERMINAL_DLLS_ALLOWED) != 0 &&
+                        MQLInfoInteger(MQL_DLLS_ALLOWED) != 0);
+      string ss_folder_disp = (inp_stop_screenshot_folder == "" ? "<root>" : inp_stop_screenshot_folder);
+      if(g_testing && g_visual)
+      {
+         if(ss_dll_ok)
+            Print("STOP_SCREENSHOT|Enabled=YES|Mode=WIN32_VISUAL_WINDOW+PURE_MQL5_FALLBACK|Folder=",
+                  ss_folder_disp, "|CopyToCommon=", (inp_stop_screenshot_copy_common ? "YES" : "NO"));
+         else
+            Print("STOP_SCREENSHOT|Enabled=YES|Mode=PURE_MQL5_CHART_PNG|Folder=",
+                  ss_folder_disp, "|CopyToCommon=", (inp_stop_screenshot_copy_common ? "YES" : "NO"),
+                  "|Tip=Enable Tools->Options->Expert Advisors->Allow DLL imports to capture exact MT5 Visual Tester window");
+      }
+      else if(g_testing)
+      {
+         Print("STOP_SCREENSHOT|Enabled=YES|Mode=PURE_MQL5_CHART_PNG(NON_VISUAL_TESTER)|Folder=",
+               ss_folder_disp, "|CopyToCommon=", (inp_stop_screenshot_copy_common ? "YES" : "NO"));
+      }
+      else
+      {
+         Print("STOP_SCREENSHOT|Enabled=YES|Mode=NATIVE_CHART_SCREENSHOT+PURE_MQL5_FALLBACK|Folder=",
+               ss_folder_disp, "|Size=", inp_stop_screenshot_width, "x", inp_stop_screenshot_height,
                "|CopyToCommon=", (inp_stop_screenshot_copy_common ? "YES" : "NO"));
+      }
    }
    for(int p=0;p<4;p++) g_profile_stats[p].Reset();
    ME_Initialize();
@@ -47657,8 +47708,917 @@ bool TryChartScreenShotWithFallbacks(const string sub_rel_path, const string fla
    }
    return false;
 }
+// =========================================================================
+// 3-TIER STOP SCREENSHOT ENGINE (Live/Demo + Visual Tester + Non-Visual)
+//  Tier 1 (Live/Demo): native ChartScreenShot() + async FILE_COMMON copy.
+//  Tier 2 (Strategy Tester Visual + Allow DLL imports): direct Win32 GDI
+//          capture of the "Strategy Tester Visualization" window encoded as
+//          standard compressed PNG via MQL5 CryptEncode(CRYPT_ARCH_ZIP).
+//          (MetaQuotes explicitly disabled ChartScreenShot() inside Tester.)
+//  Tier 3 (Universal pure-MQL5 fallback, ZERO DLLs): renders a crisp
+//          1440x860 TradingView-style dark candlestick + EMA200 + RSI(14) +
+//          S1..S5 / AVG / TP / SL + Stop HUD PNG straight to disk.
+// =========================================================================
+void SS_InitCrc32()
+{
+   if(g_ss_crc32_ready) return;
+   for(uint i = 0; i < 256; i++)
+   {
+      uint c = i;
+      for(int k = 0; k < 8; k++)
+      {
+         if((c & 1) != 0) c = (c >> 1) ^ 0xEDB88320;
+         else             c = (c >> 1);
+      }
+      g_ss_crc32_table[i] = c;
+   }
+   g_ss_crc32_ready = true;
+}
+uint SS_Crc32(const uchar &buf[], const int start, const int len)
+{
+   SS_InitCrc32();
+   uint crc = 0xFFFFFFFF;
+   for(int i = 0; i < len; i++)
+   {
+      uint idx = (crc ^ (uint)buf[start + i]) & 0xFF;
+      crc = (crc >> 8) ^ g_ss_crc32_table[idx];
+   }
+   return (crc ^ 0xFFFFFFFF);
+}
+void SS_PutBE32(uchar &out[], int &pos, const uint v)
+{
+   out[pos++] = (uchar)((v >> 24) & 0xFF);
+   out[pos++] = (uchar)((v >> 16) & 0xFF);
+   out[pos++] = (uchar)((v >> 8)  & 0xFF);
+   out[pos++] = (uchar)(v & 0xFF);
+}
+uint SS_CalcAdler32(const uchar &data[], const int len)
+{
+   uint s1 = 1;
+   uint s2 = 0;
+   for(int i = 0; i < len; i++)
+   {
+      s1 += (uint)data[i];
+      if(s1 >= 65521) s1 -= 65521;
+      s2 += s1;
+      if(s2 >= 65521) s2 -= 65521;
+   }
+   return ((s2 << 16) | s1);
+}
+bool SS_BuildZlibUncompressed(const uchar &raw[], uchar &zlib_out[])
+{
+   int n = ArraySize(raw);
+   if(n <= 0) return false;
+   int blocks = (n + 65534) / 65535;
+   int total  = 2 + n + blocks * 5 + 4;
+   if(ArrayResize(zlib_out, total) < total) return false;
+   int pos = 0;
+   zlib_out[pos++] = 0x78;
+   zlib_out[pos++] = 0x01;
+   int off = 0;
+   while(off < n)
+   {
+      int blen = n - off;
+      if(blen > 65535) blen = 65535;
+      bool last = (off + blen >= n);
+      zlib_out[pos++] = (uchar)(last ? 0x01 : 0x00);
+      zlib_out[pos++] = (uchar)(blen & 0xFF);
+      zlib_out[pos++] = (uchar)((blen >> 8) & 0xFF);
+      uint nlen = (~((uint)blen)) & 0xFFFF;
+      zlib_out[pos++] = (uchar)(nlen & 0xFF);
+      zlib_out[pos++] = (uchar)((nlen >> 8) & 0xFF);
+      ArrayCopy(zlib_out, raw, pos, off, blen);
+      pos += blen;
+      off += blen;
+   }
+   uint adler = SS_CalcAdler32(raw, n);
+   SS_PutBE32(zlib_out, pos, adler);
+   return (pos == total);
+}
+bool SS_BuildZlibPayload(const uchar &raw[], uchar &zlib_out[])
+{
+   uchar empty_key[];
+   ArrayResize(empty_key, 0);
+   ResetLastError();
+   int zlen = CryptEncode(CRYPT_ARCH_ZIP, raw, empty_key, zlib_out);
+   if(zlen >= 6 &&
+      (zlib_out[0] & 0x0F) == 8 &&
+      (((uint)zlib_out[0] * 256 + (uint)zlib_out[1]) % 31) == 0)
+   {
+      return true;
+   }
+   return SS_BuildZlibUncompressed(raw, zlib_out);
+}
+bool SS_BuildPngBytes(const int w, const int h, const uchar &png_raw[], uchar &png_out[])
+{
+   if(w <= 0 || h <= 0) return false;
+   int expected = h * (1 + w * 3);
+   if(ArraySize(png_raw) != expected) return false;
+   uchar zlib_data[];
+   if(!SS_BuildZlibPayload(png_raw, zlib_data)) return false;
+   int zlen = ArraySize(zlib_data);
+   if(zlen <= 0) return false;
+   // 8 (sig) + 25 (IHDR) + (12 + zlen) (IDAT) + 12 (IEND)
+   int total = 8 + 25 + 12 + zlen + 12;
+   if(ArrayResize(png_out, total) < total) return false;
+   int pos = 0;
+   // PNG signature
+   png_out[pos++] = 0x89; png_out[pos++] = 0x50; png_out[pos++] = 0x4E; png_out[pos++] = 0x47;
+   png_out[pos++] = 0x0D; png_out[pos++] = 0x0A; png_out[pos++] = 0x1A; png_out[pos++] = 0x0A;
+   // IHDR chunk
+   SS_PutBE32(png_out, pos, 13);
+   int ihdr_type_pos = pos;
+   png_out[pos++] = 'I'; png_out[pos++] = 'H'; png_out[pos++] = 'D'; png_out[pos++] = 'R';
+   SS_PutBE32(png_out, pos, (uint)w);
+   SS_PutBE32(png_out, pos, (uint)h);
+   png_out[pos++] = 8; // bit depth
+   png_out[pos++] = 2; // color type: RGB truecolor
+   png_out[pos++] = 0; // compression: deflate
+   png_out[pos++] = 0; // filter: adaptive
+   png_out[pos++] = 0; // interlace: none
+   uint ihdr_crc = SS_Crc32(png_out, ihdr_type_pos, 17);
+   SS_PutBE32(png_out, pos, ihdr_crc);
+   // IDAT chunk
+   SS_PutBE32(png_out, pos, (uint)zlen);
+   int idat_type_pos = pos;
+   png_out[pos++] = 'I'; png_out[pos++] = 'D'; png_out[pos++] = 'A'; png_out[pos++] = 'T';
+   ArrayCopy(png_out, zlib_data, pos, 0, zlen);
+   pos += zlen;
+   uint idat_crc = SS_Crc32(png_out, idat_type_pos, 4 + zlen);
+   SS_PutBE32(png_out, pos, idat_crc);
+   // IEND chunk (constant CRC 0xAE426082)
+   png_out[pos++] = 0x00; png_out[pos++] = 0x00; png_out[pos++] = 0x00; png_out[pos++] = 0x00;
+   png_out[pos++] = 'I';  png_out[pos++] = 'E';  png_out[pos++] = 'N';  png_out[pos++] = 'D';
+   png_out[pos++] = 0xAE; png_out[pos++] = 0x42; png_out[pos++] = 0x60; png_out[pos++] = 0x82;
+   return (pos == total);
+}
+bool SS_SavePngBytesToFiles(const string rel_path, const uchar &png_bytes[],
+                            const bool copy_common, bool &saved_local,
+                            bool &saved_common, ulong &out_bytes)
+{
+   saved_local  = false;
+   saved_common = false;
+   out_bytes    = 0;
+   int n = ArraySize(png_bytes);
+   if(n < 67) return false;
+   int h_loc = FileOpen(rel_path, FILE_WRITE | FILE_BIN);
+   if(h_loc != INVALID_HANDLE)
+   {
+      uint w1 = FileWriteArray(h_loc, png_bytes, 0, n);
+      FileClose(h_loc);
+      if((int)w1 == n) saved_local = true;
+   }
+   if(copy_common)
+   {
+      int h_com = FileOpen(rel_path, FILE_WRITE | FILE_BIN | FILE_COMMON);
+      if(h_com != INVALID_HANDLE)
+      {
+         uint w2 = FileWriteArray(h_com, png_bytes, 0, n);
+         FileClose(h_com);
+         if((int)w2 == n) saved_common = true;
+      }
+   }
+   if(saved_local || saved_common)
+   {
+      out_bytes = (ulong)n;
+      return true;
+   }
+   return false;
+}
+// --- Tier 2: Win32 Strategy Tester Visualization Window Capture ---
+long SS_FindVisualTesterHwnd(string &matched_title)
+{
+   matched_title = "";
+   long best_hwnd = 0;
+   int  best_score = 0;
+   string sym_u = ToUpperASCII(_Symbol);
+   string tf_u  = ToUpperASCII(TFToStr(PERIOD_CURRENT));
+   long desk = GetDesktopWindow();
+   long h = GetWindow(desk, 5); // GW_CHILD
+   ushort tbuf[];
+   ArrayResize(tbuf, 256);
+   int rect[4];
+   for(int guard = 0; h != 0 && guard < 4096; guard++)
+   {
+      if(IsWindowVisible(h) != 0 && IsIconic(h) == 0)
+      {
+         ArrayInitialize(tbuf, 0);
+         int tlen = GetWindowTextW(h, tbuf, 255);
+         if(tlen > 0)
+         {
+            string title = ShortArrayToString(tbuf, 0, tlen);
+            string tu = ToUpperASCII(title);
+            int score = 0;
+            if(StringFind(tu, "STRATEGY TESTER VISUALIZATION") >= 0) score += 120;
+            else if(StringFind(tu, "VISUALIZATION") >= 0)            score += 75;
+            else if(StringFind(title, "Визуализация") >= 0)          score += 90;
+            else if(StringFind(tu, "VISUALISIERUNG") >= 0)           score += 90;
+            if(sym_u != "" && StringFind(tu, sym_u) >= 0)            score += 45;
+            if(tf_u  != "" && StringFind(tu, "," + tf_u) >= 0)       score += 25;
+            if(StringFind(tu, "TESTER") >= 0 || StringFind(title, "Тестер") >= 0) score += 20;
+            if(score >= 60 && GetWindowRect(h, rect) != 0)
+            {
+               int rw = rect[2] - rect[0];
+               int rh = rect[3] - rect[1];
+               if(rw >= 320 && rh >= 240 && rw <= 7680 && rh <= 4320)
+               {
+                  if(score > best_score)
+                  {
+                     best_score = score;
+                     best_hwnd  = h;
+                     matched_title = title;
+                  }
+               }
+            }
+         }
+      }
+      h = GetWindow(h, 2); // GW_HWNDNEXT
+   }
+   if(best_hwnd != 0) return best_hwnd;
+   long ch_hwnd = ChartGetInteger(0, CHART_WINDOW_HANDLE);
+   if(ch_hwnd != 0 && IsWindowVisible(ch_hwnd) != 0 && IsIconic(ch_hwnd) == 0)
+   {
+      if(GetWindowRect(ch_hwnd, rect) != 0 && (rect[2] - rect[0]) >= 320 && (rect[3] - rect[1]) >= 240)
+      {
+         matched_title = "CHART_WINDOW_HANDLE";
+         return ch_hwnd;
+      }
+   }
+   return 0;
+}
+bool SS_DibFrameHasContent(const uchar &dib[], const int w, const int h, const int dib_stride)
+{
+   if(w <= 0 || h <= 0 || ArraySize(dib) < dib_stride * h) return false;
+   int non_zero = 0;
+   uchar first_b = dib[0], first_g = dib[1], first_r = dib[2];
+   int diff_from_first = 0;
+   int step_y = MathMax(1, h / 16);
+   int step_x = MathMax(1, w / 16);
+   for(int y = step_y / 2; y < h; y += step_y)
+   {
+      int row_off = y * dib_stride;
+      for(int x = step_x / 2; x < w; x += step_x)
+      {
+         int off = row_off + x * 3;
+         uchar b = dib[off], g = dib[off + 1], r = dib[off + 2];
+         if(b != 0 || g != 0 || r != 0) non_zero++;
+         if(b != first_b || g != first_g || r != first_r) diff_from_first++;
+      }
+   }
+   return (non_zero >= 8 && diff_from_first >= 8);
+}
+bool SS_CaptureVisualTesterWindowPng(const string rel_path, const bool copy_common,
+                                     int &out_w, int &out_h, ulong &out_bytes,
+                                     bool &saved_local, bool &saved_common,
+                                     string &out_win_title)
+{
+   out_w = 0; out_h = 0; out_bytes = 0;
+   saved_local = false; saved_common = false;
+   out_win_title = "";
+   if(TerminalInfoInteger(TERMINAL_DLLS_ALLOWED) == 0 ||
+      MQLInfoInteger(MQL_DLLS_ALLOWED) == 0)
+      return false;
+   long hwnd = SS_FindVisualTesterHwnd(out_win_title);
+   if(hwnd == 0) return false;
+   int rect[4];
+   if(GetWindowRect(hwnd, rect) == 0) return false;
+   int w = rect[2] - rect[0];
+   int h = rect[3] - rect[1];
+   if(w < 320 || h < 240 || w > 7680 || h > 4320) return false;
+   long hdc_screen = GetDC(0);
+   if(hdc_screen == 0) return false;
+   long hdc_mem = CreateCompatibleDC(hdc_screen);
+   if(hdc_mem == 0)
+   {
+      ReleaseDC(0, hdc_screen);
+      return false;
+   }
+   long hbmp = CreateCompatibleBitmap(hdc_screen, w, h);
+   if(hbmp == 0)
+   {
+      DeleteDC(hdc_mem);
+      ReleaseDC(0, hdc_screen);
+      return false;
+   }
+   long hold = SelectObject(hdc_mem, hbmp);
+   int dib_stride = ((w * 3 + 3) / 4) * 4;
+   uchar dib_bits[];
+   int bmi[10];
+   ArrayInitialize(bmi, 0);
+   bmi[0] = 40;                // biSize
+   bmi[1] = w;                 // biWidth
+   bmi[2] = -h;                // biHeight < 0 => top-down DIB
+   bmi[3] = (24 << 16) | 1;    // biPlanes=1, biBitCount=24
+   bmi[4] = 0;                 // BI_RGB
+   bool got_pixels = false;
+   if(ArrayResize(dib_bits, dib_stride * h) == dib_stride * h)
+   {
+      // Prefer PrintWindow(PW_RENDERFULLCONTENT=2) so even occluded tester windows capture cleanly
+      if(PrintWindow(hwnd, hdc_mem, 2) != 0)
+      {
+         if(GetDIBits(hdc_mem, hbmp, 0, (uint)h, dib_bits, bmi, 0) > 0 &&
+            SS_DibFrameHasContent(dib_bits, w, h, dib_stride))
+            got_pixels = true;
+      }
+      if(!got_pixels)
+      {
+         // Fallback: direct desktop BitBlt of the window rect
+         if(BitBlt(hdc_mem, 0, 0, w, h, hdc_screen, rect[0], rect[1], 0x00CC0020) != 0)
+         {
+            if(GetDIBits(hdc_mem, hbmp, 0, (uint)h, dib_bits, bmi, 0) > 0 &&
+               SS_DibFrameHasContent(dib_bits, w, h, dib_stride))
+               got_pixels = true;
+         }
+      }
+   }
+   SelectObject(hdc_mem, hold);
+   DeleteObject(hbmp);
+   DeleteDC(hdc_mem);
+   ReleaseDC(0, hdc_screen);
+   if(!got_pixels) return false;
+   int png_stride = 1 + w * 3;
+   uchar png_raw[];
+   if(ArrayResize(png_raw, png_stride * h) != png_stride * h) return false;
+   for(int y = 0; y < h; y++)
+   {
+      int drow = y * dib_stride;
+      int prow = y * png_stride;
+      png_raw[prow] = 0; // PNG filter: None
+      int p = prow + 1;
+      int d = drow;
+      for(int x = 0; x < w; x++)
+      {
+         png_raw[p++] = dib_bits[d + 2]; // R
+         png_raw[p++] = dib_bits[d + 1]; // G
+         png_raw[p++] = dib_bits[d + 0]; // B
+         d += 3;
+      }
+   }
+   uchar png_bytes[];
+   if(!SS_BuildPngBytes(w, h, png_raw, png_bytes)) return false;
+   if(!SS_SavePngBytesToFiles(rel_path, png_bytes, copy_common, saved_local, saved_common, out_bytes))
+      return false;
+   out_w = w;
+   out_h = h;
+   return true;
+}
+// --- Tier 3: Pure-MQL5 Dark-Theme Chart PNG Snapshot Renderer (ZERO DLLs) ---
+ulong SS_GlyphBits(const ushort ch)
+{
+   ushort c = ch;
+   if(c >= 'a' && c <= 'z') c = (ushort)(c - 32);
+   switch(c)
+   {
+      case ' ': return 0x000000000;
+      case '0': return 0x3A33AE62E;
+      case '1': return 0x11842108E;
+      case '2': return 0x3A213221F;
+      case '3': return 0x3A213062E;
+      case '4': return 0x08CA97C42;
+      case '5': return 0x7E1E0862E;
+      case '6': return 0x3A1E8C62E;
+      case '7': return 0x7C2222108;
+      case '8': return 0x3A317462E;
+      case '9': return 0x3A317844E;
+      case 'A': return 0x3A31FC631;
+      case 'B': return 0x7A31F463E;
+      case 'C': return 0x3A308422E;
+      case 'D': return 0x7A318C63E;
+      case 'E': return 0x7E10F421F;
+      case 'F': return 0x7E10F4210;
+      case 'G': return 0x3A309C62E;
+      case 'H': return 0x4631FC631;
+      case 'I': return 0x38842108E;
+      case 'J': return 0x1C4214A4C;
+      case 'K': return 0x4654C5251;
+      case 'L': return 0x42108421F;
+      case 'M': return 0x4775AC631;
+      case 'N': return 0x47359C631;
+      case 'O': return 0x3A318C62E;
+      case 'P': return 0x7A31F4210;
+      case 'Q': return 0x3A318D64D;
+      case 'R': return 0x7A31F5251;
+      case 'S': return 0x3A307062E;
+      case 'T': return 0x7C8421084;
+      case 'U': return 0x46318C62E;
+      case 'V': return 0x46318C544;
+      case 'W': return 0x4631AD771;
+      case 'X': return 0x462A22A31;
+      case 'Y': return 0x462A21084;
+      case 'Z': return 0x7C222221F;
+      case '.': return 0x00000018C;
+      case ',': return 0x000001088;
+      case ':': return 0x008401080;
+      case '-': return 0x0000F8000;
+      case '+': return 0x0084F9080;
+      case '/': return 0x044222110;
+      case '$': return 0x11F4717C4;
+      case '%': return 0x674422E60;
+      case '#': return 0x2BEA57D40;
+      case '(': return 0x088842082;
+      case ')': return 0x208210888;
+      case '[': return 0x39084210E;
+      case ']': return 0x38421084E;
+      case '|': return 0x108421084;
+      case '_': return 0x00000001F;
+      case '=': return 0x001F07C00;
+      case '!': return 0x108421004;
+      case '*': return 0x0144F9140;
+      default:  return 0x000000000;
+   }
+}
+void SS_SetPx(uchar &buf[], const int w, const int h, const int stride,
+              const int x, const int y, const uchar r, const uchar g, const uchar b)
+{
+   if(x < 0 || x >= w || y < 0 || y >= h) return;
+   int off = y * stride + 1 + x * 3;
+   buf[off]     = r;
+   buf[off + 1] = g;
+   buf[off + 2] = b;
+}
+void SS_FillRect(uchar &buf[], const int w, const int h, const int stride,
+                 int x0, int y0, int rw, int rh,
+                 const uchar r, const uchar g, const uchar b)
+{
+   if(rw <= 0 || rh <= 0) return;
+   int x1 = x0 + rw;
+   int y1 = y0 + rh;
+   if(x0 < 0) x0 = 0;
+   if(y0 < 0) y0 = 0;
+   if(x1 > w) x1 = w;
+   if(y1 > h) y1 = h;
+   for(int y = y0; y < y1; y++)
+   {
+      int off = y * stride + 1 + x0 * 3;
+      for(int x = x0; x < x1; x++)
+      {
+         buf[off++] = r;
+         buf[off++] = g;
+         buf[off++] = b;
+      }
+   }
+}
+void SS_DrawRectBorder(uchar &buf[], const int w, const int h, const int stride,
+                       const int x0, const int y0, const int rw, const int rh,
+                       const uchar r, const uchar g, const uchar b)
+{
+   SS_FillRect(buf, w, h, stride, x0, y0, rw, 1, r, g, b);
+   SS_FillRect(buf, w, h, stride, x0, y0 + rh - 1, rw, 1, r, g, b);
+   SS_FillRect(buf, w, h, stride, x0, y0, 1, rh, r, g, b);
+   SS_FillRect(buf, w, h, stride, x0 + rw - 1, y0, 1, rh, r, g, b);
+}
+void SS_DrawHLine(uchar &buf[], const int w, const int h, const int stride,
+                  const int x0, const int x1, const int y, const bool dashed,
+                  const uchar r, const uchar g, const uchar b)
+{
+   if(y < 0 || y >= h) return;
+   int xa = MathMax(0, MathMin(x0, x1));
+   int xb = MathMin(w - 1, MathMax(x0, x1));
+   for(int x = xa; x <= xb; x++)
+   {
+      if(dashed && ((x / 5) % 2 == 1)) continue;
+      int off = y * stride + 1 + x * 3;
+      buf[off] = r; buf[off + 1] = g; buf[off + 2] = b;
+   }
+}
+void SS_DrawVLine(uchar &buf[], const int w, const int h, const int stride,
+                  const int x, const int y0, const int y1, const bool dashed,
+                  const uchar r, const uchar g, const uchar b)
+{
+   if(x < 0 || x >= w) return;
+   int ya = MathMax(0, MathMin(y0, y1));
+   int yb = MathMin(h - 1, MathMax(y0, y1));
+   for(int y = ya; y <= yb; y++)
+   {
+      if(dashed && ((y / 5) % 2 == 1)) continue;
+      int off = y * stride + 1 + x * 3;
+      buf[off] = r; buf[off + 1] = g; buf[off + 2] = b;
+   }
+}
+void SS_DrawLine(uchar &buf[], const int w, const int h, const int stride,
+                 int x0, int y0, int x1, int y1, const int thick,
+                 const uchar r, const uchar g, const uchar b)
+{
+   int dx = MathAbs(x1 - x0);
+   int dy = -MathAbs(y1 - y0);
+   int sx = (x0 < x1) ? 1 : -1;
+   int sy = (y0 < y1) ? 1 : -1;
+   int err = dx + dy;
+   int lim = dx - dy + 8;
+   for(int step = 0; step < lim; step++)
+   {
+      if(thick <= 1)
+         SS_SetPx(buf, w, h, stride, x0, y0, r, g, b);
+      else
+         SS_FillRect(buf, w, h, stride, x0, y0, thick, thick, r, g, b);
+      if(x0 == x1 && y0 == y1) break;
+      int e2 = 2 * err;
+      if(e2 >= dy) { err += dy; x0 += sx; }
+      if(e2 <= dx) { err += dx; y0 += sy; }
+   }
+}
+void SS_DrawText(uchar &buf[], const int w, const int h, const int stride,
+                 int x, const int y, const string text, const int scale,
+                 const uchar r, const uchar g, const uchar b)
+{
+   int sc = (scale < 1) ? 1 : scale;
+   int len = StringLen(text);
+   for(int i = 0; i < len; i++)
+   {
+      ulong bits = SS_GlyphBits(StringGetCharacter(text, i));
+      for(int row = 0; row < 7; row++)
+      {
+         int shift = (6 - row) * 5;
+         uint row_bits = (uint)((bits >> shift) & 0x1F);
+         for(int col = 0; col < 5; col++)
+         {
+            if(((row_bits >> (4 - col)) & 1) != 0)
+            {
+               if(sc == 1)
+                  SS_SetPx(buf, w, h, stride, x + col, y + row, r, g, b);
+               else
+                  SS_FillRect(buf, w, h, stride, x + col * sc, y + row * sc, sc, sc, r, g, b);
+            }
+         }
+      }
+      x += 6 * sc;
+   }
+}
+void SS_DrawPriceTag(uchar &buf[], const int w, const int h, const int stride,
+                     const int axis_x, const int y, const string lbl,
+                     const uchar br, const uchar bg, const uchar bb,
+                     const uchar tr, const uchar tg, const uchar tb)
+{
+   int bh = 15;
+   int bw = MathMin(w - axis_x - 2, StringLen(lbl) * 6 + 10);
+   int top = MathMax(62, MathMin(h - bh - 2, y - bh / 2));
+   SS_FillRect(buf, w, h, stride, axis_x + 1, top, bw, bh, br, bg, bb);
+   SS_DrawText(buf, w, h, stride, axis_x + 5, top + 4, lbl, 1, tr, tg, tb);
+}
+bool SS_RenderPureMql5StopChartPng(const string rel_path, const bool copy_common,
+                                   const int setup_id, const bool has_dir,
+                                   const bool is_bull, const int step,
+                                   const string reason, const double pnl,
+                                   int &out_w, int &out_h, ulong &out_bytes,
+                                   bool &saved_local, bool &saved_common)
+{
+   out_w = 0; out_h = 0; out_bytes = 0;
+   saved_local = false; saved_common = false;
+   const int W = 1440;
+   const int H = 860;
+   const int stride = 1 + W * 3;
+   uchar raw[];
+   if(ArrayResize(raw, stride * H) != stride * H) return false;
+   // Initialize PNG row filter bytes and dark-slate canvas background RGB(16,20,27)
+   for(int y = 0; y < H; y++)
+   {
+      int row = y * stride;
+      raw[row] = 0;
+      int p = row + 1;
+      for(int x = 0; x < W; x++)
+      {
+         raw[p++] = 16;
+         raw[p++] = 20;
+         raw[p++] = 27;
+      }
+   }
+   // Copy last 160 bars oldest -> newest
+   const int REQ_BARS = 160;
+   MqlRates rates[];
+   ArraySetAsSeries(rates, false);
+   int nbars = CopyRates(_Symbol, PERIOD_CURRENT, 0, REQ_BARS, rates);
+   if(nbars < 10)
+      nbars = CopyRates(_Symbol, PERIOD_CURRENT, 0, MathMax(10, Bars(_Symbol, PERIOD_CURRENT)), rates);
+   if(nbars < 2) return false;
+   // Fetch EMA200 and RSI(14) aligned oldest -> newest
+   double ema_buf[];
+   double rsi_buf[];
+   ArraySetAsSeries(ema_buf, false);
+   ArraySetAsSeries(rsi_buf, false);
+   bool has_ema = (g_tf[0].handle_ema_200 != INVALID_HANDLE &&
+                   CopyBuffer(g_tf[0].handle_ema_200, 0, 0, nbars, ema_buf) == nbars);
+   bool has_rsi = (g_tf[0].handle_rsi != INVALID_HANDLE &&
+                   CopyBuffer(g_tf[0].handle_rsi, 0, 0, nbars, rsi_buf) == nbars);
+   if(!has_rsi)
+   {
+      ArrayResize(rsi_buf, nbars);
+      ArrayInitialize(rsi_buf, 50.0);
+      double ag = 0.0, al = 0.0;
+      int p_rsi = MathMax(2, inp_rsi_period);
+      for(int i = 1; i < nbars; i++)
+      {
+         double chg = rates[i].close - rates[i - 1].close;
+         double g_val = (chg > 0.0) ? chg : 0.0;
+         double l_val = (chg < 0.0) ? -chg : 0.0;
+         if(i <= p_rsi) { ag += g_val / p_rsi; al += l_val / p_rsi; }
+         else           { ag = (ag * (p_rsi - 1) + g_val) / p_rsi; al = (al * (p_rsi - 1) + l_val) / p_rsi; }
+         rsi_buf[i] = (al <= 1e-12) ? 100.0 : (100.0 - 100.0 / (1.0 + ag / al));
+      }
+      has_rsi = true;
+   }
+   // Locate setup & visual ladder details for setup_id
+   int sidx = -1;
+   for(int i = g_setup_cnt - 1; i >= 0; i--)
+   {
+      if(g_setups[i].setup_id == setup_id) { sidx = i; break; }
+   }
+   int vidx = -1;
+   for(int i = g_tv_visual_cnt - 1; i >= 0; i--)
+   {
+      if(g_tv_visuals[i].setup_id == setup_id) { vidx = i; break; }
+   }
+   double levels[5];
+   bool   filled[5];
+   ArrayInitialize(levels, 0.0);
+   ArrayInitialize(filled, false);
+   double avg_px = 0.0, tp_px = 0.0, sl_px = 0.0;
+   datetime entry_time = 0;
+   if(sidx >= 0)
+   {
+      for(int k = 0; k < 5; k++)
+      {
+         levels[k] = g_setups[sidx].stop_levels[k];
+         filled[k] = (k < g_setups[sidx].current_step) || g_setups[sidx].reference_leg_filled[k];
+      }
+      if(g_setups[sidx].current_step >= 1 && g_setups[sidx].current_step <= 5)
+         tp_px = g_setups[sidx].target_levels[g_setups[sidx].current_step - 1];
+      entry_time = (g_setups[sidx].step_times[0] > 0) ? g_setups[sidx].step_times[0] : g_setups[sidx].signal_time;
+   }
+   if(vidx >= 0)
+   {
+      for(int k = 0; k < 5; k++)
+      {
+         if(g_tv_visuals[vidx].levels[k] > 0.0) levels[k] = g_tv_visuals[vidx].levels[k];
+         if(g_tv_visuals[vidx].filled[k]) filled[k] = true;
+      }
+      if(g_tv_visuals[vidx].avg_price > 0.0) avg_px = g_tv_visuals[vidx].avg_price;
+      if(g_tv_visuals[vidx].has_active_target && g_tv_visuals[vidx].active_target > 0.0)
+         tp_px = g_tv_visuals[vidx].active_target;
+      if(entry_time == 0) entry_time = g_tv_visuals[vidx].start_time;
+   }
+   // Read live open position SL/TP/Avg if captured pre-close
+   double vol_sum = 0.0, pv_sum = 0.0;
+   for(int p = 0; p < PositionsTotal(); p++)
+   {
+      ulong tk = PositionGetTicket(p);
+      if(tk == 0 || !PositionSelectByTicket(tk)) continue;
+      if(PositionGetString(POSITION_SYMBOL) != _Symbol) continue;
+      if((ulong)PositionGetInteger(POSITION_MAGIC) != inp_magic_number) continue;
+      double v = PositionGetDouble(POSITION_VOLUME);
+      double op = PositionGetDouble(POSITION_PRICE_OPEN);
+      vol_sum += v; pv_sum += op * v;
+      double psl = PositionGetDouble(POSITION_SL);
+      double ptp = PositionGetDouble(POSITION_TP);
+      if(psl > 0.0) sl_px = psl;
+      if(ptp > 0.0) tp_px = ptp;
+   }
+   if(vol_sum > 0.0) avg_px = pv_sum / vol_sum;
+   if(sl_px <= 0.0)  sl_px  = rates[nbars - 1].close;
+   // Pane geometry
+   const int HUD_H   = 54;
+   const int P_LEFT  = 16;
+   const int P_RIGHT = 1320;
+   const int P_TOP   = 62;
+   const int P_BOT   = 642;
+   const int R_TOP   = 660;
+   const int R_BOT   = 826;
+   const int P_W     = P_RIGHT - P_LEFT;
+   const int P_H     = P_BOT - P_TOP;
+   const int R_H     = R_BOT - R_TOP;
+   // Price Y-range including candles, EMA200, and trade levels
+   double pmin = rates[0].low, pmax = rates[0].high;
+   for(int i = 0; i < nbars; i++)
+   {
+      if(rates[i].low  < pmin) pmin = rates[i].low;
+      if(rates[i].high > pmax) pmax = rates[i].high;
+      if(has_ema && ema_buf[i] > 0.0 && ema_buf[i] < 1e9)
+      {
+         if(ema_buf[i] < pmin) pmin = ema_buf[i];
+         if(ema_buf[i] > pmax) pmax = ema_buf[i];
+      }
+   }
+   double span_base = MathMax(pmax - pmin, _Point * 20.0);
+   // Include nearby setup levels (ignore far outliers > 2x chart range)
+   double mid_ref = 0.5 * (pmin + pmax);
+   for(int k = 0; k < 5; k++)
+   {
+      if(levels[k] > 0.0 && MathAbs(levels[k] - mid_ref) <= span_base * 2.5)
+      {
+         if(levels[k] < pmin) pmin = levels[k];
+         if(levels[k] > pmax) pmax = levels[k];
+      }
+   }
+   if(avg_px > 0.0 && MathAbs(avg_px - mid_ref) <= span_base * 2.5)
+   {
+      if(avg_px < pmin) pmin = avg_px;
+      if(avg_px > pmax) pmax = avg_px;
+   }
+   if(tp_px > 0.0 && MathAbs(tp_px - mid_ref) <= span_base * 2.5)
+   {
+      if(tp_px < pmin) pmin = tp_px;
+      if(tp_px > pmax) pmax = tp_px;
+   }
+   if(sl_px > 0.0 && MathAbs(sl_px - mid_ref) <= span_base * 2.5)
+   {
+      if(sl_px < pmin) pmin = sl_px;
+      if(sl_px > pmax) pmax = sl_px;
+   }
+   double pad = MathMax((pmax - pmin) * 0.08, _Point * 10.0);
+   pmin -= pad;
+   pmax += pad;
+   double pspan = MathMax(pmax - pmin, _Point);
+   // Draw pane backgrounds & borders
+   SS_FillRect(raw, W, H, stride, P_LEFT, P_TOP, P_W, P_H, 19, 24, 32);
+   SS_DrawRectBorder(raw, W, H, stride, P_LEFT, P_TOP, P_W, P_H, 46, 58, 72);
+   SS_FillRect(raw, W, H, stride, P_LEFT, R_TOP, P_W, R_H, 19, 24, 32);
+   SS_DrawRectBorder(raw, W, H, stride, P_LEFT, R_TOP, P_W, R_H, 46, 58, 72);
+   // Horizontal price grid + right-axis price labels
+   for(int g = 0; g <= 6; g++)
+   {
+      int gy = P_TOP + (int)((double)g * P_H / 6.0);
+      double gp = pmax - (double)g * pspan / 6.0;
+      if(g > 0 && g < 6)
+         SS_DrawHLine(raw, W, H, stride, P_LEFT + 1, P_RIGHT - 1, gy, true, 32, 41, 53);
+      SS_DrawText(raw, W, H, stride, P_RIGHT + 6, gy - 3, DoubleToString(gp, _Digits), 1, 138, 154, 172);
+   }
+   // Vertical time grid + bottom timestamps
+   double bar_step = (double)(P_W - 24) / (double)nbars;
+   int vgrid_step = MathMax(1, nbars / 8);
+   for(int i = 0; i < nbars; i += vgrid_step)
+   {
+      int bx = P_LEFT + 12 + (int)((i + 0.5) * bar_step);
+      SS_DrawVLine(raw, W, H, stride, bx, P_TOP + 1, P_BOT - 1, true, 28, 36, 47);
+      SS_DrawVLine(raw, W, H, stride, bx, R_TOP + 1, R_BOT - 1, true, 28, 36, 47);
+      MqlDateTime bdt;
+      TimeToStruct(rates[i].time, bdt);
+      string tlbl = StringFormat("%02d.%02d %02d:%02d", bdt.mon, bdt.day, bdt.hour, bdt.min);
+      SS_DrawText(raw, W, H, stride, MathMax(P_LEFT, bx - 30), R_BOT + 7, tlbl, 1, 132, 148, 166);
+   }
+   // Mark Step-1 entry bar if visible in window
+   int entry_x = -1;
+   if(entry_time > 0)
+   {
+      for(int i = 0; i < nbars; i++)
+      {
+         if(rates[i].time >= entry_time)
+         {
+            entry_x = P_LEFT + 12 + (int)((i + 0.5) * bar_step);
+            SS_DrawVLine(raw, W, H, stride, entry_x, P_TOP + 1, P_BOT - 1, true, 75, 118, 168);
+            SS_DrawText(raw, W, H, stride, entry_x + 4, P_TOP + 6, "ENTRY S1", 1, 120, 185, 255);
+            break;
+         }
+      }
+   }
+   // Draw M1 EMA200 curve (crisp white 2px)
+   if(has_ema)
+   {
+      int prev_x = -1, prev_y = -1;
+      for(int i = 0; i < nbars; i++)
+      {
+         if(ema_buf[i] <= 0.0 || ema_buf[i] > 1e9) { prev_x = -1; continue; }
+         int cx = P_LEFT + 12 + (int)((i + 0.5) * bar_step);
+         int cy = P_TOP + (int)((pmax - ema_buf[i]) / pspan * P_H);
+         if(cy < P_TOP) cy = P_TOP;
+         if(cy > P_BOT) cy = P_BOT;
+         if(prev_x >= 0)
+            SS_DrawLine(raw, W, H, stride, prev_x, prev_y, cx, cy, 2, 232, 238, 246);
+         prev_x = cx; prev_y = cy;
+      }
+   }
+   // Draw OHLC candlesticks
+   int body_w = MathMax(2, (int)(bar_step * 0.65));
+   if(body_w > 12) body_w = 12;
+   for(int i = 0; i < nbars; i++)
+   {
+      int cx = P_LEFT + 12 + (int)((i + 0.5) * bar_step);
+      int yh = P_TOP + (int)((pmax - rates[i].high)  / pspan * P_H);
+      int yl = P_TOP + (int)((pmax - rates[i].low)   / pspan * P_H);
+      int yo = P_TOP + (int)((pmax - rates[i].open)  / pspan * P_H);
+      int yc = P_TOP + (int)((pmax - rates[i].close) / pspan * P_H);
+      bool up = (rates[i].close >= rates[i].open);
+      uchar cr = up ? 0   : 255;
+      uchar cg = up ? 210 : 69;
+      uchar cb = up ? 130 : 82;
+      SS_DrawVLine(raw, W, H, stride, cx, yh, yl, false, cr, cg, cb);
+      int btop = MathMin(yo, yc);
+      int bh   = MathMax(1, MathAbs(yc - yo));
+      SS_FillRect(raw, W, H, stride, cx - body_w / 2, btop, body_w, bh, cr, cg, cb);
+   }
+   // Draw Setup Levels: S1..S5, AVG, TP, SL (starting from Step-1 entry bar when visible)
+   int line_x0 = (entry_x > P_LEFT) ? entry_x : (P_LEFT + 1);
+   for(int k = 0; k < 5; k++)
+   {
+      if(levels[k] <= 0.0 || levels[k] < pmin || levels[k] > pmax) continue;
+      int ly = P_TOP + (int)((pmax - levels[k]) / pspan * P_H);
+      uchar lr = filled[k] ? (is_bull ? 0 : 255)   : 108;
+      uchar lg = filled[k] ? (is_bull ? 210 : 120) : 124;
+      uchar lb = filled[k] ? (is_bull ? 130 : 95)  : 142;
+      SS_DrawHLine(raw, W, H, stride, line_x0, P_RIGHT - 1, ly, !filled[k], lr, lg, lb);
+      string slbl = StringFormat("S%d %.*f", k + 1, _Digits, levels[k]);
+      SS_DrawPriceTag(raw, W, H, stride, P_RIGHT, ly, slbl, lr, lg, lb, 15, 19, 25);
+   }
+   if(avg_px > 0.0 && avg_px >= pmin && avg_px <= pmax)
+   {
+      int ay = P_TOP + (int)((pmax - avg_px) / pspan * P_H);
+      SS_DrawHLine(raw, W, H, stride, line_x0, P_RIGHT - 1, ay, false, 245, 196, 60);
+      SS_DrawPriceTag(raw, W, H, stride, P_RIGHT, ay,
+                      StringFormat("AVG %.*f", _Digits, avg_px), 245, 196, 60, 15, 19, 25);
+   }
+   if(tp_px > 0.0 && tp_px >= pmin && tp_px <= pmax)
+   {
+      int ty = P_TOP + (int)((pmax - tp_px) / pspan * P_H);
+      SS_DrawHLine(raw, W, H, stride, line_x0, P_RIGHT - 1, ty, false, 0, 225, 245);
+      SS_DrawHLine(raw, W, H, stride, line_x0, P_RIGHT - 1, ty + 1, false, 0, 225, 245);
+      SS_DrawPriceTag(raw, W, H, stride, P_RIGHT, ty,
+                      StringFormat("TP %.*f", _Digits, tp_px), 0, 225, 245, 15, 19, 25);
+   }
+   if(sl_px > 0.0 && sl_px >= pmin && sl_px <= pmax)
+   {
+      int sy = P_TOP + (int)((pmax - sl_px) / pspan * P_H);
+      SS_DrawHLine(raw, W, H, stride, line_x0, P_RIGHT - 1, sy, false, 255, 69, 82);
+      SS_DrawHLine(raw, W, H, stride, line_x0, P_RIGHT - 1, sy + 1, false, 255, 69, 82);
+      SS_DrawPriceTag(raw, W, H, stride, P_RIGHT, sy,
+                      StringFormat("SL %.*f", _Digits, sl_px), 255, 69, 82, 255, 255, 255);
+   }
+   // Draw RSI(14) subwindow
+   int y70 = R_TOP + (int)((100.0 - 70.0) / 100.0 * R_H);
+   int y50 = R_TOP + (int)((100.0 - 50.0) / 100.0 * R_H);
+   int y30 = R_TOP + (int)((100.0 - 30.0) / 100.0 * R_H);
+   SS_DrawHLine(raw, W, H, stride, P_LEFT + 1, P_RIGHT - 1, y70, true, 120, 65, 75);
+   SS_DrawHLine(raw, W, H, stride, P_LEFT + 1, P_RIGHT - 1, y50, true, 48, 58, 72);
+   SS_DrawHLine(raw, W, H, stride, P_LEFT + 1, P_RIGHT - 1, y30, true, 55, 115, 85);
+   SS_DrawText(raw, W, H, stride, P_RIGHT + 8, y70 - 3, "70", 1, 210, 120, 130);
+   SS_DrawText(raw, W, H, stride, P_RIGHT + 8, y50 - 3, "50", 1, 130, 145, 162);
+   SS_DrawText(raw, W, H, stride, P_RIGHT + 8, y30 - 3, "30", 1, 100, 200, 145);
+   if(has_rsi)
+   {
+      int px = -1, py = -1;
+      for(int i = 0; i < nbars; i++)
+      {
+         double rv = rsi_buf[i];
+         if(rv < 0.0 || rv > 100.0) { px = -1; continue; }
+         int cx = P_LEFT + 12 + (int)((i + 0.5) * bar_step);
+         int cy = R_TOP + (int)((100.0 - rv) / 100.0 * R_H);
+         if(px >= 0)
+            SS_DrawLine(raw, W, H, stride, px, py, cx, cy, 2, 168, 125, 255);
+         px = cx; py = cy;
+      }
+      double last_rsi = rsi_buf[nbars - 1];
+      SS_DrawText(raw, W, H, stride, P_LEFT + 10, R_TOP + 6,
+                  StringFormat("RSI(%d): %.1f", inp_rsi_period, last_rsi), 1, 190, 160, 255);
+   }
+   // Top Dark-Slate Stop HUD Banner
+   SS_FillRect(raw, W, H, stride, 0, 0, W, HUD_H, 20, 28, 36);
+   SS_FillRect(raw, W, H, stride, 0, 0, 6, HUD_H, 255, 69, 82);
+   SS_FillRect(raw, W, H, stride, 0, HUD_H - 1, W, 1, 54, 69, 82);
+   string side_str = has_dir ? (is_bull ? "BUY" : "SELL") : "ALL";
+   string hdr1 = StringFormat("STOP SNAPSHOT | %s %s | SETUP #%d %s S%d | %s | PNL: %s$%.2f",
+                              _Symbol, TFToStr(PERIOD_CURRENT), setup_id, side_str, step,
+                              reason, (pnl < 0.0 ? "-" : "+"), MathAbs(pnl));
+   SS_DrawText(raw, W, H, stride, 16, 8, hdr1, 2, 245, 248, 252);
+   string hdr2 = StringFormat("TIME: %s  |  BAL: $%.2f  |  EQ: $%.2f  |  AVG: %.*f  |  TP: %.*f  |  SL: %.*f  |  EMA200: WHITE",
+                              TimeToString(TimeCurrent(), TIME_DATE | TIME_SECONDS),
+                              AccountInfoDouble(ACCOUNT_BALANCE),
+                              AccountInfoDouble(ACCOUNT_EQUITY),
+                              _Digits, avg_px, _Digits, tp_px, _Digits, sl_px);
+   SS_DrawText(raw, W, H, stride, 16, 34, hdr2, 1, 168, 186, 204);
+   // Compact dark Position Card in top-left of price pane
+   const int CX = P_LEFT + 12, CY = P_TOP + 12, CW = 236, CH = 148;
+   SS_FillRect(raw, W, H, stride, CX, CY, CW, CH, 20, 28, 36);
+   SS_DrawRectBorder(raw, W, H, stride, CX, CY, CW, CH, 54, 69, 82);
+   SS_FillRect(raw, W, H, stride, CX, CY, CW, 20, 28, 38, 49);
+   SS_DrawText(raw, W, H, stride, CX + 8, CY + 6,
+               StringFormat("POSITION %s  S%d/5  STOP", side_str, step),
+               1, 255, 110, 118);
+   SS_DrawText(raw, W, H, stride, CX + 8, CY + 28,
+               StringFormat("PNL: %s$%.2f (%s)", (pnl < 0.0 ? "-" : "+"), MathAbs(pnl), reason),
+               1, (pnl < 0.0 ? 255 : 0), (pnl < 0.0 ? 88 : 210), (pnl < 0.0 ? 98 : 130));
+   SS_DrawText(raw, W, H, stride, CX + 8, CY + 42,
+               StringFormat("AVG: %.*f   TP: %.*f", _Digits, avg_px, _Digits, tp_px),
+               1, 232, 238, 246);
+   SS_DrawText(raw, W, H, stride, CX + 8, CY + 56,
+               StringFormat("SL : %.*f   LAST: %.*f", _Digits, sl_px, _Digits, rates[nbars - 1].close),
+               1, 255, 130, 136);
+   for(int k = 0; k < 5; k++)
+   {
+      string st = (levels[k] > 0.0)
+                  ? StringFormat("S%d %s : %.*f", k + 1, (filled[k] ? "[HIT]" : "[ - ]"), _Digits, levels[k])
+                  : StringFormat("S%d [ - ] : --", k + 1);
+      SS_DrawText(raw, W, H, stride, CX + 8, CY + 74 + k * 14, st, 1,
+                  (filled[k] ? 236 : 128), (filled[k] ? 242 : 142), (filled[k] ? 248 : 158));
+   }
+   uchar png_bytes[];
+   if(!SS_BuildPngBytes(W, H, raw, png_bytes)) return false;
+   if(!SS_SavePngBytesToFiles(rel_path, png_bytes, copy_common, saved_local, saved_common, out_bytes))
+      return false;
+   out_w = W;
+   out_h = H;
+   return true;
+}
 void QueuePendingStopShot(const string src_rel_path, const string dst_rel_path,
-                          const int setup_id, const int width, const int height)
+                          const int setup_id, const bool has_dir, const bool is_bull,
+                          const int step, const string reason, const double pnl,
+                          const int width, const int height)
 {
    int idx = g_pending_stop_shot_cnt;
    g_pending_stop_shot_cnt++;
@@ -47667,6 +48627,11 @@ void QueuePendingStopShot(const string src_rel_path, const string dst_rel_path,
    g_pending_stop_shots[idx].src_rel_path    = src_rel_path;
    g_pending_stop_shots[idx].dst_rel_path    = dst_rel_path;
    g_pending_stop_shots[idx].setup_id        = setup_id;
+   g_pending_stop_shots[idx].has_dir         = has_dir;
+   g_pending_stop_shots[idx].is_bull         = is_bull;
+   g_pending_stop_shots[idx].step            = step;
+   g_pending_stop_shots[idx].reason          = reason;
+   g_pending_stop_shots[idx].pnl             = pnl;
    g_pending_stop_shots[idx].width           = width;
    g_pending_stop_shots[idx].height          = height;
    g_pending_stop_shots[idx].queued_ms       = now_ms;
@@ -47718,8 +48683,8 @@ void FlushPendingStopShots(const bool is_deinit = false)
          ChartRedraw(0);
          g_pending_stop_shots[i].last_redraw_ms = now_ms;
       }
-      // If async PNG still hasn't appeared after 1.5s, issue 1 fallback viewport capture retry
-      if(!is_deinit && !g_pending_stop_shots[i].retried_capture && elapsed_ms >= 1500)
+      // If async PNG still hasn't appeared after 1.5s (and before 15s timeout), issue 1 fallback viewport capture retry
+      if(!is_deinit && !g_pending_stop_shots[i].retried_capture && elapsed_ms >= 1500 && elapsed_ms < 15000)
       {
          g_pending_stop_shots[i].retried_capture = true;
          int cw = (int)ChartGetInteger(0, CHART_WIDTH_IN_PIXELS);
@@ -47745,14 +48710,37 @@ void FlushPendingStopShots(const bool is_deinit = false)
       }
       if(is_deinit || elapsed_ms >= 15000)
       {
-         Print("STOP_SCREENSHOT_COMMON_TIMEOUT|Setup=", g_pending_stop_shots[i].setup_id,
-               "|Src=", g_pending_stop_shots[i].src_rel_path,
-               "|CommonDst=", g_pending_stop_shots[i].dst_rel_path,
-               "|SrcExists=", (FileIsExist(g_pending_stop_shots[i].src_rel_path) ? "YES" : "NO"),
-               "|Attempts=", g_pending_stop_shots[i].attempts,
-               "|ElapsedMs=", (long)elapsed_ms,
-               "|DataPath=", TerminalInfoString(TERMINAL_DATA_PATH),
-               "|CommonPath=", TerminalInfoString(TERMINAL_COMMONDATA_PATH));
+         // Final guarantee: if native ChartScreenShot never wrote a PNG, render pure-MQL5 chart PNG
+         int fw = 0, fh = 0;
+         ulong fbytes = 0;
+         bool floc = false, fcom = false;
+         if(SS_RenderPureMql5StopChartPng(g_pending_stop_shots[i].dst_rel_path,
+                                          inp_stop_screenshot_copy_common,
+                                          g_pending_stop_shots[i].setup_id,
+                                          g_pending_stop_shots[i].has_dir,
+                                          g_pending_stop_shots[i].is_bull,
+                                          g_pending_stop_shots[i].step,
+                                          g_pending_stop_shots[i].reason,
+                                          g_pending_stop_shots[i].pnl,
+                                          fw, fh, fbytes, floc, fcom))
+         {
+            Print("STOP_SCREENSHOT_SAVED|Mode=PURE_MQL5_TIMEOUT_FALLBACK|Setup=",
+                  g_pending_stop_shots[i].setup_id,
+                  "|File=", g_pending_stop_shots[i].dst_rel_path,
+                  "|Local=", (floc ? "OK" : "NO"), "|Common=", (fcom ? "OK" : "NO"),
+                  "|Size=", fw, "x", fh, "|Bytes=", fbytes);
+         }
+         else
+         {
+            Print("STOP_SCREENSHOT_COMMON_TIMEOUT|Setup=", g_pending_stop_shots[i].setup_id,
+                  "|Src=", g_pending_stop_shots[i].src_rel_path,
+                  "|CommonDst=", g_pending_stop_shots[i].dst_rel_path,
+                  "|SrcExists=", (FileIsExist(g_pending_stop_shots[i].src_rel_path) ? "YES" : "NO"),
+                  "|Attempts=", g_pending_stop_shots[i].attempts,
+                  "|ElapsedMs=", (long)elapsed_ms,
+                  "|DataPath=", TerminalInfoString(TERMINAL_DATA_PATH),
+                  "|CommonPath=", TerminalInfoString(TERMINAL_COMMONDATA_PATH));
+         }
          RemovePendingStopShotAt(i);
       }
    }
@@ -47769,8 +48757,6 @@ bool CaptureStopScreenshotInternal(const int setup_id, const bool has_dir,
 {
    if(!inp_screenshot_on_stop) return false;
    if(MQLInfoInteger(MQL_OPTIMIZATION)) return false;
-   // MT5 only renders a chart window in Live/Demo or Strategy Tester Visual Mode.
-   if(g_testing && !g_visual) return false;
    string raw_folder = inp_stop_screenshot_folder;
    StringTrimLeft(raw_folder);
    StringTrimRight(raw_folder);
@@ -47793,6 +48779,85 @@ bool CaptureStopScreenshotInternal(const int setup_id, const bool has_dir,
                                dt.year, dt.mon, dt.day, dt.hour, dt.min, dt.sec,
                                setup_id, side_tok, rsn_tok, g_stop_shot_seq);
    string rel_path = (folder != "") ? (folder + "\\" + fname) : fname;
+   if(!g_testing || g_visual)
+   {
+      if(inp_show_stats_table)
+         TVLeftDashboardUpdate(true);
+      TVVisualUpdatePanel(true);
+      if(!inp_show_stats_table && inp_stop_screenshot_show_trades)
+      {
+         string overlay = (prebuilt_overlay != "")
+                          ? prebuilt_overlay
+                          : BuildStopScreenshotTradesOverlay(setup_id, has_dir, is_bull, step, reason, pnl);
+         Comment(overlay);
+      }
+      else
+      {
+         Comment("");
+      }
+      ChartRedraw(0);
+   }
+   // =========================================================================
+   // STRATEGY TESTER PATH:
+   // MetaQuotes disabled ChartScreenShot() inside Strategy Tester (it returns
+   // true without creating any file). Use Tier 2 (Win32 Visual Tester window
+   // capture when Allow DLL imports is ON) with automatic Tier 3 (100% pure-
+   // MQL5 dark chart PNG renderer, ZERO DLLs) fallback.
+   // =========================================================================
+   if(g_testing)
+   {
+      if(g_visual)
+      {
+         int vw = 0, vh = 0;
+         ulong vbytes = 0;
+         bool vloc = false, vcom = false;
+         string wtitle = "";
+         if(SS_CaptureVisualTesterWindowPng(rel_path, inp_stop_screenshot_copy_common,
+                                            vw, vh, vbytes, vloc, vcom, wtitle))
+         {
+            Comment("");
+            Print("STOP_SCREENSHOT_SAVED|Mode=WIN32_VISUAL_TESTER|Setup=", setup_id,
+                  "|Side=", side_tok, "|Step=", step, "|Reason=", reason,
+                  "|PnL=", DoubleToString(pnl, 2),
+                  "|File=", rel_path,
+                  "|Local=", (vloc ? "OK" : "NO"), "|Common=", (vcom ? "OK" : "NO"),
+                  "|Size=", vw, "x", vh, "|Bytes=", vbytes,
+                  "|Window=", wtitle);
+            return true;
+         }
+      }
+      int rw = 0, rh = 0;
+      ulong rbytes = 0;
+      bool rloc = false, rcom = false;
+      if(SS_RenderPureMql5StopChartPng(rel_path, inp_stop_screenshot_copy_common,
+                                       setup_id, has_dir, is_bull, step, reason, pnl,
+                                       rw, rh, rbytes, rloc, rcom))
+      {
+         Comment("");
+         bool dll_ok = (TerminalInfoInteger(TERMINAL_DLLS_ALLOWED) != 0 &&
+                        MQLInfoInteger(MQL_DLLS_ALLOWED) != 0);
+         string note = (g_visual && !dll_ok)
+                       ? "Tip=Enable Tools->Options->Expert Advisors->Allow DLL imports to capture exact MT5 Visual Tester window"
+                       : (g_visual ? "VisualWindowUnavailable_UsedPureMql5Renderer" : "NonVisualTester_PureMql5Renderer");
+         Print("STOP_SCREENSHOT_SAVED|Mode=PURE_MQL5_RENDER|Setup=", setup_id,
+               "|Side=", side_tok, "|Step=", step, "|Reason=", reason,
+               "|PnL=", DoubleToString(pnl, 2),
+               "|File=", rel_path,
+               "|Local=", (rloc ? "OK" : "NO"), "|Common=", (rcom ? "OK" : "NO"),
+               "|Size=", rw, "x", rh, "|Bytes=", rbytes,
+               "|Note=", note);
+         return true;
+      }
+      Comment("");
+      Print("STOP_SCREENSHOT_FAILED|Mode=TESTER|Setup=", setup_id, "|Reason=", reason,
+            "|File=", rel_path, "|CommonPath=", TerminalInfoString(TERMINAL_COMMONDATA_PATH));
+      return false;
+   }
+   // =========================================================================
+   // LIVE / DEMO CHART PATH:
+   // Tier 1: Native MQL5 ChartScreenShot() (no DLL required) + async copy to
+   // Terminal\Common\Files, with automatic Tier 3 pure-MQL5 PNG fallback.
+   // =========================================================================
    int w = inp_stop_screenshot_width;
    int h = inp_stop_screenshot_height;
    if(w <= 0) w = (int)ChartGetInteger(0, CHART_WIDTH_IN_PIXELS);
@@ -47803,21 +48868,6 @@ bool CaptureStopScreenshotInternal(const int setup_id, const bool has_dir,
    if(w > 3840) w = 3840;
    if(h < 240) h = 240;
    if(h > 2160) h = 2160;
-   if(inp_show_stats_table)
-      TVLeftDashboardUpdate(true);
-   TVVisualUpdatePanel(true);
-   if(!inp_show_stats_table && inp_stop_screenshot_show_trades)
-   {
-      string overlay = (prebuilt_overlay != "")
-                       ? prebuilt_overlay
-                       : BuildStopScreenshotTradesOverlay(setup_id, has_dir, is_bull, step, reason, pnl);
-      Comment(overlay);
-   }
-   else
-   {
-      Comment("");
-   }
-   ChartRedraw(0);
    string used_src = rel_path;
    int used_w = w, used_h = h, err = 0;
    bool ok = TryChartScreenShotWithFallbacks(rel_path, fname, w, h, used_src, used_w, used_h, err);
@@ -47832,29 +48882,45 @@ bool CaptureStopScreenshotInternal(const int setup_id, const bool has_dir,
          {
             g_stop_shot_overlay_until_ms = 0;
             Comment("");
-            Print("STOP_SCREENSHOT_SAVED|Setup=", setup_id, "|Side=", side_tok, "|Step=", step,
-                  "|Reason=", reason, "|PnL=", DoubleToString(pnl, 2),
+            Print("STOP_SCREENSHOT_SAVED|Mode=CHART_SCREENSHOT|Setup=", setup_id,
+                  "|Side=", side_tok, "|Step=", step, "|Reason=", reason,
+                  "|PnL=", DoubleToString(pnl, 2),
                   "|Src=", used_src, "|CommonFile=", rel_path,
                   "|Size=", used_w, "x", used_h, "|Bytes=", copied_bytes, "|CommonCopy=OK");
          }
          else
          {
-            // ChartScreenShot() is asynchronous in MT5 (especially Visual Tester):
-            // queue copy to Terminal\Common\Files so OnTick/OnTimer/OnDeinit copies
-            // the finished PNG as soon as the chart renderer flushes it to disk.
-            QueuePendingStopShot(used_src, rel_path, setup_id, used_w, used_h);
-            Print("STOP_SCREENSHOT_QUEUED|Setup=", setup_id, "|Side=", side_tok, "|Step=", step,
-                  "|Reason=", reason, "|PnL=", DoubleToString(pnl, 2),
+            QueuePendingStopShot(used_src, rel_path, setup_id, has_dir, is_bull, step, reason, pnl, used_w, used_h);
+            Print("STOP_SCREENSHOT_QUEUED|Mode=CHART_SCREENSHOT|Setup=", setup_id,
+                  "|Side=", side_tok, "|Step=", step, "|Reason=", reason,
+                  "|PnL=", DoubleToString(pnl, 2),
                   "|Src=", used_src, "|CommonDst=", rel_path,
                   "|Size=", used_w, "x", used_h, "|CommonCopy=PENDING_ASYNC");
          }
       }
       else
       {
-         Print("STOP_SCREENSHOT_SAVED|Setup=", setup_id, "|Side=", side_tok, "|Step=", step,
-               "|Reason=", reason, "|PnL=", DoubleToString(pnl, 2),
+         Print("STOP_SCREENSHOT_SAVED|Mode=CHART_SCREENSHOT|Setup=", setup_id,
+               "|Side=", side_tok, "|Step=", step, "|Reason=", reason,
+               "|PnL=", DoubleToString(pnl, 2),
                "|File=", used_src, "|Size=", used_w, "x", used_h, "|CommonCopy=OFF");
       }
+      return true;
+   }
+   // Live/Demo fallback: render pure-MQL5 chart PNG if ChartScreenShot returned false
+   int fw = 0, fh = 0;
+   ulong fbytes = 0;
+   bool floc = false, fcom = false;
+   if(SS_RenderPureMql5StopChartPng(rel_path, inp_stop_screenshot_copy_common,
+                                    setup_id, has_dir, is_bull, step, reason, pnl,
+                                    fw, fh, fbytes, floc, fcom))
+   {
+      Comment("");
+      Print("STOP_SCREENSHOT_SAVED|Mode=PURE_MQL5_LIVE_FALLBACK|Setup=", setup_id,
+            "|Side=", side_tok, "|Step=", step, "|Reason=", reason,
+            "|PnL=", DoubleToString(pnl, 2),
+            "|File=", rel_path, "|Local=", (floc ? "OK" : "NO"), "|Common=", (fcom ? "OK" : "NO"),
+            "|Size=", fw, "x", fh, "|Bytes=", fbytes, "|ChartErr=", err);
       return true;
    }
    Comment("");
