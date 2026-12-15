@@ -1040,7 +1040,7 @@ enum ENUM_SIGNAL_FILTER_MODE
    SIGNAL_FILTER_DEEPSTOP_GUARD = 4 // D: block entries with deep-stop risk (H4 DI against / trend-against / low room)
 };
 input group "=============== Signal Filters (Research 2014-2026) ==============="
-input ENUM_SIGNAL_FILTER_MODE inp_signal_filter_mode       = SIGNAL_FILTER_DEEPSTOP_GUARD; // Which filter gates new setups
+input ENUM_SIGNAL_FILTER_MODE inp_signal_filter_mode       = SIGNAL_FILTER_OFF; // Which filter gates new setups (OFF=keep all signals; DEEPSTOP_GUARD=block risky entries)
 input int    inp_filter_min_ema200_align    = 5;       // Min TFs (of 6) whose EMA200 side matches the signal
 input double inp_filter_max_h1_adx_slope    = 1.0991;  // B: max H1 ADX 5-bar slope
 input double inp_filter_min_spread_atr_norm = 0.5286;  // A/C: min spread/ATR (completed M1 bar)
@@ -1054,6 +1054,11 @@ input bool   inp_filter_block_h4_di_against       = true;  // D: block when H4 D
 input int    inp_filter_block_trend_against_min   = 0;     // D: block when TrendAgainstCount >= this (0=off). Suggested test: 3
 input int    inp_filter_block_di_against_count_min = 0;    // D: block when DI_AgainstCount >= this (0=off). Suggested test: 5
 input double inp_filter_min_room_against_h4_atr    = 0.0;  // D: block when RoomAgainstATR_H4 < this (0=off). Suggested test: 2.0
+input group "=============== Deep-Stop Depth Gate (keeps entries, limits step depth) ==============="
+input bool   inp_deepstop_gate_enabled       = true;  // Gate: limit max step when deep-stop risk is high (does NOT block entry)
+input int    inp_deepstop_gate_score_min     = 3;     // Gate triggers when risk score >= this (0-4)
+input int    inp_deepstop_gate_max_step      = 3;     // Max step allowed when gate triggers (recommended 3)
+input int    inp_max_step_hard_cap           = 5;     // Hard cap for all setups (5=default, 3=never go to step 4/5)
 input group "=============== Pivot Zone Configuration ==============="
 input ENUM_PIVOT_CONFIG inp_pivot_zone_config_1 = PIVOT_DONT_CARE;
 input ENUM_PIVOT_CONFIG inp_pivot_zone_config_2 = PIVOT_DONT_CARE;
@@ -16756,6 +16761,93 @@ bool ReferenceCanOpenNewSetup(string &reason)
    }
    return true;
 }
+// --- Deep-Stop risk score (2014-2026 research) ------------------------------
+// Score 0-4. Each component was confirmed on 2014-2026 XAUUSD M1 data.
+// Used by DeepStop Depth Gate (limits step depth) and by Mode D entry filter.
+int DeepStopRiskScore(const bool is_buy, double &room_h4_out)
+{
+   room_h4_out = -1.0;
+   int score = 0;
+   bool h4_di_against = false;
+   int trend_against_count = 0;
+   int di_against_count = 0;
+   for(int t = 0; t < TF_COUNT; t++)
+      g_tf[t].CopyIndicatorBuffers(MIN_BUFFER_DEPTH);
+   for(int t = 0; t < TF_COUNT; t++)
+   {
+      const double pdi = RX_Buf(g_tf[t].buffer_plus_di, RX_FEATURE_SHIFT);
+      const double mdi = RX_Buf(g_tf[t].buffer_minus_di, RX_FEATURE_SHIFT);
+      if(RX_Ok(pdi) && RX_Ok(mdi))
+      {
+         bool da = (is_buy ? (pdi < mdi) : (mdi < pdi));
+         if(da) di_against_count++;
+         if(g_tf[t].timeframe == PERIOD_H4) h4_di_against = da;
+      }
+      const double e20  = RX_Buf(g_tf[t].buffer_ema_20, RX_FEATURE_SHIFT);
+      const double e50  = RX_Buf(g_tf[t].buffer_ema_50, RX_FEATURE_SHIFT);
+      const double e100 = RX_Buf(g_tf[t].buffer_ema_100, RX_FEATURE_SHIFT);
+      const double e200 = RX_Buf(g_tf[t].buffer_ema_200, RX_FEATURE_SHIFT);
+      if(RX_Pos(e20) && RX_Pos(e50) && RX_Pos(e100) && RX_Pos(e200))
+      {
+         string ord = GetEMAOrder(e20,e50,e100,e200);
+         bool ta = (is_buy ? (ord == "E200>E100>E50>E20") : (ord == "E20>E50>E100>E200"));
+         if(ta) trend_against_count++;
+      }
+   }
+   // Room against on H4
+   double h4_atr = 0.0;
+   for(int t = 0; t < TF_COUNT; t++) if(g_tf[t].timeframe == PERIOD_H4) { h4_atr = RX_Buf(g_tf[t].buffer_atr, RX_FEATURE_SHIFT); break; }
+   if(RX_Pos(h4_atr))
+   {
+      int lookback = 50;
+      int bars = iBars(_Symbol, PERIOD_H4);
+      if(bars < lookback + 2) lookback = MathMax(10, bars - 2);
+      double hi = -1e100, lo = 1e100;
+      for(int b=1; b<=lookback; b++)
+      {
+         double hh = iHigh(_Symbol, PERIOD_H4, b);
+         double ll = iLow(_Symbol, PERIOD_H4, b);
+         if(hh > hi) hi = hh;
+         if(ll < lo) lo = ll;
+      }
+      double entry_ref = iClose(_Symbol, PERIOD_CURRENT, RX_FEATURE_SHIFT);
+      if(entry_ref <= 0.0) entry_ref = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+      room_h4_out = is_buy ? ((entry_ref - lo) / h4_atr) : ((hi - entry_ref) / h4_atr);
+   }
+   if(h4_di_against) score++;
+   if(trend_against_count >= 3) score++;
+   if(room_h4_out >= 0.0 && room_h4_out < 2.0) score++;
+   if(di_against_count >= 5) score++;
+   return score;
+}
+
+bool DeepStopGateAllowsStep(const int step, const bool is_buy)
+{
+   if(step <= 0) return true;
+   int hard_cap = inp_max_step_hard_cap;
+   if(hard_cap < 1) hard_cap = 1;
+   if(hard_cap > 5) hard_cap = 5;
+   if(step > hard_cap) return false;
+   if(!inp_deepstop_gate_enabled) return true;
+   if(step <= inp_deepstop_gate_max_step) return true; // steps 1..gate_max_step always allowed
+   // For deeper steps, require risk score below threshold
+   double room_h4 = -1.0;
+   int score = DeepStopRiskScore(is_buy, room_h4);
+   if(score >= inp_deepstop_gate_score_min)
+   {
+      static datetime last_log = 0;
+      datetime now = TimeCurrent();
+      if(now != last_log)
+      {
+         last_log = now;
+         Print("DEEPSTOP_GATE_BLOCK|Step=", step, "|Score=", score, "|MinScore=", inp_deepstop_gate_score_min,
+               "|RoomH4=", DoubleToString(room_h4,4), "|MaxStepAllowed=", inp_deepstop_gate_max_step);
+      }
+      return false;
+   }
+   return true;
+}
+
 // --- Signal filter (2014-2026 research: 6,741 setups) ----------------------
 // Gates NEW Divergence.txt setups before any setup state is written. Every
 // value is recomputed with the exact RX research formulas: indicators from the
@@ -45939,6 +46031,7 @@ bool ReferenceSetPendingTargets(const int idx, const double target)
 bool ReferencePlaceLimitEntry(const int idx, const int step, const double target)
 {
    if(step < 2 || step > 5 || !IsMarketOpen()) return false;
+   if(idx >= 0 && idx < g_setup_cnt && !DeepStopGateAllowsStep(step, g_setups[idx].is_bullish)) return false;
    if(g_setups[idx].reference_leg_filled[step-1] || g_setups[idx].reference_order_tickets[step-1] != 0) return false;
    bool bullish = g_setups[idx].is_bullish;
    double price = g_setups[idx].stop_levels[step-1];
@@ -46086,6 +46179,7 @@ void ManageReferenceSetup(const int idx)
       for(int leg = 2; leg <= 5; leg++)
       {
          if(g_setups[idx].reference_leg_filled[leg-1] || g_setups[idx].reference_order_tickets[leg-1] != 0) continue;
+         if(!DeepStopGateAllowsStep(leg, g_setups[idx].is_bullish)) continue;
          if(ReferencePlaceLimitEntry(idx, leg, target)) changed = true;
       }
    }
