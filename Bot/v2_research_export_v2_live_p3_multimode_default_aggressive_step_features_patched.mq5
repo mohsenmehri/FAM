@@ -12903,6 +12903,21 @@ bool                 g_setup_has_entry_snapshot[MAX_SETUPS];
 string               g_setup_signal_source[MAX_SETUPS];
 bool                 g_setup_stop_shot_taken[MAX_SETUPS];
 int                  g_stop_shot_seq = 0;
+struct SPendingStopShot
+{
+   string src_rel_path;   // Local/Agent MQL5\Files\ path passed to ChartScreenShot
+   string dst_rel_path;   // Target path inside Terminal\Common\Files\
+   int    setup_id;
+   int    width;
+   int    height;
+   ulong  queued_ms;      // Real wall-clock GetTickCount64() when queued
+   ulong  last_redraw_ms;
+   int    attempts;
+   bool   retried_capture;
+};
+SPendingStopShot     g_pending_stop_shots[];
+int                  g_pending_stop_shot_cnt = 0;
+ulong                g_stop_shot_overlay_until_ms = 0;
 
 // TradingView Pine v9 parity trade visuals (auto-extend while open, freeze on close)
 struct STVTradeVisual
@@ -44737,6 +44752,9 @@ int OnInit()
       Print("TRUE FORWARD MODE: frozen winner loaded and ready.");
    }
    RX_BeginRun();
+   ArrayFree(g_pending_stop_shots);
+   g_pending_stop_shot_cnt = 0;
+   g_stop_shot_overlay_until_ms = 0;
    TVVisualResetAll();
    for(int i = 0; i < g_setup_cnt; i++)
       if(g_setups[i].is_active && g_setups[i].reference_leg_filled[0])
@@ -45023,6 +45041,7 @@ void S2D_HandleTrueForwardOnDeinit(const int reason)
 void OnDeinit(const int reason)
 {
    EventKillTimer();
+   FlushPendingStopShots(true);
    Print("=== OnDeinit START ===");
    SaveStats();
    SaveSetupID(g_next_setup_id);
@@ -46495,6 +46514,8 @@ string GetDeinitReasonString(int reason)
 }
 void OnTick()
 {
+   if(g_pending_stop_shot_cnt > 0 || g_stop_shot_overlay_until_ms > 0)
+      FlushPendingStopShots(false);
    static datetime last_bar = 0;
    datetime cur_bar = iTime(_Symbol, PERIOD_CURRENT, 0);
    bool shadow_update_enabled = (inp_enable_shadow_tracking || inp_enable_lifecycle_tracking ||
@@ -46548,6 +46569,8 @@ void OnTick()
 }
 void OnTimer()
 {
+   if(g_pending_stop_shot_cnt > 0 || g_stop_shot_overlay_until_ms > 0)
+      FlushPendingStopShots(false);
    if(g_fast_mode_active)
       return;
    SaveAllSetups();
@@ -46980,6 +47003,7 @@ void BuildStatsComment()
 void DisplayStats()
 {
    if(MQLInfoInteger(MQL_OPTIMIZATION)) return;
+   if(g_stop_shot_overlay_until_ms > 0 && GetTickCount64() < g_stop_shot_overlay_until_ms) return;
    if(!inp_show_stats_table) { Comment(""); return; }
    if(g_testing && !g_visual) { Comment(""); return; }
    if(TimeCurrent() - g_last_stats_update < inp_stats_update_seconds)
@@ -47105,13 +47129,64 @@ string BuildStopScreenshotTradesOverlay(const int setup_id, const bool has_dir,
    s += "+====================================================================+\n";
    return s;
 }
-bool CopyFileToCommonFiles(const string rel_path)
+bool IsCompletePngFile(const string rel_path, ulong &out_size)
 {
-   if(!FileIsExist(rel_path)) return false;
-   int src = FileOpen(rel_path, FILE_READ | FILE_BIN);
+   out_size = 0;
+   if(rel_path == "" || !FileIsExist(rel_path)) return false;
+   int h = FileOpen(rel_path, FILE_READ | FILE_BIN | FILE_SHARE_READ | FILE_SHARE_WRITE);
+   if(h == INVALID_HANDLE) return false;
+   ulong fsize = FileSize(h);
+   if(fsize < 67 || fsize > 50 * 1024 * 1024)
+   {
+      FileClose(h);
+      return false;
+   }
+   uchar hdr[8];
+   if(FileReadArray(h, hdr, 0, 8) != 8)
+   {
+      FileClose(h);
+      return false;
+   }
+   bool sig_ok = (hdr[0] == 0x89 && hdr[1] == 0x50 && hdr[2] == 0x4E && hdr[3] == 0x47 &&
+                  hdr[4] == 0x0D && hdr[5] == 0x0A && hdr[6] == 0x1A && hdr[7] == 0x0A);
+   if(!sig_ok)
+   {
+      FileClose(h);
+      return false;
+   }
+   uchar tail[8];
+   if(!FileSeek(h, (long)(fsize - 8), SEEK_SET) || FileReadArray(h, tail, 0, 8) != 8)
+   {
+      FileClose(h);
+      return false;
+   }
+   FileClose(h);
+   bool iend_ok = (tail[0] == 0x49 && tail[1] == 0x45 && tail[2] == 0x4E && tail[3] == 0x44 &&
+                   tail[4] == 0xAE && tail[5] == 0x42 && tail[6] == 0x60 && tail[7] == 0x82);
+   if(!iend_ok) return false;
+   out_size = fsize;
+   return true;
+}
+bool CopyFileToCommonFiles(const string src_rel_path, const string dst_rel_path, ulong &out_bytes)
+{
+   out_bytes = 0;
+   ulong png_size = 0;
+   if(!IsCompletePngFile(src_rel_path, png_size)) return false;
+   // 1. Native MQL5 atomic sandbox-to-common copy
+   ResetLastError();
+   if(FileCopy(src_rel_path, 0, dst_rel_path, FILE_COMMON | FILE_REWRITE))
+   {
+      if(FileIsExist(dst_rel_path, FILE_COMMON))
+      {
+         out_bytes = png_size;
+         return true;
+      }
+   }
+   // 2. Fallback: explicit binary read + write into FILE_COMMON
+   int src = FileOpen(src_rel_path, FILE_READ | FILE_BIN | FILE_SHARE_READ | FILE_SHARE_WRITE);
    if(src == INVALID_HANDLE) return false;
    ulong fsize = FileSize(src);
-   if(fsize == 0 || fsize > 50 * 1024 * 1024)
+   if(fsize < 67 || fsize > 50 * 1024 * 1024)
    {
       FileClose(src);
       return false;
@@ -47124,12 +47199,180 @@ bool CopyFileToCommonFiles(const string rel_path)
    }
    uint read_cnt = FileReadArray(src, data, 0, (int)fsize);
    FileClose(src);
-   if(read_cnt == 0) return false;
-   int dst = FileOpen(rel_path, FILE_WRITE | FILE_BIN | FILE_COMMON);
+   if(read_cnt != (uint)fsize) return false;
+   int dst = FileOpen(dst_rel_path, FILE_WRITE | FILE_BIN | FILE_COMMON);
    if(dst == INVALID_HANDLE) return false;
    uint written = FileWriteArray(dst, data, 0, (int)read_cnt);
    FileClose(dst);
-   return (written == read_cnt);
+   if(written == read_cnt)
+   {
+      out_bytes = (ulong)written;
+      return true;
+   }
+   return false;
+}
+bool TryChartScreenShotWithFallbacks(const string sub_rel_path, const string flat_name,
+                                     const int req_w, const int req_h,
+                                     string &used_src_path, int &used_w, int &used_h, int &last_err)
+{
+   used_src_path = sub_rel_path;
+   used_w = req_w;
+   used_h = req_h;
+   last_err = 0;
+   // Attempt 1: requested subfolder + requested dimensions
+   ResetLastError();
+   if(ChartScreenShot(0, sub_rel_path, req_w, req_h, ALIGN_RIGHT))
+      return true;
+   last_err = GetLastError();
+   // Attempt 2: flat filename in MQL5\Files root (some Visual Tester builds dislike subfolders)
+   if(flat_name != "" && flat_name != sub_rel_path)
+   {
+      ResetLastError();
+      if(ChartScreenShot(0, flat_name, req_w, req_h, ALIGN_RIGHT))
+      {
+         used_src_path = flat_name;
+         last_err = 0;
+         return true;
+      }
+      last_err = GetLastError();
+   }
+   // Attempt 3 & 4: native viewport dimensions
+   int cw = (int)ChartGetInteger(0, CHART_WIDTH_IN_PIXELS);
+   int ch = (int)ChartGetInteger(0, CHART_HEIGHT_IN_PIXELS);
+   if(cw >= 320 && ch >= 240 && (cw != req_w || ch != req_h))
+   {
+      ResetLastError();
+      if(ChartScreenShot(0, sub_rel_path, cw, ch, ALIGN_RIGHT))
+      {
+         used_src_path = sub_rel_path;
+         used_w = cw;
+         used_h = ch;
+         last_err = 0;
+         return true;
+      }
+      last_err = GetLastError();
+      if(flat_name != "" && flat_name != sub_rel_path)
+      {
+         ResetLastError();
+         if(ChartScreenShot(0, flat_name, cw, ch, ALIGN_RIGHT))
+         {
+            used_src_path = flat_name;
+            used_w = cw;
+            used_h = ch;
+            last_err = 0;
+            return true;
+         }
+         last_err = GetLastError();
+      }
+   }
+   return false;
+}
+void QueuePendingStopShot(const string src_rel_path, const string dst_rel_path,
+                          const int setup_id, const int width, const int height)
+{
+   int idx = g_pending_stop_shot_cnt;
+   g_pending_stop_shot_cnt++;
+   ArrayResize(g_pending_stop_shots, g_pending_stop_shot_cnt);
+   ulong now_ms = GetTickCount64();
+   g_pending_stop_shots[idx].src_rel_path    = src_rel_path;
+   g_pending_stop_shots[idx].dst_rel_path    = dst_rel_path;
+   g_pending_stop_shots[idx].setup_id        = setup_id;
+   g_pending_stop_shots[idx].width           = width;
+   g_pending_stop_shots[idx].height          = height;
+   g_pending_stop_shots[idx].queued_ms       = now_ms;
+   g_pending_stop_shots[idx].last_redraw_ms  = now_ms;
+   g_pending_stop_shots[idx].attempts        = 0;
+   g_pending_stop_shots[idx].retried_capture = false;
+}
+void RemovePendingStopShotAt(const int pos)
+{
+   if(pos < 0 || pos >= g_pending_stop_shot_cnt) return;
+   for(int i = pos; i < g_pending_stop_shot_cnt - 1; i++)
+      g_pending_stop_shots[i] = g_pending_stop_shots[i + 1];
+   g_pending_stop_shot_cnt--;
+   ArrayResize(g_pending_stop_shots, g_pending_stop_shot_cnt);
+}
+void FlushPendingStopShots(const bool is_deinit = false)
+{
+   if(g_pending_stop_shot_cnt <= 0)
+   {
+      if(g_stop_shot_overlay_until_ms > 0 && GetTickCount64() >= g_stop_shot_overlay_until_ms)
+      {
+         g_stop_shot_overlay_until_ms = 0;
+         if(inp_show_stats_table && (!g_testing || g_visual))
+            Comment(g_stats_comment);
+      }
+      return;
+   }
+   ulong now_ms = GetTickCount64();
+   for(int i = g_pending_stop_shot_cnt - 1; i >= 0; i--)
+   {
+      g_pending_stop_shots[i].attempts++;
+      ulong copied_bytes = 0;
+      if(CopyFileToCommonFiles(g_pending_stop_shots[i].src_rel_path,
+                               g_pending_stop_shots[i].dst_rel_path,
+                               copied_bytes))
+      {
+         Print("STOP_SCREENSHOT_COMMON_COPIED|Setup=", g_pending_stop_shots[i].setup_id,
+               "|Src=", g_pending_stop_shots[i].src_rel_path,
+               "|CommonFile=", g_pending_stop_shots[i].dst_rel_path,
+               "|Bytes=", copied_bytes,
+               "|Attempts=", g_pending_stop_shots[i].attempts,
+               "|ElapsedMs=", (long)(now_ms - g_pending_stop_shots[i].queued_ms));
+         RemovePendingStopShotAt(i);
+         continue;
+      }
+      ulong elapsed_ms = (now_ms >= g_pending_stop_shots[i].queued_ms)
+                         ? (now_ms - g_pending_stop_shots[i].queued_ms) : 0;
+      if(!is_deinit && (now_ms - g_pending_stop_shots[i].last_redraw_ms >= 250))
+      {
+         ChartRedraw(0);
+         g_pending_stop_shots[i].last_redraw_ms = now_ms;
+      }
+      // If async PNG still hasn't appeared after 1.5s, issue 1 fallback viewport capture retry
+      if(!is_deinit && !g_pending_stop_shots[i].retried_capture && elapsed_ms >= 1500)
+      {
+         g_pending_stop_shots[i].retried_capture = true;
+         int cw = (int)ChartGetInteger(0, CHART_WIDTH_IN_PIXELS);
+         int ch = (int)ChartGetInteger(0, CHART_HEIGHT_IN_PIXELS);
+         if(cw < 320) cw = g_pending_stop_shots[i].width;
+         if(ch < 240) ch = g_pending_stop_shots[i].height;
+         string flat_retry = g_pending_stop_shots[i].src_rel_path;
+         int slash = StringFind(flat_retry, "\\");
+         if(slash >= 0) flat_retry = StringSubstr(flat_retry, slash + 1);
+         string retry_src = "";
+         int rw = cw, rh = ch, rerr = 0;
+         if(TryChartScreenShotWithFallbacks(flat_retry, g_pending_stop_shots[i].src_rel_path,
+                                            cw, ch, retry_src, rw, rh, rerr))
+         {
+            g_pending_stop_shots[i].src_rel_path = retry_src;
+            g_pending_stop_shots[i].width = rw;
+            g_pending_stop_shots[i].height = rh;
+            ChartRedraw(0);
+            Print("STOP_SCREENSHOT_ASYNC_RETRY|Setup=", g_pending_stop_shots[i].setup_id,
+                  "|Src=", retry_src, "|Size=", rw, "x", rh);
+         }
+         continue;
+      }
+      if(is_deinit || elapsed_ms >= 15000)
+      {
+         Print("STOP_SCREENSHOT_COMMON_TIMEOUT|Setup=", g_pending_stop_shots[i].setup_id,
+               "|Src=", g_pending_stop_shots[i].src_rel_path,
+               "|CommonDst=", g_pending_stop_shots[i].dst_rel_path,
+               "|SrcExists=", (FileIsExist(g_pending_stop_shots[i].src_rel_path) ? "YES" : "NO"),
+               "|Attempts=", g_pending_stop_shots[i].attempts,
+               "|ElapsedMs=", (long)elapsed_ms,
+               "|DataPath=", TerminalInfoString(TERMINAL_DATA_PATH),
+               "|CommonPath=", TerminalInfoString(TERMINAL_COMMONDATA_PATH));
+         RemovePendingStopShotAt(i);
+      }
+   }
+   if(g_pending_stop_shot_cnt == 0 && g_stop_shot_overlay_until_ms > 0)
+   {
+      g_stop_shot_overlay_until_ms = 0;
+      if(inp_show_stats_table && (!g_testing || g_visual))
+         Comment(g_stats_comment);
+   }
 }
 bool CaptureStopScreenshotInternal(const int setup_id, const bool has_dir,
                                    const bool is_bull, const int step,
@@ -47182,26 +47425,52 @@ bool CaptureStopScreenshotInternal(const int setup_id, const bool has_dir,
                        : BuildStopScreenshotTradesOverlay(setup_id, has_dir, is_bull, step, reason, pnl);
       shot_comment = (shot_comment != "") ? (overlay + shot_comment) : overlay;
    }
+   // Keep stop overlay visible until async ChartScreenShot finishes writing PNG
    Comment(shot_comment);
    ChartRedraw(0);
-   ResetLastError();
-   bool ok = ChartScreenShot(0, rel_path, w, h, ALIGN_RIGHT);
-   int err = ok ? 0 : GetLastError();
-   Comment(inp_show_stats_table ? g_stats_comment : "");
-   ChartRedraw(0);
+   string used_src = rel_path;
+   int used_w = w, used_h = h, err = 0;
+   bool ok = TryChartScreenShotWithFallbacks(rel_path, fname, w, h, used_src, used_w, used_h, err);
    if(ok)
    {
-      bool common_ok = false;
+      g_stop_shot_overlay_until_ms = GetTickCount64() + 3000;
       if(inp_stop_screenshot_copy_common)
-         common_ok = CopyFileToCommonFiles(rel_path);
-      Print("STOP_SCREENSHOT_SAVED|Setup=", setup_id, "|Side=", side_tok, "|Step=", step,
-            "|Reason=", reason, "|PnL=", DoubleToString(pnl, 2),
-            "|File=", rel_path, "|Size=", w, "x", h,
-            "|CommonCopy=", (inp_stop_screenshot_copy_common ? (common_ok ? "OK" : "FAILED") : "OFF"));
+      {
+         ulong copied_bytes = 0;
+         bool common_ok = CopyFileToCommonFiles(used_src, rel_path, copied_bytes);
+         if(common_ok)
+         {
+            g_stop_shot_overlay_until_ms = 0;
+            Comment(inp_show_stats_table ? g_stats_comment : "");
+            Print("STOP_SCREENSHOT_SAVED|Setup=", setup_id, "|Side=", side_tok, "|Step=", step,
+                  "|Reason=", reason, "|PnL=", DoubleToString(pnl, 2),
+                  "|Src=", used_src, "|CommonFile=", rel_path,
+                  "|Size=", used_w, "x", used_h, "|Bytes=", copied_bytes, "|CommonCopy=OK");
+         }
+         else
+         {
+            // ChartScreenShot() is asynchronous in MT5 (especially Visual Tester):
+            // queue copy to Terminal\Common\Files so OnTick/OnTimer/OnDeinit copies
+            // the finished PNG as soon as the chart renderer flushes it to disk.
+            QueuePendingStopShot(used_src, rel_path, setup_id, used_w, used_h);
+            Print("STOP_SCREENSHOT_QUEUED|Setup=", setup_id, "|Side=", side_tok, "|Step=", step,
+                  "|Reason=", reason, "|PnL=", DoubleToString(pnl, 2),
+                  "|Src=", used_src, "|CommonDst=", rel_path,
+                  "|Size=", used_w, "x", used_h, "|CommonCopy=PENDING_ASYNC");
+         }
+      }
+      else
+      {
+         Print("STOP_SCREENSHOT_SAVED|Setup=", setup_id, "|Side=", side_tok, "|Step=", step,
+               "|Reason=", reason, "|PnL=", DoubleToString(pnl, 2),
+               "|File=", used_src, "|Size=", used_w, "x", used_h, "|CommonCopy=OFF");
+      }
       return true;
    }
+   Comment(inp_show_stats_table ? g_stats_comment : "");
    Print("STOP_SCREENSHOT_FAILED|Setup=", setup_id, "|Reason=", reason,
-         "|File=", rel_path, "|Error=", err);
+         "|File=", rel_path, "|Error=", err,
+         "|DataPath=", TerminalInfoString(TERMINAL_DATA_PATH));
    return false;
 }
 void CaptureStopScreenshotForSetup(const int idx, const string reason,
