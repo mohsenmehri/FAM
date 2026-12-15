@@ -841,7 +841,8 @@ input ENUM_S2B_FU_RUN_MODE inp_s2b_fu_run_mode = FU_DISABLED;
 input group "=============== Stage 2B StopFlag Phase B ==============="
 input bool inp_s2b_phase_b_threshold_only = false;
 input group "=============== EMA200 Counter Target (Optional) ==============="
-input bool inp_use_counter_ema200_target = false; // Default OFF
+input bool inp_use_counter_ema200_target = false; // Default OFF (legacy/shadow)
+input bool inp_use_ema200_counter_step12_target = true; // NEW: counter-to-M1-EMA200 target for step<=2 (LONG below EMA200 or SHORT above EMA200 => TP=fixed EMA200 at entry). Step>=3 uses normal formula.
 enum ENUM_REFERENCE_MA_MODE { REF_MA_IGNORE, REF_MA_TREND };
 enum ENUM_REFERENCE_RSI_SOURCE
 {
@@ -16376,11 +16377,24 @@ bool ReferenceNetBreakEven(const bool bullish, const double average, double &res
    return result > 0.0;
 }
 bool ReferenceActiveTarget(const bool bullish, const int step, const double planned,
-                           const double average, double &target)
+                           const double average, double &target,
+                           const double ema200_counter_fixed_target = 0.0)
 {
    target = 0.0;
    double net_be = 0.0;
    if(step < 1 || step > 5 || !ReferenceNetBreakEven(bullish, average, net_be)) return false;
+   // Counter-to-M1-EMA200 target (user rule): when LONG is below EMA200 or SHORT is above EMA200
+   // and max step reached is <= 2, use fixed EMA200(at entry) as TP. Step >= 3 uses normal formula.
+   if(ema200_counter_fixed_target > 0.0 && step <= 2)
+   {
+      double ema_tp = ema200_counter_fixed_target;
+      if(bullish) target = MathMax(ema_tp, net_be); // at least net BE; prefer EMA200 when higher
+      else        target = MathMin(ema_tp, net_be); // at least net BE; prefer EMA200 when lower
+      // Safety: if result ended up on wrong side of average, fall back to net BE.
+      if(bullish && target <= average) target = net_be;
+      if(!bullish && target >= average) target = net_be;
+      return target > 0.0;
+   }
    if(step >= 4) target = net_be;
    else if(ReferenceValid(planned) && planned > 0.0)
       target = bullish ? MathMax(planned, net_be) : MathMin(planned, net_be);
@@ -20336,8 +20350,16 @@ void RecordPositionOpenBySetup(int setup_idx,
       rec.recovery_to_actual_be_atr = PO_PointsToATR(rec.recovery_to_actual_be_points, atr_main_live);
    }
    double planned = g_setups[setup_idx].target_levels[step_no - 1];
+   double ema200_counter_fixed_target = 0.0;
+   if(inp_use_ema200_counter_step12_target && step_no <= 2 && g_setups[setup_idx].ema200_at_entry > 0.0)
+   {
+      bool counter_long  = g_setups[setup_idx].is_bullish && !g_setups[setup_idx].is_above_ema200;
+      bool counter_short = (!g_setups[setup_idx].is_bullish) && g_setups[setup_idx].is_above_ema200;
+      if(counter_long || counter_short)
+         ema200_counter_fixed_target = g_setups[setup_idx].ema200_at_entry;
+   }
    if(g_setups[setup_idx].uses_reference_strategy)
-      ReferenceActiveTarget(rec.is_buy, step_no, planned, rec.actual_basket_be, rec.current_target_price);
+      ReferenceActiveTarget(rec.is_buy, step_no, planned, rec.actual_basket_be, rec.current_target_price, ema200_counter_fixed_target);
    else rec.current_target_price = planned;
    rec.recovery_to_current_target_points = PO_RecoveryPoints(rec.is_buy, fill_price, rec.current_target_price);
    rec.recovery_to_current_target_atr = PO_PointsToATR(rec.recovery_to_current_target_points, atr_main_live);
@@ -45891,8 +45913,16 @@ void ManageReferenceSetup(const int idx)
    int step = g_setups[idx].current_step;
    if(step < 1 || step > 5) return;
    double average = 0.0, target = 0.0;
+   double ema200_counter_fixed_target = 0.0;
+   if(inp_use_ema200_counter_step12_target && step <= 2 && g_setups[idx].ema200_at_entry > 0.0)
+   {
+      bool counter_long  = g_setups[idx].is_bullish && !g_setups[idx].is_above_ema200;
+      bool counter_short = (!g_setups[idx].is_bullish) && g_setups[idx].is_above_ema200;
+      if(counter_long || counter_short)
+         ema200_counter_fixed_target = g_setups[idx].ema200_at_entry;
+   }
    bool ready = ReferenceBasketAverage(idx, average) &&
-      ReferenceActiveTarget(g_setups[idx].is_bullish, step, g_setups[idx].target_levels[step-1], average, target);
+      ReferenceActiveTarget(g_setups[idx].is_bullish, step, g_setups[idx].target_levels[step-1], average, target, ema200_counter_fixed_target);
    // A missing estimate cancels stale exits. A rejected broker TP is not a
    // fill either. By default pause pending legs until the TP can be applied.
    bool positions_ok = ReferenceSetPositionTargets(idx, target);
