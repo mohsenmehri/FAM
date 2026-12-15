@@ -822,23 +822,23 @@ enum ENUM_REFERENCE_RSI_SOURCE
 input group "=============== Divergence.txt Reference Strategy ==============="
 input bool   inp_reference_show_bull = true;
 input bool   inp_reference_show_bear = true;
-input bool   inp_reference_use_major = true;        // Major (8 left bars)
-input bool   inp_reference_use_mid_major = true;    // Mid Major (5)
-input bool   inp_reference_use_minor = true;        // Minor (3)
-input bool   inp_reference_use_super_minor = true;  // Super Minor (2)
+input bool   inp_reference_use_major = false;         // Major (8 left bars)
+input bool   inp_reference_use_mid_major = false;     // Mid Major (5)
+input bool   inp_reference_use_minor = true;          // Minor (3)
+input bool   inp_reference_use_super_minor = false;   // Super Minor (2)
 input int    inp_reference_pivot_right = 1;
-input int    inp_reference_match_bars = 6;
+input int    inp_reference_match_bars = 3;
 input int    inp_reference_rsi_period = 14;
 input ENUM_REFERENCE_RSI_SOURCE inp_reference_rsi_source = REF_CLOSE;
-input int    inp_reference_min_gap = 3;
+input int    inp_reference_min_gap = 8;
 input int    inp_reference_max_gap = 150;
-input int    inp_reference_max_span = 180;
-input int    inp_reference_search_depth = 60;
+input int    inp_reference_max_span = 90;
+input int    inp_reference_search_depth = 40;
 input bool   inp_reference_price_wick = true;
-input bool   inp_reference_line_uses_close = true;
-input bool   inp_reference_check_line = false;
-input double inp_reference_price_tolerance_atr = 0.25;
-input double inp_reference_rsi_tolerance = 2.0;
+input bool   inp_reference_line_uses_close = false;
+input bool   inp_reference_check_line = true;
+input double inp_reference_price_tolerance_atr = 0.0;
+input double inp_reference_rsi_tolerance = 0.0;
 input bool   inp_reference_show_pivot_name = true;    // Divergence.txt showPivotName
 input double inp_reference_pivot_name_offset = 0.65;  // Divergence.txt pivotNameOffset (ATR multiple)
 input int    inp_reference_keep_patterns = 20;        // Divergence.txt keepPatterns (per direction)
@@ -16394,7 +16394,9 @@ void ReferenceDrawPattern(const bool bullish, const SReferencePattern &pattern)
          {
             ObjectSetInteger(0, nm, OBJPROP_COLOR, lc);
             ObjectSetInteger(0, nm, OBJPROP_WIDTH, inp_divergence_line_width);
+            ObjectSetInteger(0, nm, OBJPROP_RAY_LEFT, false);
             ObjectSetInteger(0, nm, OBJPROP_RAY_RIGHT, false);
+            ObjectSetInteger(0, nm, OBJPROP_BACK, false);
          }
       }
       for(int i = 0; i < 3; i++)
