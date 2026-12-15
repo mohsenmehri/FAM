@@ -1036,10 +1036,11 @@ enum ENUM_SIGNAL_FILTER_MODE
    SIGNAL_FILTER_OFF          = 0, // Off: every signal is taken (unchanged behavior)
    SIGNAL_FILTER_RISK_SCORE   = 1, // A: risk-score (6 flags, allow when score <= max)
    SIGNAL_FILTER_ALIGN_ADX    = 2, // B: EMA200 alignment + H1 ADX slope cap
-   SIGNAL_FILTER_ALIGN_SPREAD = 3  // C: EMA200 alignment + spread/ATR floor
+   SIGNAL_FILTER_ALIGN_SPREAD = 3, // C: EMA200 alignment + spread/ATR floor
+   SIGNAL_FILTER_DEEPSTOP_GUARD = 4 // D: block entries with deep-stop risk (H4 DI against / trend-against / low room)
 };
 input group "=============== Signal Filters (Research 2014-2026) ==============="
-input ENUM_SIGNAL_FILTER_MODE inp_signal_filter_mode       = SIGNAL_FILTER_OFF; // Which filter gates new setups
+input ENUM_SIGNAL_FILTER_MODE inp_signal_filter_mode       = SIGNAL_FILTER_DEEPSTOP_GUARD; // Which filter gates new setups
 input int    inp_filter_min_ema200_align    = 5;       // Min TFs (of 6) whose EMA200 side matches the signal
 input double inp_filter_max_h1_adx_slope    = 1.0991;  // B: max H1 ADX 5-bar slope
 input double inp_filter_min_spread_atr_norm = 0.5286;  // A/C: min spread/ATR (completed M1 bar)
@@ -1048,6 +1049,11 @@ input double inp_filter_max_m30_adx_slope   = 1.0141;  // A: max M30 ADX 5-bar s
 input double inp_filter_max_m1_atr_regime   = 1.7266;  // A: max M1 ATR / ATR-5-bars-ago ratio
 input double inp_filter_max_candle_atr_norm = 1.0735;  // A: max signal-candle range / ATR
 input int    inp_filter_max_risk_score      = 1;       // A: allow entries with at most this many risk flags
+input group "=============== Deep-Stop Guard (Mode D, 2014-2016 evidence) ==============="
+input bool   inp_filter_block_h4_di_against       = true;  // D: block when H4 DI is against signal direction (strongest 2014-2016 signal)
+input int    inp_filter_block_trend_against_min   = 0;     // D: block when TrendAgainstCount >= this (0=off). Suggested test: 3
+input int    inp_filter_block_di_against_count_min = 0;    // D: block when DI_AgainstCount >= this (0=off). Suggested test: 5
+input double inp_filter_min_room_against_h4_atr    = 0.0;  // D: block when RoomAgainstATR_H4 < this (0=off). Suggested test: 2.0
 input group "=============== Pivot Zone Configuration ==============="
 input ENUM_PIVOT_CONFIG inp_pivot_zone_config_1 = PIVOT_DONT_CARE;
 input ENUM_PIVOT_CONFIG inp_pivot_zone_config_2 = PIVOT_DONT_CARE;
@@ -16812,6 +16818,56 @@ bool SignalFilterAllows(const bool is_buy, string &detail)
    if(!RX_Ok(m1_atr_regime) || m1_atr_regime > inp_filter_max_m1_atr_regime)  { score++; flags += "ATRREG;"; }
    if(candle_atr_norm > inp_filter_max_candle_atr_norm)                        { score++; flags += "CANDLE;"; }
    if(di_align < inp_filter_min_di_align)                                      { score++; flags += "DIALIGN;"; }
+   // --- Deep-Stop Guard (Mode D) metrics ---
+   bool h4_di_against = false;
+   int trend_against_count = 0;
+   int di_against_count = 0;
+   double room_against_atr_h4 = -1.0;
+   {
+      for(int t = 0; t < TF_COUNT; t++)
+      {
+         const double pdi = RX_Buf(g_tf[t].buffer_plus_di, RX_FEATURE_SHIFT);
+         const double mdi = RX_Buf(g_tf[t].buffer_minus_di, RX_FEATURE_SHIFT);
+         if(RX_Ok(pdi) && RX_Ok(mdi))
+         {
+            bool da = (is_buy ? (pdi < mdi) : (mdi < pdi));
+            if(da) di_against_count++;
+            if(g_tf[t].timeframe == PERIOD_H4) h4_di_against = da;
+         }
+         const double e20  = RX_Buf(g_tf[t].buffer_ema_20, RX_FEATURE_SHIFT);
+         const double e50  = RX_Buf(g_tf[t].buffer_ema_50, RX_FEATURE_SHIFT);
+         const double e100 = RX_Buf(g_tf[t].buffer_ema_100, RX_FEATURE_SHIFT);
+         const double e200 = RX_Buf(g_tf[t].buffer_ema_200, RX_FEATURE_SHIFT);
+         if(RX_Pos(e20) && RX_Pos(e50) && RX_Pos(e100) && RX_Pos(e200))
+         {
+            string ord = GetEMAOrder(e20,e50,e100,e200);
+            bool ta = (is_buy ? (ord == "E200>E100>E50>E20") : (ord == "E20>E50>E100>E200"));
+            if(ta) trend_against_count++;
+         }
+      }
+      // Room against on H4: distance from entry(close) to recent adverse swing in ATR(H4)
+      double h4_atr = RX_Buf(g_tf[ArraySize(g_tf)-1].buffer_atr, RX_FEATURE_SHIFT); // fallback
+      for(int t = 0; t < TF_COUNT; t++) if(g_tf[t].timeframe == PERIOD_H4) { h4_atr = RX_Buf(g_tf[t].buffer_atr, RX_FEATURE_SHIFT); break; }
+      if(RX_Pos(h4_atr))
+      {
+         int lookback = 50;
+         int bars = iBars(_Symbol, PERIOD_H4);
+         if(bars < lookback + 2) lookback = MathMax(10, bars - 2);
+         double hi = -1e100, lo = 1e100;
+         for(int b=1; b<=lookback; b++)
+         {
+            double hh = iHigh(_Symbol, PERIOD_H4, b);
+            double ll = iLow(_Symbol, PERIOD_H4, b);
+            if(hh > hi) hi = hh;
+            if(ll < lo) lo = ll;
+         }
+         double entry_ref = iClose(_Symbol, PERIOD_CURRENT, RX_FEATURE_SHIFT);
+         if(entry_ref <= 0.0) entry_ref = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+         if(is_buy) room_against_atr_h4 = (entry_ref - lo) / h4_atr;
+         else       room_against_atr_h4 = (hi - entry_ref) / h4_atr;
+      }
+   }
+
    bool allow = true;
    if(inp_signal_filter_mode == SIGNAL_FILTER_RISK_SCORE)
       allow = (score <= inp_filter_max_risk_score);
@@ -16821,6 +16877,17 @@ bool SignalFilterAllows(const bool is_buy, string &detail)
    else if(inp_signal_filter_mode == SIGNAL_FILTER_ALIGN_SPREAD)
       allow = (ema_align >= inp_filter_min_ema200_align) &&
               (spread_atr_norm >= inp_filter_min_spread_atr_norm);
+   else if(inp_signal_filter_mode == SIGNAL_FILTER_DEEPSTOP_GUARD)
+   {
+      bool blocked = false;
+      string why = "";
+      if(inp_filter_block_h4_di_against && h4_di_against) { blocked = true; why += "H4DI;"; }
+      if(inp_filter_block_trend_against_min > 0 && trend_against_count >= inp_filter_block_trend_against_min) { blocked = true; why += "TREND_AGAINST;"; }
+      if(inp_filter_block_di_against_count_min > 0 && di_against_count >= inp_filter_block_di_against_count_min) { blocked = true; why += "DI_AGAINST_COUNT;"; }
+      if(inp_filter_min_room_against_h4_atr > 0.0 && room_against_atr_h4 >= 0.0 && room_against_atr_h4 < inp_filter_min_room_against_h4_atr) { blocked = true; why += "ROOM_H4;"; }
+      if(blocked) flags += why;
+      allow = !blocked;
+   }
    detail = "|Mode=" + IntegerToString((int)inp_signal_filter_mode)
           + "|Align=" + IntegerToString(ema_align)
           + "|DIAlign=" + IntegerToString(di_align)
@@ -16828,7 +16895,11 @@ bool SignalFilterAllows(const bool is_buy, string &detail)
           + "|SpreadN=" + DoubleToString(spread_atr_norm, 4)
           + "|CandleN=" + DoubleToString(candle_atr_norm, 4)
           + "|Score=" + IntegerToString(score)
-          + "|Flags=" + flags;
+          + "|Flags=" + flags
+          + "|H4DIAgainst=" + (h4_di_against ? "1" : "0")
+          + "|TrendAgainst=" + IntegerToString(trend_against_count)
+          + "|DIAgainstCount=" + IntegerToString(di_against_count)
+          + "|RoomH4=" + DoubleToString(room_against_atr_h4, 4);
    return allow;
 }
 void ReferenceHandleSignal(const bool bullish, const SReferencePattern &pattern, const MqlRates &bar)
