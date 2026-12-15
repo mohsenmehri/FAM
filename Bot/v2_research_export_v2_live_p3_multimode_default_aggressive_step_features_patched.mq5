@@ -941,6 +941,13 @@ input color    inp_breakeven_color       = clrBlue;
 input color    inp_target_color          = clrYellow;
 input int      inp_level_line_width      = 1;
 input int      inp_divergence_line_width = 2; // Divergence.txt lineWidth default
+input group "=============== Stop Screenshot Options ==============="
+input bool     inp_screenshot_on_stop          = true;              // Auto-capture chart PNG when a position/setup hits Stop (SL / SL_DOLLAR / ACCOUNT_STOP / STOP_OUT)
+input string   inp_stop_screenshot_folder      = "StopScreenshots"; // Subfolder under MQL5\Files\ (and Terminal\Common\Files\ when copy enabled)
+input int      inp_stop_screenshot_width       = 1920;              // Screenshot width in pixels (0 = current chart width)
+input int      inp_stop_screenshot_height      = 1080;              // Screenshot height in pixels (0 = current chart height)
+input bool     inp_stop_screenshot_copy_common = true;              // Also copy PNG to Terminal\Common\Files\ so Strategy Tester Visual screenshots persist
+input bool     inp_stop_screenshot_show_trades = true;              // Overlay active positions & pending orders summary in chart Comment during screenshot
 input group "=============== Dynamic Step Sizing ==============="
 input bool     inp_use_dynamic_step_sizing     = false;
 input bool     inp_use_stability_based_sizing  = false;
@@ -12882,6 +12889,8 @@ CSetupTracker        g_setups[];
 SEntrySnapshot       g_setup_entry_snapshots[MAX_SETUPS];
 bool                 g_setup_has_entry_snapshot[MAX_SETUPS];
 string               g_setup_signal_source[MAX_SETUPS];
+bool                 g_setup_stop_shot_taken[MAX_SETUPS];
+int                  g_stop_shot_seq = 0;
 CSignalData          g_signals[];
 CPivotPoint          g_pivots[];
 CPivotPoint          g_bull_pivots[3], g_bear_pivots[3];
@@ -15570,6 +15579,7 @@ bool LoadSetupBackup(string fn, int &idx)
       g_setup_entry_snapshots[idx].Reset();
       g_setup_has_entry_snapshot[idx] = false;
       g_setup_signal_source[idx] = "";
+      g_setup_stop_shot_taken[idx] = false;
    }
    g_current_setup_id = temp.setup_id;
    Print("Restored Setup #", temp.setup_id, "| Step:", temp.current_step, "| ",
@@ -19495,6 +19505,7 @@ bool CreateSetupWithPrediction(bool is_bull, double &ent[], double &be[], double
       g_setup_entry_snapshots[idx] = g_current_snapshot;
       g_setup_has_entry_snapshot[idx] = true;
       g_setup_signal_source[idx] = g_current_signal_source;
+      g_setup_stop_shot_taken[idx] = false;
    }
    g_current_setup_id = g_next_setup_id;
    g_pos_open_time = TimeCurrent();
@@ -42164,8 +42175,22 @@ void AccountStopCheck()
    Print("ACCOUNT_STOP|AccountFloating=", DoubleToString(floating, 2),
          "|Limit=", DoubleToString(-inp_account_stop_dollars, 2),
          "|Action=CLOSE_ALL_EA_POSITIONS");
+   bool had_active_setup = false;
    for(int i = 0; i < g_setup_cnt; i++)
-      if(g_setups[i].is_active) CloseSetupWithReason(i, "ACCOUNT_STOP");
+   {
+      if(g_setups[i].is_active)
+      {
+         had_active_setup = true;
+         CloseSetupWithReason(i, "ACCOUNT_STOP");
+      }
+   }
+   string orphan_overlay = "";
+   if(!had_active_setup && inp_screenshot_on_stop)
+   {
+      orphan_overlay = BuildStopScreenshotTradesOverlay(0, false, false, 0, "ACCOUNT_STOP", floating);
+      if(g_testing && g_visual)
+         CaptureStopScreenshotInternal(0, false, false, 0, "ACCOUNT_STOP", floating, orphan_overlay);
+   }
    // Sweep orphans: our magic/symbol positions and orders with no active setup.
    for(int p = PositionsTotal() - 1; p >= 0; p--)
    {
@@ -42183,6 +42208,8 @@ void AccountStopCheck()
       if(OrderGetInteger(ORDER_MAGIC) != (long)inp_magic_number) continue;
       g_trade.OrderDelete(t);
    }
+   if(!had_active_setup && inp_screenshot_on_stop && !g_testing)
+      CaptureStopScreenshotInternal(0, false, false, 0, "ACCOUNT_STOP", floating, orphan_overlay);
 }
 void ManageSetups()
 {
@@ -42942,6 +42969,20 @@ void CloseSetupWithReason(int idx, string reason)
    g_setups[idx].basket_close_pending = true;
    g_setups[idx].basket_close_reason = reason;
    string evt_str = AppendFinalReasonToPath(g_setups[idx].event_path, reason);
+   bool is_stop_evt = IsStopCloseEvent(reason, evt_str);
+   double pre_close_pnl = is_stop_evt ? GetOpenSetupFloatingProfit(g_setups[idx].setup_id) : 0.0;
+   string stop_overlay = "";
+   if(is_stop_evt && inp_screenshot_on_stop && idx < MAX_SETUPS && !g_setup_stop_shot_taken[idx])
+   {
+      stop_overlay = BuildStopScreenshotTradesOverlay(g_setups[idx].setup_id, true,
+                                                      g_setups[idx].is_bullish,
+                                                      g_setups[idx].current_step,
+                                                      reason, pre_close_pnl);
+      // In Strategy Tester Visual Mode simulated time is frozen (0 slippage): capture
+      // BEFORE cancelling/closing so open position & pending LIMIT lines remain on chart.
+      if(g_testing && g_visual)
+         CaptureStopScreenshotForSetup(idx, reason, evt_str, pre_close_pnl, stop_overlay);
+   }
    // RX audit only: EXIT_REQUESTED is never a final label.
    RX_RecordExitRequested(idx, reason);
    CancelReferencePendingOrders(idx);
@@ -42969,6 +43010,9 @@ void CloseSetupWithReason(int idx, string reason)
                   " — profit may be inaccurate in exports");
          }
       }
+      // On Live/Demo accounts close FIRST for zero slippage, then capture the stop screenshot.
+      if(is_stop_evt && inp_screenshot_on_stop && idx < MAX_SETUPS && !g_setup_stop_shot_taken[idx])
+         CaptureStopScreenshotForSetup(idx, reason, evt_str, realized, stop_overlay);
       g_setups[idx].external_close_handled = true;
       g_profile_stats[(int)TestProfile].completed++;
       g_profile_stats[(int)TestProfile].total_pnl+=realized;
@@ -44359,6 +44403,17 @@ int OnInit()
    g_testing = MQLInfoInteger(MQL_TESTER);
    g_visual  = MQLInfoInteger(MQL_VISUAL_MODE);
    g_fast_mode_active = (g_testing && !g_visual && inp_fast_backtest_mode);
+   ArrayInitialize(g_setup_stop_shot_taken, false);
+   g_stop_shot_seq = 0;
+   if(inp_screenshot_on_stop)
+   {
+      if(g_testing && !g_visual)
+         Print("STOP_SCREENSHOT|Enabled=YES|Status=INACTIVE_IN_NON_VISUAL_TESTER|Hint=Enable Visual mode in Strategy Tester to save stop screenshots");
+      else if(!MQLInfoInteger(MQL_OPTIMIZATION))
+         Print("STOP_SCREENSHOT|Enabled=YES|Folder=", (inp_stop_screenshot_folder == "" ? "<root>" : inp_stop_screenshot_folder),
+               "|Size=", inp_stop_screenshot_width, "x", inp_stop_screenshot_height,
+               "|CopyToCommon=", (inp_stop_screenshot_copy_common ? "YES" : "NO"));
+   }
    for(int p=0;p<4;p++) g_profile_stats[p].Reset();
    ME_Initialize();
    if(g_fast_mode_active)
@@ -46553,6 +46608,8 @@ void HandleExternalClose(int idx)
          " closed externally| Reason: ", reason,
          "| Path: ", evt_str,
          "| Profit: $", DoubleToString(profit, 2));
+   if(IsStopCloseEvent(reason, evt_str))
+      CaptureStopScreenshotForSetup(idx, reason, evt_str, profit, "");
    g_profile_stats[(int)TestProfile].completed++;
    g_profile_stats[(int)TestProfile].total_pnl+=profit;
    if(OS_IsStopToken(OS_GetFinalToken(evt_str))) g_profile_stats[(int)TestProfile].stops++;
@@ -46824,6 +46881,236 @@ void DisplayStats()
    g_last_stats_update = TimeCurrent();
    BuildStatsComment();
    Comment(g_stats_comment);
+}
+//|AUTO STOP SCREENSHOT HELPERS|
+bool IsStopCloseEvent(const string reason, const string evt_str)
+{
+   string rt = NormalizeEventToken(reason);
+   if(OS_IsStopToken(rt) || rt == "TIME_STOP") return true;
+   string ft = OS_GetFinalToken(evt_str);
+   if(OS_IsStopToken(ft) || ft == "TIME_STOP") return true;
+   string u = ToUpperASCII(reason);
+   if(u == "SO" || StringFind(u, "STOP") >= 0 || StringFind(u, "SL") >= 0) return true;
+   return false;
+}
+string SanitizeFileToken(const string raw)
+{
+   string out = "";
+   bool last_us = false;
+   int len = StringLen(raw);
+   for(int i = 0; i < len && StringLen(out) < 32; i++)
+   {
+      ushort ch = StringGetCharacter(raw, i);
+      if(ch == '$')
+      {
+         out += "USD";
+         last_us = false;
+         continue;
+      }
+      bool ok = (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') ||
+                (ch >= '0' && ch <= '9') || ch == '-' || ch == '_';
+      if(ok)
+      {
+         if(ch == '_')
+         {
+            if(!last_us && StringLen(out) > 0) out += "_";
+            last_us = true;
+         }
+         else
+         {
+            out += ShortToString(ch);
+            last_us = false;
+         }
+      }
+      else if(!last_us && StringLen(out) > 0)
+      {
+         out += "_";
+         last_us = true;
+      }
+   }
+   while(StringLen(out) > 0 && StringGetCharacter(out, StringLen(out) - 1) == '_')
+      out = StringSubstr(out, 0, StringLen(out) - 1);
+   return (out == "") ? "NA" : out;
+}
+string OrderTypeShortName(const ENUM_ORDER_TYPE otype)
+{
+   switch(otype)
+   {
+      case ORDER_TYPE_BUY:             return "BUY";
+      case ORDER_TYPE_SELL:            return "SELL";
+      case ORDER_TYPE_BUY_LIMIT:       return "BUY_LIMIT";
+      case ORDER_TYPE_SELL_LIMIT:      return "SELL_LIMIT";
+      case ORDER_TYPE_BUY_STOP:        return "BUY_STOP";
+      case ORDER_TYPE_SELL_STOP:       return "SELL_STOP";
+      case ORDER_TYPE_BUY_STOP_LIMIT:  return "BUY_STOP_LMT";
+      case ORDER_TYPE_SELL_STOP_LIMIT: return "SELL_STOP_LMT";
+      default:                         return "OTHER";
+   }
+}
+string BuildStopScreenshotTradesOverlay(const int setup_id, const bool has_dir,
+                                        const bool is_bull, const int step,
+                                        const string reason, const double pnl)
+{
+   string side = has_dir ? (is_bull ? "BUY" : "SELL") : "ALL";
+   double bal = AccountInfoDouble(ACCOUNT_BALANCE);
+   double eq  = AccountInfoDouble(ACCOUNT_EQUITY);
+   string s = "\n+====================== [AUTO STOP SCREENSHOT] ======================+\n";
+   s += StringFormat("| Setup: #%d | Side: %s | Step: %d | Reason: %s | PnL: $%.2f\n",
+                     setup_id, side, step, reason, pnl);
+   s += StringFormat("| Time: %s | Balance: $%.2f | Equity: $%.2f | Float: $%.2f\n",
+                     TimeToString(TimeCurrent(), TIME_DATE | TIME_SECONDS),
+                     bal, eq, eq - bal);
+   int p_cnt = 0;
+   for(int i = 0; i < PositionsTotal(); i++)
+   {
+      ulong t = PositionGetTicket(i);
+      if(t == 0 || !PositionSelectByTicket(t)) continue;
+      if(PositionGetString(POSITION_SYMBOL) != _Symbol) continue;
+      if((ulong)PositionGetInteger(POSITION_MAGIC) != inp_magic_number) continue;
+      p_cnt++;
+      string ptype = (PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY) ? "BUY" : "SELL";
+      double pprofit = PositionGetDouble(POSITION_PROFIT) + PositionGetDouble(POSITION_SWAP);
+      s += StringFormat("| POS #%I64u %s %.2f @ %.*f | SL:%.*f TP:%.*f | Cur:%.*f | $%.2f | %s\n",
+                        t, ptype, PositionGetDouble(POSITION_VOLUME),
+                        _Digits, PositionGetDouble(POSITION_PRICE_OPEN),
+                        _Digits, PositionGetDouble(POSITION_SL),
+                        _Digits, PositionGetDouble(POSITION_TP),
+                        _Digits, PositionGetDouble(POSITION_PRICE_CURRENT),
+                        pprofit, PositionGetString(POSITION_COMMENT));
+   }
+   int o_cnt = 0;
+   for(int i = 0; i < OrdersTotal(); i++)
+   {
+      ulong t = OrderGetTicket(i);
+      if(t == 0 || !OrderSelect(t)) continue;
+      if(OrderGetString(ORDER_SYMBOL) != _Symbol) continue;
+      if((ulong)OrderGetInteger(ORDER_MAGIC) != inp_magic_number) continue;
+      o_cnt++;
+      ENUM_ORDER_TYPE otype = (ENUM_ORDER_TYPE)OrderGetInteger(ORDER_TYPE);
+      s += StringFormat("| ORD #%I64u %s %.2f @ %.*f | SL:%.*f TP:%.*f | %s\n",
+                        t, OrderTypeShortName(otype), OrderGetDouble(ORDER_VOLUME_CURRENT),
+                        _Digits, OrderGetDouble(ORDER_PRICE_OPEN),
+                        _Digits, OrderGetDouble(ORDER_SL),
+                        _Digits, OrderGetDouble(ORDER_TP),
+                        OrderGetString(ORDER_COMMENT));
+   }
+   if(p_cnt == 0 && o_cnt == 0)
+      s += "| (Positions/Orders already closed at capture time)\n";
+   s += "+====================================================================+\n";
+   return s;
+}
+bool CopyFileToCommonFiles(const string rel_path)
+{
+   if(!FileIsExist(rel_path)) return false;
+   int src = FileOpen(rel_path, FILE_READ | FILE_BIN);
+   if(src == INVALID_HANDLE) return false;
+   ulong fsize = FileSize(src);
+   if(fsize == 0 || fsize > 50 * 1024 * 1024)
+   {
+      FileClose(src);
+      return false;
+   }
+   uchar data[];
+   if(ArrayResize(data, (int)fsize) < (int)fsize)
+   {
+      FileClose(src);
+      return false;
+   }
+   uint read_cnt = FileReadArray(src, data, 0, (int)fsize);
+   FileClose(src);
+   if(read_cnt == 0) return false;
+   int dst = FileOpen(rel_path, FILE_WRITE | FILE_BIN | FILE_COMMON);
+   if(dst == INVALID_HANDLE) return false;
+   uint written = FileWriteArray(dst, data, 0, (int)read_cnt);
+   FileClose(dst);
+   return (written == read_cnt);
+}
+bool CaptureStopScreenshotInternal(const int setup_id, const bool has_dir,
+                                   const bool is_bull, const int step,
+                                   const string reason, const double pnl,
+                                   const string prebuilt_overlay)
+{
+   if(!inp_screenshot_on_stop) return false;
+   if(MQLInfoInteger(MQL_OPTIMIZATION)) return false;
+   // MT5 only renders a chart window in Live/Demo or Strategy Tester Visual Mode.
+   if(g_testing && !g_visual) return false;
+   string raw_folder = inp_stop_screenshot_folder;
+   StringTrimLeft(raw_folder);
+   StringTrimRight(raw_folder);
+   string folder = (raw_folder == "") ? "" : SanitizeFileToken(raw_folder);
+   if(folder != "")
+   {
+      FolderCreate(folder);
+      if(inp_stop_screenshot_copy_common)
+         FolderCreate(folder, FILE_COMMON);
+   }
+   MqlDateTime dt;
+   TimeToStruct(TimeCurrent(), dt);
+   g_stop_shot_seq++;
+   string sym_tok  = SanitizeFileToken(_Symbol);
+   string tf_tok   = SanitizeFileToken(TFToStr(PERIOD_CURRENT));
+   string side_tok = has_dir ? (is_bull ? "BUY" : "SELL") : "ALL";
+   string rsn_tok  = SanitizeFileToken(reason);
+   string fname = StringFormat("STOP_%s_%s_%04d%02d%02d_%02d%02d%02d_S%d_%s_%s_%04d.png",
+                               sym_tok, tf_tok,
+                               dt.year, dt.mon, dt.day, dt.hour, dt.min, dt.sec,
+                               setup_id, side_tok, rsn_tok, g_stop_shot_seq);
+   string rel_path = (folder != "") ? (folder + "\\" + fname) : fname;
+   int w = inp_stop_screenshot_width;
+   int h = inp_stop_screenshot_height;
+   if(w <= 0) w = (int)ChartGetInteger(0, CHART_WIDTH_IN_PIXELS);
+   if(h <= 0) h = (int)ChartGetInteger(0, CHART_HEIGHT_IN_PIXELS);
+   if(w <= 0) w = 1920;
+   if(h <= 0) h = 1080;
+   if(w < 320) w = 320;
+   if(w > 3840) w = 3840;
+   if(h < 240) h = 240;
+   if(h > 2160) h = 2160;
+   if(inp_show_stats_table)
+      BuildStatsComment();
+   string shot_comment = inp_show_stats_table ? g_stats_comment : "";
+   if(inp_stop_screenshot_show_trades)
+   {
+      string overlay = (prebuilt_overlay != "")
+                       ? prebuilt_overlay
+                       : BuildStopScreenshotTradesOverlay(setup_id, has_dir, is_bull, step, reason, pnl);
+      shot_comment = (shot_comment != "") ? (overlay + shot_comment) : overlay;
+   }
+   Comment(shot_comment);
+   ChartRedraw(0);
+   ResetLastError();
+   bool ok = ChartScreenShot(0, rel_path, w, h, ALIGN_RIGHT);
+   int err = ok ? 0 : GetLastError();
+   Comment(inp_show_stats_table ? g_stats_comment : "");
+   ChartRedraw(0);
+   if(ok)
+   {
+      bool common_ok = false;
+      if(inp_stop_screenshot_copy_common)
+         common_ok = CopyFileToCommonFiles(rel_path);
+      Print("STOP_SCREENSHOT_SAVED|Setup=", setup_id, "|Side=", side_tok, "|Step=", step,
+            "|Reason=", reason, "|PnL=", DoubleToString(pnl, 2),
+            "|File=", rel_path, "|Size=", w, "x", h,
+            "|CommonCopy=", (inp_stop_screenshot_copy_common ? (common_ok ? "OK" : "FAILED") : "OFF"));
+      return true;
+   }
+   Print("STOP_SCREENSHOT_FAILED|Setup=", setup_id, "|Reason=", reason,
+         "|File=", rel_path, "|Error=", err);
+   return false;
+}
+void CaptureStopScreenshotForSetup(const int idx, const string reason,
+                                   const string evt_str, const double pnl,
+                                   const string prebuilt_overlay)
+{
+   if(!inp_screenshot_on_stop) return;
+   if(idx < 0 || idx >= g_setup_cnt || idx >= MAX_SETUPS) return;
+   if(g_setup_stop_shot_taken[idx]) return;
+   if(!IsStopCloseEvent(reason, evt_str)) return;
+   g_setup_stop_shot_taken[idx] = true;
+   CaptureStopScreenshotInternal(g_setups[idx].setup_id, true,
+                                 g_setups[idx].is_bullish,
+                                 g_setups[idx].current_step,
+                                 reason, pnl, prebuilt_overlay);
 }
 //|DRAWING FUNCTIONS|
 void DrawAllSignals()
