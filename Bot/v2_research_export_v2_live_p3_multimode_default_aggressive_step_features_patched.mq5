@@ -12790,6 +12790,13 @@ public:
    ulong    reference_order_tickets[5];
    // Per-setup isolated M1..H4 indicator step snapshots (never clobbered by concurrent opposite setups)
    SStepData setup_steps[5];
+   // Exact Triple-Divergence geometry at signal emission (used for Signal+Divergence PNG on Stop)
+   bool     div_valid;
+   int      div_scale;            // 0=Major, 1=Mid Major, 2=Minor, 3=Super Minor
+   datetime div_price_time[3];
+   double   div_price_val[3];
+   datetime div_rsi_time[3];
+   double   div_rsi_val[3];
    // v9.2: post-TP1 ATR chandelier trailing state (not persisted in backups;
    // on reload it re-arms from hit_tp1 which IS persisted)
    bool     trail_armed;
@@ -12839,6 +12846,12 @@ public:
          reference_order_tickets[ref_index] = 0;
          setup_steps[ref_index].Reset();
       }
+      div_valid = false;
+      div_scale = -1;
+      ArrayInitialize(div_price_time, 0);
+      ArrayInitialize(div_price_val, 0.0);
+      ArrayInitialize(div_rsi_time, 0);
+      ArrayInitialize(div_rsi_val, 0.0);
       trail_armed = false;
       trail_peak  = 0.0;
       c2m2_step34_latch = 0;
@@ -13734,6 +13747,8 @@ SProfileStats g_profile_stats[4];
 double   g_live_div_price[3];
 double   g_live_div_rsi[3];
 datetime g_live_div_time[3];
+datetime g_live_div_rsi_time[3];
+int      g_live_div_scale = -1;
 //Analysis Arrays - Buy/Sell separated
 SEMAStats g_ema_buy[TF_COUNT][5], g_ema_sell[TF_COUNT][5];
 SRSIStats g_rsi_buy[TF_COUNT][5], g_rsi_sell[TF_COUNT][5];
@@ -15485,6 +15500,16 @@ void SaveSetupBackup(int idx)
    // MFE / MAE
    FileWriteString(h, "MFE_Money="    + DoubleToString(g_setups[idx].mfe_money, 2)                    + "\n");
    FileWriteString(h, "MAE_Money="    + DoubleToString(g_setups[idx].mae_money, 2)                    + "\n");
+   // Triple-Divergence geometry for Signal+Divergence Stop PNG
+   FileWriteString(h, "DivValid="     + IntegerToString(g_setups[idx].div_valid ? 1 : 0)              + "\n");
+   FileWriteString(h, "DivScale="     + IntegerToString(g_setups[idx].div_scale)                      + "\n");
+   for(int i = 0; i < 3; i++)
+   {
+      FileWriteString(h, "DivPT" + IntegerToString(i) + "=" + IntegerToString((long)g_setups[idx].div_price_time[i]) + "\n");
+      FileWriteString(h, "DivPV" + IntegerToString(i) + "=" + DoubleToString(g_setups[idx].div_price_val[i], _Digits) + "\n");
+      FileWriteString(h, "DivRT" + IntegerToString(i) + "=" + IntegerToString((long)g_setups[idx].div_rsi_time[i]) + "\n");
+      FileWriteString(h, "DivRV" + IntegerToString(i) + "=" + DoubleToString(g_setups[idx].div_rsi_val[i], 4) + "\n");
+   }
    FileClose(h);
 }
 void SaveStepBackup(int step)
@@ -15712,6 +15737,30 @@ bool LoadSetupBackup(string fn, int &idx)
          temp.mae_money = StringToDouble(val);
       else if(key == "Magic")
          file_magic = StringToInteger(val);
+      else if(key == "DivValid")
+         temp.div_valid = (StringToInteger(val) == 1);
+      else if(key == "DivScale")
+         temp.div_scale = (int)StringToInteger(val);
+      else if(StringFind(key, "DivPT") == 0)
+      {
+         int i = (int)StringToInteger(StringSubstr(key, 5, 1));
+         if(i >= 0 && i < 3) temp.div_price_time[i] = (datetime)StringToInteger(val);
+      }
+      else if(StringFind(key, "DivPV") == 0)
+      {
+         int i = (int)StringToInteger(StringSubstr(key, 5, 1));
+         if(i >= 0 && i < 3) temp.div_price_val[i] = StringToDouble(val);
+      }
+      else if(StringFind(key, "DivRT") == 0)
+      {
+         int i = (int)StringToInteger(StringSubstr(key, 5, 1));
+         if(i >= 0 && i < 3) temp.div_rsi_time[i] = (datetime)StringToInteger(val);
+      }
+      else if(StringFind(key, "DivRV") == 0)
+      {
+         int i = (int)StringToInteger(StringSubstr(key, 5, 1));
+         if(i >= 0 && i < 3) temp.div_rsi_val[i] = StringToDouble(val);
+      }
       // === END NEW ===
    }
    FileClose(h);
@@ -16696,14 +16745,16 @@ void ReferenceHandleSignal(const bool bullish, const SReferencePattern &pattern,
             gate_reason == "NETTING_ACCOUNT" ? "|Hint=HEDGING_ACCOUNT_REQUIRED" : "");
       return;
    }
-   // Publish only the selected geometry to passive exports. Detection itself
-   // never consults the legacy pivot buffers, profile, OB or LIVE_P3 stream.
+   // Publish only the selected geometry to passive exports and Stop-Signal PNG snapshots.
+   // Detection itself never consults the legacy pivot buffers, profile, OB or LIVE_P3 stream.
+   g_live_div_scale = pattern.scale;
    for(int p = 0; p < 3; p++)
    {
       SReferencePair point = pattern.points[p];
       g_live_div_price[p] = point.price;
       g_live_div_rsi[p] = point.rsi;
       g_live_div_time[p] = g_ref_history[point.pi % REF_HISTORY].time;
+      g_live_div_rsi_time[p] = g_ref_history[point.ri % REF_HISTORY].time;
       int shift = 1 + g_ref_index - point.pi;
       int rsi_shift = 1 + g_ref_index - point.ri;
       if(bullish) g_bull_pivots[p].Set(point.price,point.rsi,g_live_div_time[p],shift,1,bar.time,rsi_shift,0.0);
@@ -19693,6 +19744,18 @@ bool CreateSetupWithPrediction(bool is_bull, double &ent[], double &be[], double
    g_setups[idx].atr_distance = dist;
    g_setups[idx].signal_time = signal_time;
    g_setups[idx].created_time = TimeCurrent();
+   if(g_live_div_geometry_ready)
+   {
+      g_setups[idx].div_valid = true;
+      g_setups[idx].div_scale = g_live_div_scale;
+      for(int p = 0; p < 3; p++)
+      {
+         g_setups[idx].div_price_time[p] = g_live_div_time[p];
+         g_setups[idx].div_price_val[p]  = g_live_div_price[p];
+         g_setups[idx].div_rsi_time[p]   = g_live_div_rsi_time[p];
+         g_setups[idx].div_rsi_val[p]    = g_live_div_rsi[p];
+      }
+   }
    g_setups[idx].is_above_ema200 = (ema200 > 0 && price > ema200);
    g_setups[idx].ema200_at_entry = ema200;
    g_setups[idx].use_ema200_as_target = false;
@@ -42426,6 +42489,26 @@ void AccountStopCheck()
          "|Limit=", DoubleToString(-inp_account_stop_dollars, 2),
          "|Action=CLOSE_ALL_EA_POSITIONS");
    bool had_active_setup = false;
+   int active_setup_cnt = 0;
+   bool any_setup_losing = false;
+   for(int i = 0; i < g_setup_cnt; i++)
+   {
+      if(!g_setups[i].is_active) continue;
+      active_setup_cnt++;
+      if(GetOpenSetupFloatingProfit(g_setups[i].setup_id) < 0.0)
+         any_setup_losing = true;
+   }
+   // When multiple concurrent setups are open (e.g. losing SHORT + profitable LONG hedge),
+   // capture the Signal+Divergence Stop PNG only for the losing setup(s) that caused the stop.
+   if(active_setup_cnt > 1 && any_setup_losing)
+   {
+      for(int i = 0; i < g_setup_cnt && i < MAX_SETUPS; i++)
+      {
+         if(!g_setups[i].is_active) continue;
+         if(GetOpenSetupFloatingProfit(g_setups[i].setup_id) >= 0.0)
+            g_setup_stop_shot_taken[i] = true;
+      }
+   }
    for(int i = 0; i < g_setup_cnt; i++)
    {
       if(g_setups[i].is_active)
@@ -44733,17 +44816,8 @@ int OnInit()
    if(inp_screenshot_on_stop && !MQLInfoInteger(MQL_OPTIMIZATION))
    {
       string ss_folder_disp = (inp_stop_screenshot_folder == "" ? "<root>" : inp_stop_screenshot_folder);
-      if(g_testing)
-      {
-         Print("STOP_SCREENSHOT|Enabled=YES|Mode=PURE_MQL5_CHART_PNG(ZERO_DLL)|Folder=",
-               ss_folder_disp, "|CopyToCommon=", (inp_stop_screenshot_copy_common ? "YES" : "NO"));
-      }
-      else
-      {
-         Print("STOP_SCREENSHOT|Enabled=YES|Mode=NATIVE_CHART_SCREENSHOT+PURE_MQL5_FALLBACK|Folder=",
-               ss_folder_disp, "|Size=", inp_stop_screenshot_width, "x", inp_stop_screenshot_height,
-               "|CopyToCommon=", (inp_stop_screenshot_copy_common ? "YES" : "NO"));
-      }
+      Print("STOP_SCREENSHOT|Enabled=YES|Mode=PURE_MQL5_SIGNAL_DIV_PNG(ZERO_DLL)|Target=SIGNAL_MOMENT+DIVERGENCE|Folder=",
+            ss_folder_disp, "|CopyToCommon=", (inp_stop_screenshot_copy_common ? "YES" : "NO"));
    }
    for(int p=0;p<4;p++) g_profile_stats[p].Reset();
    ME_Initialize();
@@ -48058,14 +48132,16 @@ bool TryChartScreenShotWithFallbacks(const string sub_rel_path, const string fla
    return false;
 }
 // =========================================================================
-// ZERO-DLL STOP SCREENSHOT ENGINE (Live/Demo + Visual & Non-Visual Tester)
-//  - Live/Demo: native ChartScreenShot() + async FILE_COMMON copy, with
-//               automatic pure-MQL5 fallback if native screenshot fails.
-//  - Strategy Tester (Visual & Non-Visual): 100% pure-MQL5 1440x860 dark
-//               TradingView-style chart PNG renderer (candles + EMA20/50/
-//               100/200 + RSI(14) + S1..S5 / AVG / TP / SL + Stop HUD +
-//               Position Card) encoded via CryptEncode(CRYPT_ARCH_ZIP).
-//               Zero DLL imports => never rejected by MetaTester 5!
+// ZERO-DLL SIGNAL-AT-STOP SCREENSHOT ENGINE (Live/Demo + Visual/Non-Visual)
+//  When a position/setup ends in Stop Loss, rewinds M1 history back to the
+//  EXACT bar where its entry signal was issued and renders a crisp 1440x860
+//  TradingView-style dark PNG showing:
+//   - Candlesticks ending right at the Signal Confirmation bar (+ right shift)
+//   - M1 EMA20 / EMA50 / EMA100 / EMA200 curves + RSI(14) subwindow
+//   - Full Triple-Divergence lines (1->2->3) on BOTH Price and RSI panes
+//   - Divergence scale label (Major / Mid Major / Minor / Super Minor)
+//   - BUY/SELL signal badge + S1..S5 / AVG / TP / SL + Signal/Stop info card
+//  Encoded via MQL5 CryptEncode(CRYPT_ARCH_ZIP) with ZERO DLL imports!
 // =========================================================================
 void SS_InitCrc32()
 {
@@ -48295,6 +48371,8 @@ ulong SS_GlyphBits(const ushort ch)
       case '=': return 0x001F07C00;
       case '!': return 0x108421004;
       case '*': return 0x0144F9140;
+      case '>': return 0x410411110;
+      case '<': return 0x088882082;
       default:  return 0x000000000;
    }
 }
@@ -48426,6 +48504,59 @@ void SS_DrawPriceTag(uchar &buf[], const int w, const int h, const int stride,
    SS_FillRect(buf, w, h, stride, axis_x + 1, top, bw, bh, br, bg, bb);
    SS_DrawText(buf, w, h, stride, axis_x + 5, top + 4, lbl, 1, tr, tg, tb);
 }
+void SS_DrawDot(uchar &buf[], const int w, const int h, const int stride,
+                const int cx, const int cy, const int radius,
+                const uchar fr, const uchar fg, const uchar fb,
+                const uchar br, const uchar bg, const uchar bb)
+{
+   int r2 = radius * radius;
+   int o2 = (radius + 1) * (radius + 1);
+   for(int dy = -(radius + 1); dy <= (radius + 1); dy++)
+   {
+      for(int dx = -(radius + 1); dx <= (radius + 1); dx++)
+      {
+         int d2 = dx * dx + dy * dy;
+         if(d2 <= r2)
+            SS_SetPx(buf, w, h, stride, cx + dx, cy + dy, fr, fg, fb);
+         else if(d2 <= o2)
+            SS_SetPx(buf, w, h, stride, cx + dx, cy + dy, br, bg, bb);
+      }
+   }
+   SS_SetPx(buf, w, h, stride, cx, cy, 255, 255, 255);
+}
+void SS_DrawPill(uchar &buf[], const int w, const int h, const int stride,
+                 const int cx, const int top_y, const string lbl,
+                 const int min_x, const int max_x, const int min_y, const int max_y,
+                 const uchar fr, const uchar fg, const uchar fb,
+                 const uchar br, const uchar bg, const uchar bb,
+                 const uchar tr, const uchar tg, const uchar tb)
+{
+   int pw = StringLen(lbl) * 6 + 10;
+   int ph = 15;
+   int px = cx - pw / 2;
+   if(px < min_x) px = min_x;
+   if(px + pw > max_x) px = max_x - pw;
+   int py = top_y;
+   if(py < min_y) py = min_y;
+   if(py + ph > max_y) py = max_y - ph;
+   SS_FillRect(buf, w, h, stride, px, py, pw, ph, fr, fg, fb);
+   SS_DrawRectBorder(buf, w, h, stride, px, py, pw, ph, br, bg, bb);
+   SS_DrawText(buf, w, h, stride, px + 5, py + 4, lbl, 1, tr, tg, tb);
+}
+int SS_FindBarIdxByTime(const MqlRates &rates[], const int nbars, const datetime target)
+{
+   if(target <= 0 || nbars <= 0) return -1;
+   for(int i = nbars - 1; i >= 0; i--)
+   {
+      if(rates[i].time == target) return i;
+   }
+   if(target < rates[0].time || target > rates[nbars - 1].time) return -1;
+   for(int i = nbars - 1; i >= 0; i--)
+   {
+      if(rates[i].time <= target) return i;
+   }
+   return -1;
+}
 bool SS_RenderPureMql5StopChartPng(const string rel_path, const bool copy_common,
                                    const int setup_id, const bool has_dir,
                                    const bool is_bull, const int step,
@@ -48453,45 +48584,7 @@ bool SS_RenderPureMql5StopChartPng(const string rel_path, const bool copy_common
          raw[p++] = 27;
       }
    }
-   // Copy last 160 bars oldest -> newest
-   const int REQ_BARS = 160;
-   MqlRates rates[];
-   ArraySetAsSeries(rates, false);
-   int nbars = CopyRates(_Symbol, PERIOD_CURRENT, 0, REQ_BARS, rates);
-   if(nbars < 10)
-      nbars = CopyRates(_Symbol, PERIOD_CURRENT, 0, MathMax(10, Bars(_Symbol, PERIOD_CURRENT)), rates);
-   if(nbars < 2) return false;
-   // Fetch M1 EMAs (20/50/100/200) and RSI(14) aligned oldest -> newest
-   double ema20_buf[], ema50_buf[], ema100_buf[], ema_buf[];
-   double rsi_buf[];
-   ArraySetAsSeries(ema20_buf, false);
-   ArraySetAsSeries(ema50_buf, false);
-   ArraySetAsSeries(ema100_buf, false);
-   ArraySetAsSeries(ema_buf, false);
-   ArraySetAsSeries(rsi_buf, false);
-   bool has_ema20  = (g_tf[0].handle_ema_20  != INVALID_HANDLE && CopyBuffer(g_tf[0].handle_ema_20,  0, 0, nbars, ema20_buf)  == nbars);
-   bool has_ema50  = (g_tf[0].handle_ema_50  != INVALID_HANDLE && CopyBuffer(g_tf[0].handle_ema_50,  0, 0, nbars, ema50_buf)  == nbars);
-   bool has_ema100 = (g_tf[0].handle_ema_100 != INVALID_HANDLE && CopyBuffer(g_tf[0].handle_ema_100, 0, 0, nbars, ema100_buf) == nbars);
-   bool has_ema    = (g_tf[0].handle_ema_200 != INVALID_HANDLE && CopyBuffer(g_tf[0].handle_ema_200, 0, 0, nbars, ema_buf)    == nbars);
-   bool has_rsi    = (g_tf[0].handle_rsi     != INVALID_HANDLE && CopyBuffer(g_tf[0].handle_rsi,     0, 0, nbars, rsi_buf)    == nbars);
-   if(!has_rsi)
-   {
-      ArrayResize(rsi_buf, nbars);
-      ArrayInitialize(rsi_buf, 50.0);
-      double ag = 0.0, al = 0.0;
-      int p_rsi = MathMax(2, inp_rsi_period);
-      for(int i = 1; i < nbars; i++)
-      {
-         double chg = rates[i].close - rates[i - 1].close;
-         double g_val = (chg > 0.0) ? chg : 0.0;
-         double l_val = (chg < 0.0) ? -chg : 0.0;
-         if(i <= p_rsi) { ag += g_val / p_rsi; al += l_val / p_rsi; }
-         else           { ag = (ag * (p_rsi - 1) + g_val) / p_rsi; al = (al * (p_rsi - 1) + l_val) / p_rsi; }
-         rsi_buf[i] = (al <= 1e-12) ? 100.0 : (100.0 - 100.0 / (1.0 + ag / al));
-      }
-      has_rsi = true;
-   }
-   // Locate setup & visual ladder details for setup_id
+   // Locate setup & visual ladder details FIRST so we rewind to the exact Signal moment!
    int sidx = -1;
    for(int i = g_setup_cnt - 1; i >= 0; i--)
    {
@@ -48507,7 +48600,19 @@ bool SS_RenderPureMql5StopChartPng(const string rel_path, const bool copy_common
    ArrayInitialize(levels, 0.0);
    ArrayInitialize(filled, false);
    double avg_px = 0.0, tp_px = 0.0, sl_px = 0.0;
+   datetime sig_time = 0;
    datetime entry_time = 0;
+   datetime stop_time = TimeCurrent();
+   bool     div_ok = false;
+   int      div_scale = -1;
+   datetime div_p_time[3];
+   double   div_p_val[3];
+   datetime div_r_time[3];
+   double   div_r_val[3];
+   ArrayInitialize(div_p_time, 0);
+   ArrayInitialize(div_p_val, 0.0);
+   ArrayInitialize(div_r_time, 0);
+   ArrayInitialize(div_r_val, 0.0);
    if(sidx >= 0)
    {
       for(int k = 0; k < 5; k++)
@@ -48525,7 +48630,20 @@ bool SS_RenderPureMql5StopChartPng(const string rel_path, const bool copy_common
          else if(g_setups[sidx].stop_levels[0] > 0.0)
             avg_px = g_setups[sidx].stop_levels[0];
       }
-      entry_time = (g_setups[sidx].step_times[0] > 0) ? g_setups[sidx].step_times[0] : g_setups[sidx].signal_time;
+      sig_time   = (g_setups[sidx].signal_time > 0) ? g_setups[sidx].signal_time : g_setups[sidx].step_times[0];
+      entry_time = (g_setups[sidx].step_times[0] > 0) ? g_setups[sidx].step_times[0] : sig_time;
+      if(g_setups[sidx].div_valid)
+      {
+         div_ok    = true;
+         div_scale = g_setups[sidx].div_scale;
+         for(int p = 0; p < 3; p++)
+         {
+            div_p_time[p] = g_setups[sidx].div_price_time[p];
+            div_p_val[p]  = g_setups[sidx].div_price_val[p];
+            div_r_time[p] = g_setups[sidx].div_rsi_time[p];
+            div_r_val[p]  = g_setups[sidx].div_rsi_val[p];
+         }
+      }
    }
    if(vidx >= 0)
    {
@@ -48538,15 +48656,18 @@ bool SS_RenderPureMql5StopChartPng(const string rel_path, const bool copy_common
       if(g_tv_visuals[vidx].has_active_target && g_tv_visuals[vidx].active_target > 0.0)
          tp_px = g_tv_visuals[vidx].active_target;
       if(entry_time == 0) entry_time = g_tv_visuals[vidx].start_time;
+      if(sig_time == 0)   sig_time   = entry_time;
    }
-   // Read live open position SL/TP/Avg if captured pre-close
+   // Read live open position SL/TP/Avg if captured pre-close (matching setup's direction/comment)
    double vol_sum = 0.0, pv_sum = 0.0;
+   string setup_cmt = (setup_id > 0) ? BuildComment(setup_id) : "";
    for(int p = 0; p < PositionsTotal(); p++)
    {
       ulong tk = PositionGetTicket(p);
       if(tk == 0 || !PositionSelectByTicket(tk)) continue;
       if(PositionGetString(POSITION_SYMBOL) != _Symbol) continue;
       if((ulong)PositionGetInteger(POSITION_MAGIC) != inp_magic_number) continue;
+      if(setup_cmt != "" && PositionGetString(POSITION_COMMENT) != setup_cmt) continue;
       double v = PositionGetDouble(POSITION_VOLUME);
       double op = PositionGetDouble(POSITION_PRICE_OPEN);
       vol_sum += v; pv_sum += op * v;
@@ -48556,57 +48677,179 @@ bool SS_RenderPureMql5StopChartPng(const string rel_path, const bool copy_common
       if(ptp > 0.0) tp_px = ptp;
    }
    if(vol_sum > 0.0) avg_px = pv_sum / vol_sum;
-   if(sl_px <= 0.0)  sl_px  = rates[nbars - 1].close;
-   // Pane geometry
-   const int HUD_H   = 54;
-   const int P_LEFT  = 16;
-   const int P_RIGHT = 1320;
-   const int P_TOP   = 62;
-   const int P_BOT   = 642;
-   const int R_TOP   = 660;
-   const int R_BOT   = 826;
-   const int P_W     = P_RIGHT - P_LEFT;
-   const int P_H     = P_BOT - P_TOP;
-   const int R_H     = R_BOT - R_TOP;
-   // Price Y-range including candles, EMA200, and trade levels
+   double stop_bar_close = iClose(_Symbol, PERIOD_CURRENT, 0);
+   if(sl_px <= 0.0 && stop_bar_close > 0.0) sl_px = stop_bar_close;
+   // Rewind historical window to the EXACT Signal Issuance bar so the chart shows
+   // the market and Triple Divergence exactly as they appeared when the signal fired!
+   int start_shift = 0;
+   bool is_signal_snap = false;
+   if(sig_time > 0)
+   {
+      int sh = iBarShift(_Symbol, PERIOD_CURRENT, sig_time, false);
+      if(sh >= 0)
+      {
+         start_shift = sh;
+         is_signal_snap = true;
+      }
+   }
+   int earliest_shift = start_shift;
+   if(div_ok)
+   {
+      for(int p = 0; p < 3; p++)
+      {
+         if(div_p_time[p] > 0)
+         {
+            int sh = iBarShift(_Symbol, PERIOD_CURRENT, div_p_time[p], false);
+            if(sh > earliest_shift) earliest_shift = sh;
+         }
+         if(div_r_time[p] > 0)
+         {
+            int sh = iBarShift(_Symbol, PERIOD_CURRENT, div_r_time[p], false);
+            if(sh > earliest_shift) earliest_shift = sh;
+         }
+      }
+   }
+   int div_span = MathMax(0, earliest_shift - start_shift);
+   int left_ctx = MathMax(24, div_span / 5);
+   int req_bars = MathMax(120, MathMin(360, div_span + left_ctx + 1));
+   int total_bars = Bars(_Symbol, PERIOD_CURRENT);
+   int avail_bars = MathMax(2, total_bars - start_shift);
+   if(req_bars > avail_bars) req_bars = avail_bars;
+   MqlRates rates[];
+   ArraySetAsSeries(rates, false);
+   int nbars = CopyRates(_Symbol, PERIOD_CURRENT, start_shift, req_bars, rates);
+   if(nbars < 10 && start_shift > 0)
+   {
+      // Fallback if history before start_shift is unavailable
+      start_shift = 0;
+      is_signal_snap = false;
+      nbars = CopyRates(_Symbol, PERIOD_CURRENT, 0, MathMin(160, MathMax(10, total_bars)), rates);
+   }
+   if(nbars < 2) return false;
+   if(sl_px <= 0.0) sl_px = rates[nbars - 1].close;
+   // Fetch M1 EMAs (20/50/100/200) and RSI aligned oldest -> newest ending at start_shift
+   double ema20_buf[], ema50_buf[], ema100_buf[], ema_buf[];
+   double rsi_buf[];
+   ArraySetAsSeries(ema20_buf, false);
+   ArraySetAsSeries(ema50_buf, false);
+   ArraySetAsSeries(ema100_buf, false);
+   ArraySetAsSeries(ema_buf, false);
+   ArraySetAsSeries(rsi_buf, false);
+   bool has_ema20  = (g_tf[0].handle_ema_20  != INVALID_HANDLE && CopyBuffer(g_tf[0].handle_ema_20,  0, start_shift, nbars, ema20_buf)  == nbars);
+   bool has_ema50  = (g_tf[0].handle_ema_50  != INVALID_HANDLE && CopyBuffer(g_tf[0].handle_ema_50,  0, start_shift, nbars, ema50_buf)  == nbars);
+   bool has_ema100 = (g_tf[0].handle_ema_100 != INVALID_HANDLE && CopyBuffer(g_tf[0].handle_ema_100, 0, start_shift, nbars, ema100_buf) == nbars);
+   bool has_ema    = (g_tf[0].handle_ema_200 != INVALID_HANDLE && CopyBuffer(g_tf[0].handle_ema_200, 0, start_shift, nbars, ema_buf)    == nbars);
+   int rsi_h = (g_rsi_handle != INVALID_HANDLE && inp_reference_rsi_period != inp_rsi_period)
+               ? g_rsi_handle : g_tf[0].handle_rsi;
+   bool has_rsi = (rsi_h != INVALID_HANDLE && CopyBuffer(rsi_h, 0, start_shift, nbars, rsi_buf) == nbars);
+   if(!has_rsi)
+   {
+      ArrayResize(rsi_buf, nbars);
+      ArrayInitialize(rsi_buf, 50.0);
+      double ag = 0.0, al = 0.0;
+      int p_rsi = MathMax(2, inp_reference_rsi_period);
+      for(int i = 1; i < nbars; i++)
+      {
+         double chg = rates[i].close - rates[i - 1].close;
+         double g_val = (chg > 0.0) ? chg : 0.0;
+         double l_val = (chg < 0.0) ? -chg : 0.0;
+         if(i <= p_rsi) { ag += g_val / p_rsi; al += l_val / p_rsi; }
+         else           { ag = (ag * (p_rsi - 1) + g_val) / p_rsi; al = (al * (p_rsi - 1) + l_val) / p_rsi; }
+         rsi_buf[i] = (al <= 1e-12) ? 100.0 : (100.0 - 100.0 / (1.0 + ag / al));
+      }
+      has_rsi = true;
+   }
+   // Overlay exact Pine ta.rma RSI values from g_ref_history when timestamps match
+   // so RSI divergence points 1->2->3 align pixel-for-pixel with the RSI curve.
+   if(g_ref_index >= 0)
+   {
+      int ref_lo = MathMax(0, g_ref_index - REF_HISTORY + 1);
+      int rpos = g_ref_index;
+      for(int i = nbars - 1; i >= 0 && rpos >= ref_lo; i--)
+      {
+         datetime bt = rates[i].time;
+         while(rpos >= ref_lo && g_ref_history[rpos % REF_HISTORY].time > bt)
+            rpos--;
+         if(rpos >= ref_lo && g_ref_history[rpos % REF_HISTORY].time == bt)
+         {
+            double rv = g_ref_history[rpos % REF_HISTORY].rsi;
+            if(ReferenceValid(rv) && rv >= 0.0 && rv <= 100.0)
+               rsi_buf[i] = rv;
+         }
+      }
+   }
+   // Pane geometry (leave clean right-margin shift zone after Signal bar)
+   const int HUD_H          = 54;
+   const int P_LEFT         = 16;
+   const int P_RIGHT        = 1320;
+   const int P_TOP          = 62;
+   const int P_BOT          = 642;
+   const int R_TOP          = 660;
+   const int R_BOT          = 826;
+   const int P_W            = P_RIGHT - P_LEFT;
+   const int P_H            = P_BOT - P_TOP;
+   const int R_H            = R_BOT - R_TOP;
+   const int RIGHT_SHIFT_PX = is_signal_snap ? 88 : 12;
+   const int PLOT_W         = MathMax(100, P_W - 24 - RIGHT_SHIFT_PX);
+   // Price Y-range anchored on candles + divergence pivots (never squashed by far SL)
    double pmin = rates[0].low, pmax = rates[0].high;
    for(int i = 0; i < nbars; i++)
    {
       if(rates[i].low  < pmin) pmin = rates[i].low;
       if(rates[i].high > pmax) pmax = rates[i].high;
-      if(has_ema && ema_buf[i] > 0.0 && ema_buf[i] < 1e9)
+   }
+   if(div_ok)
+   {
+      for(int p = 0; p < 3; p++)
       {
-         if(ema_buf[i] < pmin) pmin = ema_buf[i];
-         if(ema_buf[i] > pmax) pmax = ema_buf[i];
+         if(div_p_val[p] > 0.0)
+         {
+            if(div_p_val[p] < pmin) pmin = div_p_val[p];
+            if(div_p_val[p] > pmax) pmax = div_p_val[p];
+         }
       }
    }
-   double span_base = MathMax(pmax - pmin, _Point * 20.0);
-   // Include nearby setup levels (ignore far outliers > 2x chart range)
-   double mid_ref = 0.5 * (pmin + pmax);
+   double c_min = pmin, c_max = pmax;
+   double span_base = MathMax(c_max - c_min, _Point * 20.0);
+   // Include EMA200 if reasonably close to candles (within 1.2x candle span)
+   if(has_ema)
+   {
+      for(int i = 0; i < nbars; i++)
+      {
+         double ev = ema_buf[i];
+         if(ev > 0.0 && ev < 1e9 && ev >= c_min - span_base * 1.2 && ev <= c_max + span_base * 1.2)
+         {
+            if(ev < pmin) pmin = ev;
+            if(ev > pmax) pmax = ev;
+         }
+      }
+   }
+   // Include nearby setup levels without squashing the divergence candles
+   double lvl_margin = is_signal_snap ? (span_base * 0.65) : (span_base * 2.0);
    for(int k = 0; k < 5; k++)
    {
-      if(levels[k] > 0.0 && MathAbs(levels[k] - mid_ref) <= span_base * 2.5)
+      if(levels[k] > 0.0 && levels[k] >= c_min - lvl_margin && levels[k] <= c_max + lvl_margin)
       {
          if(levels[k] < pmin) pmin = levels[k];
          if(levels[k] > pmax) pmax = levels[k];
       }
    }
-   if(avg_px > 0.0 && MathAbs(avg_px - mid_ref) <= span_base * 2.5)
+   if(avg_px > 0.0 && avg_px >= c_min - lvl_margin && avg_px <= c_max + lvl_margin)
    {
       if(avg_px < pmin) pmin = avg_px;
       if(avg_px > pmax) pmax = avg_px;
    }
-   if(tp_px > 0.0 && MathAbs(tp_px - mid_ref) <= span_base * 2.5)
+   if(tp_px > 0.0 && tp_px >= c_min - lvl_margin && tp_px <= c_max + lvl_margin)
    {
       if(tp_px < pmin) pmin = tp_px;
       if(tp_px > pmax) pmax = tp_px;
    }
-   if(sl_px > 0.0 && MathAbs(sl_px - mid_ref) <= span_base * 2.5)
+   if(sl_px > 0.0 && sl_px >= c_min - lvl_margin && sl_px <= c_max + lvl_margin)
    {
       if(sl_px < pmin) pmin = sl_px;
       if(sl_px > pmax) pmax = sl_px;
    }
-   double pad = MathMax((pmax - pmin) * 0.08, _Point * 10.0);
+   double pad = MathMax((pmax - pmin) * 0.11, _Point * 10.0);
    pmin -= pad;
    pmax += pad;
    double pspan = MathMax(pmax - pmin, _Point);
@@ -48625,7 +48868,7 @@ bool SS_RenderPureMql5StopChartPng(const string rel_path, const bool copy_common
       SS_DrawText(raw, W, H, stride, P_RIGHT + 6, gy - 3, DoubleToString(gp, _Digits), 1, 138, 154, 172);
    }
    // Vertical time grid + bottom timestamps
-   double bar_step = (double)(P_W - 24) / (double)nbars;
+   double bar_step = (double)PLOT_W / (double)nbars;
    int vgrid_step = MathMax(1, nbars / 8);
    for(int i = 0; i < nbars; i += vgrid_step)
    {
@@ -48637,20 +48880,13 @@ bool SS_RenderPureMql5StopChartPng(const string rel_path, const bool copy_common
       string tlbl = StringFormat("%02d.%02d %02d:%02d", bdt.mon, bdt.day, bdt.hour, bdt.min);
       SS_DrawText(raw, W, H, stride, MathMax(P_LEFT, bx - 30), R_BOT + 7, tlbl, 1, 132, 148, 166);
    }
-   // Mark Step-1 entry bar if visible in window
-   int entry_x = -1;
-   if(entry_time > 0)
+   // Signal bar X position (rightmost candle when is_signal_snap is true)
+   int sig_idx = is_signal_snap ? (nbars - 1) : SS_FindBarIdxByTime(rates, nbars, (sig_time > 0 ? sig_time : entry_time));
+   int sig_x   = (sig_idx >= 0) ? (P_LEFT + 12 + (int)((sig_idx + 0.5) * bar_step)) : -1;
+   if(sig_x > P_LEFT)
    {
-      for(int i = 0; i < nbars; i++)
-      {
-         if(rates[i].time >= entry_time)
-         {
-            entry_x = P_LEFT + 12 + (int)((i + 0.5) * bar_step);
-            SS_DrawVLine(raw, W, H, stride, entry_x, P_TOP + 1, P_BOT - 1, true, 75, 118, 168);
-            SS_DrawText(raw, W, H, stride, entry_x + 4, P_TOP + 6, "ENTRY S1", 1, 120, 185, 255);
-            break;
-         }
-      }
+      SS_DrawVLine(raw, W, H, stride, sig_x, P_TOP + 1, P_BOT - 1, true, 92, 148, 210);
+      SS_DrawVLine(raw, W, H, stride, sig_x, R_TOP + 1, R_BOT - 1, true, 92, 148, 210);
    }
    // Draw M1 EMA curves (20 teal, 50 sky-blue, 100 amber, 200 crisp white 2px)
    if(has_ema20)
@@ -48715,23 +48951,23 @@ bool SS_RenderPureMql5StopChartPng(const string rel_path, const bool copy_common
       int yo = P_TOP + (int)((pmax - rates[i].open)  / pspan * P_H);
       int yc = P_TOP + (int)((pmax - rates[i].close) / pspan * P_H);
       bool up = (rates[i].close >= rates[i].open);
-      uchar cr = up ? 0   : 255;
-      uchar cg = up ? 210 : 69;
-      uchar cb = up ? 130 : 82;
+      uchar cr = (uchar)(up ? 0   : 255);
+      uchar cg = (uchar)(up ? 210 : 69);
+      uchar cb = (uchar)(up ? 130 : 82);
       SS_DrawVLine(raw, W, H, stride, cx, yh, yl, false, cr, cg, cb);
       int btop = MathMin(yo, yc);
       int bh   = MathMax(1, MathAbs(yc - yo));
       SS_FillRect(raw, W, H, stride, cx - body_w / 2, btop, body_w, bh, cr, cg, cb);
    }
-   // Draw Setup Levels: S1..S5, AVG, TP, SL (starting from Step-1 entry bar when visible)
-   int line_x0 = (entry_x > P_LEFT) ? entry_x : (P_LEFT + 1);
+   // Draw Setup Levels (S1..S5, AVG, TP, SL) from Signal bar across right shift zone to axis tags
+   int line_x0 = (sig_x > P_LEFT) ? sig_x : (P_LEFT + 1);
    for(int k = 0; k < 5; k++)
    {
       if(levels[k] <= 0.0 || levels[k] < pmin || levels[k] > pmax) continue;
       int ly = P_TOP + (int)((pmax - levels[k]) / pspan * P_H);
-      uchar lr = filled[k] ? (is_bull ? 0 : 255)   : 108;
-      uchar lg = filled[k] ? (is_bull ? 210 : 120) : 124;
-      uchar lb = filled[k] ? (is_bull ? 130 : 95)  : 142;
+      uchar lr = (uchar)(filled[k] ? (is_bull ? 0 : 255)   : 108);
+      uchar lg = (uchar)(filled[k] ? (is_bull ? 210 : 120) : 124);
+      uchar lb = (uchar)(filled[k] ? (is_bull ? 130 : 95)  : 142);
       SS_DrawHLine(raw, W, H, stride, line_x0, P_RIGHT - 1, ly, !filled[k], lr, lg, lb);
       string slbl = StringFormat("S%d %.*f", k + 1, _Digits, levels[k]);
       SS_DrawPriceTag(raw, W, H, stride, P_RIGHT, ly, slbl, lr, lg, lb, 15, 19, 25);
@@ -48759,7 +48995,68 @@ bool SS_RenderPureMql5StopChartPng(const string rel_path, const bool copy_common
       SS_DrawPriceTag(raw, W, H, stride, P_RIGHT, sy,
                       StringFormat("SL %.*f", _Digits, sl_px), 255, 69, 82, 255, 255, 255);
    }
-   // Draw RSI(14) subwindow
+   // =========================================================================
+   // OVERLAY TRIPLE DIVERGENCE ON PRICE PANE (Pine Divergence.txt visual parity)
+   // =========================================================================
+   uchar div_r = (uchar)(is_bull ? 0   : 255);
+   uchar div_g = (uchar)(is_bull ? 238 : 82);
+   uchar div_b = (uchar)(is_bull ? 152 : 108);
+   string div_scale_lbl = (div_scale >= 0) ? ReferencePivotName(div_scale) : "DIV";
+   int dpx[3], dpy[3];
+   ArrayInitialize(dpx, -1);
+   ArrayInitialize(dpy, -1);
+   if(div_ok)
+   {
+      for(int p = 0; p < 3; p++)
+      {
+         int bi = SS_FindBarIdxByTime(rates, nbars, div_p_time[p]);
+         if(bi >= 0 && div_p_val[p] > 0.0)
+         {
+            dpx[p] = P_LEFT + 12 + (int)((bi + 0.5) * bar_step);
+            dpy[p] = MathMax(P_TOP + 2, MathMin(P_BOT - 2, P_TOP + (int)((pmax - div_p_val[p]) / pspan * P_H)));
+         }
+      }
+      // Thick 3px divergence segments P1->P2 and P2->P3 over candlesticks
+      for(int s = 0; s < 2; s++)
+      {
+         if(dpx[s] >= 0 && dpx[s + 1] >= 0)
+            SS_DrawLine(raw, W, H, stride, dpx[s], dpy[s], dpx[s + 1], dpy[s + 1], 3, div_r, div_g, div_b);
+      }
+      // Pivot dots & 1/2/3 numbered badges (below bullish lows, above bearish highs)
+      for(int p = 0; p < 3; p++)
+      {
+         if(dpx[p] < 0) continue;
+         SS_DrawDot(raw, W, H, stride, dpx[p], dpy[p], 4, div_r, div_g, div_b, 14, 18, 24);
+         int badge_y = is_bull ? (dpy[p] + 10) : (dpy[p] - 24);
+         SS_DrawPill(raw, W, H, stride, dpx[p], badge_y, IntegerToString(p + 1),
+                     P_LEFT + 4, P_RIGHT - 4, P_TOP + 4, P_BOT - 4,
+                     18, 25, 34, div_r, div_g, div_b, div_r, div_g, div_b);
+      }
+      // Scale/Direction label near midpoint of P1->P2 (mirrors Divergence.txt pivot name)
+      if(dpx[0] >= 0 && dpx[1] >= 0)
+      {
+         int mx = (dpx[0] + dpx[1]) / 2;
+         int my = (dpy[0] + dpy[1]) / 2 + (is_bull ? 26 : -40);
+         string dtag = div_scale_lbl + (is_bull ? " BULL DIV" : " BEAR DIV");
+         SS_DrawPill(raw, W, H, stride, mx, my, dtag,
+                     P_LEFT + 4, P_RIGHT - 4, P_TOP + 4, P_BOT - 4,
+                     22, 30, 40, div_r, div_g, div_b, div_r, div_g, div_b);
+      }
+   }
+   // Signal Confirmation Badge right on the Signal candle
+   if(sig_idx >= 0 && sig_x > P_LEFT)
+   {
+      int sig_y_hi = P_TOP + (int)((pmax - rates[sig_idx].high) / pspan * P_H);
+      int sig_y_lo = P_TOP + (int)((pmax - rates[sig_idx].low)  / pspan * P_H);
+      int tag_y = is_bull ? (sig_y_lo + 12) : (sig_y_hi - 27);
+      string sig_lbl = has_dir ? (is_bull ? "BUY SIGNAL" : "SELL SIGNAL") : "STOP BAR";
+      SS_DrawPill(raw, W, H, stride, sig_x, tag_y, sig_lbl,
+                  P_LEFT + 4, P_RIGHT - 4, P_TOP + 4, P_BOT - 4,
+                  div_r, div_g, div_b, 255, 255, 255, 14, 18, 24);
+   }
+   // =========================================================================
+   // DRAW RSI SUBWINDOW + RSI TRIPLE DIVERGENCE (R1->R2->R3)
+   // =========================================================================
    int y70 = R_TOP + (int)((100.0 - 70.0) / 100.0 * R_H);
    int y50 = R_TOP + (int)((100.0 - 50.0) / 100.0 * R_H);
    int y30 = R_TOP + (int)((100.0 - 30.0) / 100.0 * R_H);
@@ -48782,48 +49079,123 @@ bool SS_RenderPureMql5StopChartPng(const string rel_path, const bool copy_common
             SS_DrawLine(raw, W, H, stride, px, py, cx, cy, 2, 168, 125, 255);
          px = cx; py = cy;
       }
+      if(div_ok)
+      {
+         int drx[3], dry[3];
+         ArrayInitialize(drx, -1);
+         ArrayInitialize(dry, -1);
+         for(int p = 0; p < 3; p++)
+         {
+            datetime rt = (div_r_time[p] > 0) ? div_r_time[p] : div_p_time[p];
+            int bi = SS_FindBarIdxByTime(rates, nbars, rt);
+            if(bi >= 0 && div_r_val[p] >= 0.0 && div_r_val[p] <= 100.0)
+            {
+               drx[p] = P_LEFT + 12 + (int)((bi + 0.5) * bar_step);
+               dry[p] = MathMax(R_TOP + 2, MathMin(R_BOT - 2, R_TOP + (int)((100.0 - div_r_val[p]) / 100.0 * R_H)));
+            }
+         }
+         for(int s = 0; s < 2; s++)
+         {
+            if(drx[s] >= 0 && drx[s + 1] >= 0)
+               SS_DrawLine(raw, W, H, stride, drx[s], dry[s], drx[s + 1], dry[s + 1], 3, div_r, div_g, div_b);
+         }
+         for(int p = 0; p < 3; p++)
+         {
+            if(drx[p] < 0) continue;
+            SS_DrawDot(raw, W, H, stride, drx[p], dry[p], 3, div_r, div_g, div_b, 14, 18, 24);
+            int rby = is_bull ? (dry[p] + 7) : (dry[p] - 21);
+            SS_DrawPill(raw, W, H, stride, drx[p], rby, IntegerToString(p + 1),
+                        P_LEFT + 4, P_RIGHT - 4, R_TOP + 2, R_BOT - 2,
+                        18, 25, 34, div_r, div_g, div_b, div_r, div_g, div_b);
+         }
+      }
       double last_rsi = rsi_buf[nbars - 1];
-      SS_DrawText(raw, W, H, stride, P_LEFT + 10, R_TOP + 6,
-                  StringFormat("RSI(%d): %.1f", inp_rsi_period, last_rsi), 1, 190, 160, 255);
+      string rsi_hdr = div_ok
+                       ? StringFormat("RSI(%d): %.1f  |  DIV RSI: %.1f -> %.1f -> %.1f",
+                                      inp_reference_rsi_period, last_rsi, div_r_val[0], div_r_val[1], div_r_val[2])
+                       : StringFormat("RSI(%d): %.1f", inp_reference_rsi_period, last_rsi);
+      SS_DrawText(raw, W, H, stride, P_LEFT + 10, R_TOP + 6, rsi_hdr, 1, 198, 174, 255);
    }
-   // Top Dark-Slate Stop HUD Banner
+   // Top Dark-Slate Signal+Stop HUD Banner
    SS_FillRect(raw, W, H, stride, 0, 0, W, HUD_H, 20, 28, 36);
-   SS_FillRect(raw, W, H, stride, 0, 0, 6, HUD_H, 255, 69, 82);
+   SS_FillRect(raw, W, H, stride, 0, 0, 6, HUD_H, div_r, div_g, div_b);
    SS_FillRect(raw, W, H, stride, 0, HUD_H - 1, W, 1, 54, 69, 82);
    string side_str = has_dir ? (is_bull ? "BUY" : "SELL") : "ALL";
-   string hdr1 = StringFormat("STOP SNAPSHOT | %s %s | SETUP #%d %s S%d | %s | PNL: %s$%.2f",
-                              _Symbol, TFToStr(PERIOD_CURRENT), setup_id, side_str, step,
-                              reason, (pnl < 0.0 ? "-" : "+"), MathAbs(pnl));
+   string hdr1 = is_signal_snap
+                 ? StringFormat("SIGNAL AT STOP | %s %s | #%d %s (%s) S%d | %s | PNL: %s$%.2f",
+                                _Symbol, TFToStr(PERIOD_CURRENT), setup_id, side_str,
+                                (div_ok ? div_scale_lbl : "SIG"), step, reason,
+                                (pnl < 0.0 ? "-" : "+"), MathAbs(pnl))
+                 : StringFormat("STOP SNAPSHOT | %s %s | SETUP #%d %s S%d | %s | PNL: %s$%.2f",
+                                _Symbol, TFToStr(PERIOD_CURRENT), setup_id, side_str, step,
+                                reason, (pnl < 0.0 ? "-" : "+"), MathAbs(pnl));
    SS_DrawText(raw, W, H, stride, 16, 8, hdr1, 2, 245, 248, 252);
-   string hdr2 = StringFormat("TIME: %s  |  BAL: $%.2f  |  EQ: $%.2f  |  AVG: %.*f  |  TP: %.*f  |  SL: %.*f  |  EMA: 20/50/100/200",
-                              TimeToString(TimeCurrent(), TIME_DATE | TIME_SECONDS),
-                              AccountInfoDouble(ACCOUNT_BALANCE),
-                              AccountInfoDouble(ACCOUNT_EQUITY),
+   string sig_t_str  = (sig_time > 0) ? TimeToString(sig_time, TIME_DATE | TIME_SECONDS) : "--";
+   string stop_t_str = TimeToString(stop_time, TIME_DATE | TIME_SECONDS);
+   string hdr2 = StringFormat("SIGNAL: %s  |  STOP: %s  |  BAL: $%.2f  |  AVG: %.*f  |  TP: %.*f  |  SL: %.*f  |  EMA: 20/50/100/200",
+                              sig_t_str, stop_t_str, AccountInfoDouble(ACCOUNT_BALANCE),
                               _Digits, avg_px, _Digits, tp_px, _Digits, sl_px);
    SS_DrawText(raw, W, H, stride, 16, 34, hdr2, 1, 168, 186, 204);
-   // Compact dark Position Card in top-left of price pane
-   const int CX = P_LEFT + 12, CY = P_TOP + 12, CW = 236, CH = 148;
+   // Smart Non-Overlapping Signal+Stop Card (auto-picks Top-Left vs Bottom-Left)
+   const int CW = 258;
+   const int CH = div_ok ? 182 : 154;
+   const int CX = P_LEFT + 12;
+   int top_cy = P_TOP + 10;
+   int bot_cy = P_BOT - CH - 10;
+   int top_hits = 0, bot_hits = 0;
+   for(int i = 0; i < nbars; i++)
+   {
+      int cx = P_LEFT + 12 + (int)((i + 0.5) * bar_step);
+      if(cx > CX + CW + 14) break;
+      int yh = P_TOP + (int)((pmax - rates[i].high) / pspan * P_H);
+      int yl = P_TOP + (int)((pmax - rates[i].low)  / pspan * P_H);
+      if(yl >= top_cy && yh <= top_cy + CH) top_hits++;
+      if(yl >= bot_cy && yh <= bot_cy + CH) bot_hits++;
+   }
+   for(int p = 0; p < 3; p++)
+   {
+      if(dpx[p] >= 0 && dpx[p] <= CX + CW + 18)
+      {
+         if(dpy[p] >= top_cy - 24 && dpy[p] <= top_cy + CH + 24) top_hits += 8;
+         if(dpy[p] >= bot_cy - 24 && dpy[p] <= bot_cy + CH + 24) bot_hits += 8;
+      }
+   }
+   int CY = (bot_hits < top_hits) ? bot_cy : top_cy;
    SS_FillRect(raw, W, H, stride, CX, CY, CW, CH, 20, 28, 36);
    SS_DrawRectBorder(raw, W, H, stride, CX, CY, CW, CH, 54, 69, 82);
    SS_FillRect(raw, W, H, stride, CX, CY, CW, 20, 28, 38, 49);
    SS_DrawText(raw, W, H, stride, CX + 8, CY + 6,
-               StringFormat("POSITION %s  S%d/5  STOP", side_str, step),
-               1, 255, 110, 118);
-   SS_DrawText(raw, W, H, stride, CX + 8, CY + 28,
-               StringFormat("PNL: %s$%.2f (%s)", (pnl < 0.0 ? "-" : "+"), MathAbs(pnl), reason),
+               StringFormat("#%d %s | %s | S%d/5", setup_id, side_str, (div_ok ? div_scale_lbl : "SIGNAL"), step),
+               1, div_r, div_g, div_b);
+   SS_DrawText(raw, W, H, stride, CX + 8, CY + 26,
+               StringFormat("STOP: %s  %s$%.2f", reason, (pnl < 0.0 ? "-" : "+"), MathAbs(pnl)),
                1, (uchar)(pnl < 0.0 ? 255 : 0), (uchar)(pnl < 0.0 ? 88 : 210), (uchar)(pnl < 0.0 ? 98 : 130));
-   SS_DrawText(raw, W, H, stride, CX + 8, CY + 42,
-               StringFormat("AVG: %.*f   TP: %.*f", _Digits, avg_px, _Digits, tp_px),
+   SS_DrawText(raw, W, H, stride, CX + 8, CY + 40,
+               StringFormat("SIG : %s", sig_t_str), 1, 185, 210, 236);
+   SS_DrawText(raw, W, H, stride, CX + 8, CY + 54,
+               StringFormat("AVG: %.*f  TP: %.*f", _Digits, avg_px, _Digits, tp_px),
                1, 232, 238, 246);
-   SS_DrawText(raw, W, H, stride, CX + 8, CY + 56,
-               StringFormat("SL : %.*f   LAST: %.*f", _Digits, sl_px, _Digits, rates[nbars - 1].close),
+   SS_DrawText(raw, W, H, stride, CX + 8, CY + 68,
+               StringFormat("SL : %.*f  SIG: %.*f", _Digits, sl_px, _Digits, rates[nbars - 1].close),
                1, 255, 130, 136);
+   int row_y = CY + 84;
+   if(div_ok)
+   {
+      SS_DrawText(raw, W, H, stride, CX + 8, row_y,
+                  StringFormat("P: %.*f -> %.*f -> %.*f", _Digits, div_p_val[0], _Digits, div_p_val[1], _Digits, div_p_val[2]),
+                  1, div_r, div_g, div_b);
+      row_y += 14;
+      SS_DrawText(raw, W, H, stride, CX + 8, row_y,
+                  StringFormat("R: %.1f -> %.1f -> %.1f", div_r_val[0], div_r_val[1], div_r_val[2]),
+                  1, 198, 174, 255);
+      row_y += 14;
+   }
    for(int k = 0; k < 5; k++)
    {
       string st = (levels[k] > 0.0)
                   ? StringFormat("S%d %s : %.*f", k + 1, (filled[k] ? "[HIT]" : "[ - ]"), _Digits, levels[k])
                   : StringFormat("S%d [ - ] : --", k + 1);
-      SS_DrawText(raw, W, H, stride, CX + 8, CY + 74 + k * 14, st, 1,
+      SS_DrawText(raw, W, H, stride, CX + 8, row_y + k * 13, st, 1,
                   (uchar)(filled[k] ? 236 : 128), (uchar)(filled[k] ? 242 : 142), (uchar)(filled[k] ? 248 : 158));
    }
    uchar png_bytes[];
@@ -48986,17 +49358,40 @@ bool CaptureStopScreenshotInternal(const int setup_id, const bool has_dir,
       if(inp_stop_screenshot_copy_common)
          FolderCreate(folder, FILE_COMMON);
    }
+   // Resolve setup signal timestamp & divergence scale for filename & Signal-moment snapshot
+   datetime snap_sig_time = 0;
+   string   scale_tok = "";
+   if(setup_id > 0)
+   {
+      for(int i = g_setup_cnt - 1; i >= 0; i--)
+      {
+         if(g_setups[i].setup_id == setup_id)
+         {
+            snap_sig_time = (g_setups[i].signal_time > 0) ? g_setups[i].signal_time : g_setups[i].step_times[0];
+            if(g_setups[i].div_valid && g_setups[i].div_scale >= 0)
+               scale_tok = SanitizeFileToken(ReferenceScaleName(g_setups[i].div_scale));
+            break;
+         }
+      }
+   }
+   bool has_sig_snap = (snap_sig_time > 0);
    MqlDateTime dt;
-   TimeToStruct(TimeCurrent(), dt);
+   TimeToStruct(has_sig_snap ? snap_sig_time : TimeCurrent(), dt);
    g_stop_shot_seq++;
    string sym_tok  = SanitizeFileToken(_Symbol);
    string tf_tok   = SanitizeFileToken(TFToStr(PERIOD_CURRENT));
    string side_tok = has_dir ? (is_bull ? "BUY" : "SELL") : "ALL";
    string rsn_tok  = SanitizeFileToken(reason);
-   string fname = StringFormat("STOP_%s_%s_%04d%02d%02d_%02d%02d%02d_S%d_%s_%s_%04d.png",
-                               sym_tok, tf_tok,
-                               dt.year, dt.mon, dt.day, dt.hour, dt.min, dt.sec,
-                               setup_id, side_tok, rsn_tok, g_stop_shot_seq);
+   string fname = has_sig_snap
+                  ? StringFormat("STOP_SIG_%s_%s_SIG%04d%02d%02d_%02d%02d%02d_S%d_%s_%s_%s_%04d.png",
+                                 sym_tok, tf_tok,
+                                 dt.year, dt.mon, dt.day, dt.hour, dt.min, dt.sec,
+                                 setup_id, side_tok, (scale_tok != "" ? scale_tok : "DIV"),
+                                 rsn_tok, g_stop_shot_seq)
+                  : StringFormat("STOP_%s_%s_%04d%02d%02d_%02d%02d%02d_S%d_%s_%s_%04d.png",
+                                 sym_tok, tf_tok,
+                                 dt.year, dt.mon, dt.day, dt.hour, dt.min, dt.sec,
+                                 setup_id, side_tok, rsn_tok, g_stop_shot_seq);
    string rel_path = (folder != "") ? (folder + "\\" + fname) : fname;
    if(!g_testing || g_visual)
    {
@@ -49017,14 +49412,14 @@ bool CaptureStopScreenshotInternal(const int setup_id, const bool has_dir,
       ChartRedraw(0);
    }
    // =========================================================================
-   // STRATEGY TESTER PATH (100% PURE MQL5 — ZERO DLL IMPORTS):
-   // MetaQuotes disabled ChartScreenShot() inside Strategy Tester (it returns
-   // true without writing any file), and MT5 build 6410 rejects DLL imports in
-   // Strategy Tester agents. Render a crisp 1440x860 TradingView-style dark
-   // chart PNG (candles + EMA20/50/100/200 + RSI(14) + S1..S5 / AVG / TP / SL)
-   // directly in pure MQL5 and save to both local and Terminal\Common\Files.
+   // SIGNAL-MOMENT + DIVERGENCE PNG PATH (Strategy Tester AND Live/Demo):
+   // Rewinds M1 history to the EXACT bar where the stopped-out setup's entry
+   // signal was issued and renders a crisp 1440x860 TradingView-style dark PNG
+   // showing candles, EMA20/50/100/200, RSI(14), full Triple Divergence lines
+   // (1->2->3 on both Price and RSI), BUY/SELL signal badge, and S1..S5/TP/SL.
+   // 100% pure MQL5 — ZERO DLL imports!
    // =========================================================================
-   if(g_testing)
+   if(g_testing || has_sig_snap)
    {
       int rw = 0, rh = 0;
       ulong rbytes = 0;
@@ -49034,8 +49429,10 @@ bool CaptureStopScreenshotInternal(const int setup_id, const bool has_dir,
                                        rw, rh, rbytes, rloc, rcom))
       {
          Comment("");
-         Print("STOP_SCREENSHOT_SAVED|Mode=PURE_MQL5_RENDER|Setup=", setup_id,
-               "|Side=", side_tok, "|Step=", step, "|Reason=", reason,
+         Print("STOP_SCREENSHOT_SAVED|Mode=PURE_MQL5_SIGNAL_DIV|Setup=", setup_id,
+               "|Side=", side_tok, "|Scale=", (scale_tok != "" ? scale_tok : "NONE"),
+               "|SigTime=", (has_sig_snap ? TimeToString(snap_sig_time, TIME_DATE | TIME_SECONDS) : "NOW"),
+               "|Step=", step, "|Reason=", reason,
                "|PnL=", DoubleToString(pnl, 2),
                "|File=", rel_path,
                "|Local=", (rloc ? "OK" : "NO"), "|Common=", (rcom ? "OK" : "NO"),
@@ -49043,7 +49440,7 @@ bool CaptureStopScreenshotInternal(const int setup_id, const bool has_dir,
          return true;
       }
       Comment("");
-      Print("STOP_SCREENSHOT_FAILED|Mode=TESTER|Setup=", setup_id, "|Reason=", reason,
+      Print("STOP_SCREENSHOT_FAILED|Mode=SIGNAL_DIV|Setup=", setup_id, "|Reason=", reason,
             "|File=", rel_path, "|CommonPath=", TerminalInfoString(TERMINAL_COMMONDATA_PATH));
       return false;
    }
