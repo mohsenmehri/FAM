@@ -48979,7 +48979,7 @@ bool SS_RenderPureMql5StopChartPng(const string rel_path, const bool copy_common
                1, 255, 110, 118);
    SS_DrawText(raw, W, H, stride, CX + 8, CY + 28,
                StringFormat("PNL: %s$%.2f (%s)", (pnl < 0.0 ? "-" : "+"), MathAbs(pnl), reason),
-               1, (pnl < 0.0 ? 255 : 0), (pnl < 0.0 ? 88 : 210), (pnl < 0.0 ? 98 : 130));
+               1, (uchar)(pnl < 0.0 ? 255 : 0), (uchar)(pnl < 0.0 ? 88 : 210), (uchar)(pnl < 0.0 ? 98 : 130));
    SS_DrawText(raw, W, H, stride, CX + 8, CY + 42,
                StringFormat("AVG: %.*f   TP: %.*f", _Digits, avg_px, _Digits, tp_px),
                1, 232, 238, 246);
@@ -48992,7 +48992,7 @@ bool SS_RenderPureMql5StopChartPng(const string rel_path, const bool copy_common
                   ? StringFormat("S%d %s : %.*f", k + 1, (filled[k] ? "[HIT]" : "[ - ]"), _Digits, levels[k])
                   : StringFormat("S%d [ - ] : --", k + 1);
       SS_DrawText(raw, W, H, stride, CX + 8, CY + 74 + k * 14, st, 1,
-                  (filled[k] ? 236 : 128), (filled[k] ? 242 : 142), (filled[k] ? 248 : 158));
+                  (uchar)(filled[k] ? 236 : 128), (uchar)(filled[k] ? 242 : 142), (uchar)(filled[k] ? 248 : 158));
    }
    uchar png_bytes[];
    if(!SS_BuildPngBytes(W, H, raw, png_bytes)) return false;
