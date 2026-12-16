@@ -13,32 +13,6 @@
 #define V923_MARKET_HORIZON_BARS 12
 #define V923_TARGET_ATR_MULTIPLE 1.0
 #include <Trade\Trade.mqh>
-// Optional Win32 GDI capture used ONLY in Strategy Tester Visual Mode when the
-// user has enabled "Allow DLL imports" (MT5 disables ChartScreenShot() inside
-// Strategy Tester). Every DLL call is strictly guarded by TERMINAL_DLLS_ALLOWED
-// and MQL_DLLS_ALLOWED; when disabled, the EA falls back to the 100% pure-MQL5
-// chart PNG renderer with zero DLL calls.
-#import "user32.dll"
-   long GetDesktopWindow();
-   long GetWindow(long hWnd, uint uCmd);
-   int  IsWindowVisible(long hWnd);
-   int  IsIconic(long hWnd);
-   int  GetWindowTextW(long hWnd, ushort &lpString[], int nMaxCount);
-   int  GetWindowRect(long hWnd, int &lpRect[]);
-   long GetDC(long hWnd);
-   int  ReleaseDC(long hWnd, long hDC);
-   int  PrintWindow(long hWnd, long hdcBlt, uint nFlags);
-   long GetForegroundWindow();
-#import
-#import "gdi32.dll"
-   long CreateCompatibleDC(long hdc);
-   int  DeleteDC(long hdc);
-   long CreateCompatibleBitmap(long hdc, int cx, int cy);
-   long SelectObject(long hdc, long h);
-   int  DeleteObject(long ho);
-   int  BitBlt(long hdcDest, int x, int y, int cx, int cy, long hdcSrc, int x1, int y1, uint rop);
-   int  GetDIBits(long hdc, long hbm, uint start, uint cLines, uchar &lpvBits[], int &lpbmi[], uint usage);
-#import
 // --- UTF-8 text output ---------------------------------------------------
 // MQL5 has no UTF-8 flag for text files. FILE_UNICODE (64) writes UTF-16LE and
 // the old "#define FILE_UTF8 8" was in fact FILE_CSV, which produced files with
@@ -44758,22 +44732,10 @@ int OnInit()
    g_stop_shot_seq = 0;
    if(inp_screenshot_on_stop && !MQLInfoInteger(MQL_OPTIMIZATION))
    {
-      bool ss_dll_ok = (TerminalInfoInteger(TERMINAL_DLLS_ALLOWED) != 0 &&
-                        MQLInfoInteger(MQL_DLLS_ALLOWED) != 0);
       string ss_folder_disp = (inp_stop_screenshot_folder == "" ? "<root>" : inp_stop_screenshot_folder);
-      if(g_testing && g_visual)
+      if(g_testing)
       {
-         if(ss_dll_ok)
-            Print("STOP_SCREENSHOT|Enabled=YES|Mode=WIN32_VISUAL_WINDOW+PURE_MQL5_FALLBACK|Folder=",
-                  ss_folder_disp, "|CopyToCommon=", (inp_stop_screenshot_copy_common ? "YES" : "NO"));
-         else
-            Print("STOP_SCREENSHOT|Enabled=YES|Mode=PURE_MQL5_CHART_PNG|Folder=",
-                  ss_folder_disp, "|CopyToCommon=", (inp_stop_screenshot_copy_common ? "YES" : "NO"),
-                  "|Tip=Enable Tools->Options->Expert Advisors->Allow DLL imports to capture exact MT5 Visual Tester window");
-      }
-      else if(g_testing)
-      {
-         Print("STOP_SCREENSHOT|Enabled=YES|Mode=PURE_MQL5_CHART_PNG(NON_VISUAL_TESTER)|Folder=",
+         Print("STOP_SCREENSHOT|Enabled=YES|Mode=PURE_MQL5_CHART_PNG(ZERO_DLL)|Folder=",
                ss_folder_disp, "|CopyToCommon=", (inp_stop_screenshot_copy_common ? "YES" : "NO"));
       }
       else
@@ -48096,15 +48058,14 @@ bool TryChartScreenShotWithFallbacks(const string sub_rel_path, const string fla
    return false;
 }
 // =========================================================================
-// 3-TIER STOP SCREENSHOT ENGINE (Live/Demo + Visual Tester + Non-Visual)
-//  Tier 1 (Live/Demo): native ChartScreenShot() + async FILE_COMMON copy.
-//  Tier 2 (Strategy Tester Visual + Allow DLL imports): direct Win32 GDI
-//          capture of the "Strategy Tester Visualization" window encoded as
-//          standard compressed PNG via MQL5 CryptEncode(CRYPT_ARCH_ZIP).
-//          (MetaQuotes explicitly disabled ChartScreenShot() inside Tester.)
-//  Tier 3 (Universal pure-MQL5 fallback, ZERO DLLs): renders a crisp
-//          1440x860 TradingView-style dark candlestick + EMA200 + RSI(14) +
-//          S1..S5 / AVG / TP / SL + Stop HUD PNG straight to disk.
+// ZERO-DLL STOP SCREENSHOT ENGINE (Live/Demo + Visual & Non-Visual Tester)
+//  - Live/Demo: native ChartScreenShot() + async FILE_COMMON copy, with
+//               automatic pure-MQL5 fallback if native screenshot fails.
+//  - Strategy Tester (Visual & Non-Visual): 100% pure-MQL5 1440x860 dark
+//               TradingView-style chart PNG renderer (candles + EMA20/50/
+//               100/200 + RSI(14) + S1..S5 / AVG / TP / SL + Stop HUD +
+//               Position Card) encoded via CryptEncode(CRYPT_ARCH_ZIP).
+//               Zero DLL imports => never rejected by MetaTester 5!
 // =========================================================================
 void SS_InitCrc32()
 {
@@ -48272,184 +48233,7 @@ bool SS_SavePngBytesToFiles(const string rel_path, const uchar &png_bytes[],
    }
    return false;
 }
-// --- Tier 2: Win32 Strategy Tester Visualization Window Capture ---
-long SS_FindVisualTesterHwnd(string &matched_title)
-{
-   matched_title = "";
-   long best_hwnd = 0;
-   int  best_score = 0;
-   string sym_u = ToUpperASCII(_Symbol);
-   string tf_u  = ToUpperASCII(TFToStr(PERIOD_CURRENT));
-   long desk = GetDesktopWindow();
-   long h = GetWindow(desk, 5); // GW_CHILD
-   ushort tbuf[];
-   ArrayResize(tbuf, 256);
-   int rect[4];
-   for(int guard = 0; h != 0 && guard < 4096; guard++)
-   {
-      if(IsWindowVisible(h) != 0 && IsIconic(h) == 0)
-      {
-         ArrayInitialize(tbuf, 0);
-         int tlen = GetWindowTextW(h, tbuf, 255);
-         if(tlen > 0)
-         {
-            string title = ShortArrayToString(tbuf, 0, tlen);
-            string tu = ToUpperASCII(title);
-            int score = 0;
-            if(StringFind(tu, "STRATEGY TESTER VISUALIZATION") >= 0) score += 120;
-            else if(StringFind(tu, "VISUALIZATION") >= 0)            score += 75;
-            else if(StringFind(title, "Визуализация") >= 0)          score += 90;
-            else if(StringFind(tu, "VISUALISIERUNG") >= 0)           score += 90;
-            if(sym_u != "" && StringFind(tu, sym_u) >= 0)            score += 45;
-            if(tf_u  != "" && StringFind(tu, "," + tf_u) >= 0)       score += 25;
-            if(StringFind(tu, "TESTER") >= 0 || StringFind(title, "Тестер") >= 0) score += 20;
-            if(score >= 60 && GetWindowRect(h, rect) != 0)
-            {
-               int rw = rect[2] - rect[0];
-               int rh = rect[3] - rect[1];
-               if(rw >= 320 && rh >= 240 && rw <= 7680 && rh <= 4320)
-               {
-                  if(score > best_score)
-                  {
-                     best_score = score;
-                     best_hwnd  = h;
-                     matched_title = title;
-                  }
-               }
-            }
-         }
-      }
-      h = GetWindow(h, 2); // GW_HWNDNEXT
-   }
-   if(best_hwnd != 0) return best_hwnd;
-   long ch_hwnd = ChartGetInteger(0, CHART_WINDOW_HANDLE);
-   if(ch_hwnd != 0 && IsWindowVisible(ch_hwnd) != 0 && IsIconic(ch_hwnd) == 0)
-   {
-      if(GetWindowRect(ch_hwnd, rect) != 0 && (rect[2] - rect[0]) >= 320 && (rect[3] - rect[1]) >= 240)
-      {
-         matched_title = "CHART_WINDOW_HANDLE";
-         return ch_hwnd;
-      }
-   }
-   return 0;
-}
-bool SS_DibFrameHasContent(const uchar &dib[], const int w, const int h, const int dib_stride)
-{
-   if(w <= 0 || h <= 0 || ArraySize(dib) < dib_stride * h) return false;
-   int non_zero = 0;
-   uchar first_b = dib[0], first_g = dib[1], first_r = dib[2];
-   int diff_from_first = 0;
-   int step_y = MathMax(1, h / 16);
-   int step_x = MathMax(1, w / 16);
-   for(int y = step_y / 2; y < h; y += step_y)
-   {
-      int row_off = y * dib_stride;
-      for(int x = step_x / 2; x < w; x += step_x)
-      {
-         int off = row_off + x * 3;
-         uchar b = dib[off], g = dib[off + 1], r = dib[off + 2];
-         if(b != 0 || g != 0 || r != 0) non_zero++;
-         if(b != first_b || g != first_g || r != first_r) diff_from_first++;
-      }
-   }
-   return (non_zero >= 8 && diff_from_first >= 8);
-}
-bool SS_CaptureVisualTesterWindowPng(const string rel_path, const bool copy_common,
-                                     int &out_w, int &out_h, ulong &out_bytes,
-                                     bool &saved_local, bool &saved_common,
-                                     string &out_win_title)
-{
-   out_w = 0; out_h = 0; out_bytes = 0;
-   saved_local = false; saved_common = false;
-   out_win_title = "";
-   if(TerminalInfoInteger(TERMINAL_DLLS_ALLOWED) == 0 ||
-      MQLInfoInteger(MQL_DLLS_ALLOWED) == 0)
-      return false;
-   long hwnd = SS_FindVisualTesterHwnd(out_win_title);
-   if(hwnd == 0) return false;
-   int rect[4];
-   if(GetWindowRect(hwnd, rect) == 0) return false;
-   int w = rect[2] - rect[0];
-   int h = rect[3] - rect[1];
-   if(w < 320 || h < 240 || w > 7680 || h > 4320) return false;
-   long hdc_screen = GetDC(0);
-   if(hdc_screen == 0) return false;
-   long hdc_mem = CreateCompatibleDC(hdc_screen);
-   if(hdc_mem == 0)
-   {
-      ReleaseDC(0, hdc_screen);
-      return false;
-   }
-   long hbmp = CreateCompatibleBitmap(hdc_screen, w, h);
-   if(hbmp == 0)
-   {
-      DeleteDC(hdc_mem);
-      ReleaseDC(0, hdc_screen);
-      return false;
-   }
-   long hold = SelectObject(hdc_mem, hbmp);
-   int dib_stride = ((w * 3 + 3) / 4) * 4;
-   uchar dib_bits[];
-   int bmi[10];
-   ArrayInitialize(bmi, 0);
-   bmi[0] = 40;                // biSize
-   bmi[1] = w;                 // biWidth
-   bmi[2] = -h;                // biHeight < 0 => top-down DIB
-   bmi[3] = (24 << 16) | 1;    // biPlanes=1, biBitCount=24
-   bmi[4] = 0;                 // BI_RGB
-   bool got_pixels = false;
-   if(ArrayResize(dib_bits, dib_stride * h) == dib_stride * h)
-   {
-      // Prefer PrintWindow(PW_RENDERFULLCONTENT=2) so even occluded tester windows capture cleanly
-      if(PrintWindow(hwnd, hdc_mem, 2) != 0)
-      {
-         if(GetDIBits(hdc_mem, hbmp, 0, (uint)h, dib_bits, bmi, 0) > 0 &&
-            SS_DibFrameHasContent(dib_bits, w, h, dib_stride))
-            got_pixels = true;
-      }
-      if(!got_pixels)
-      {
-         // Fallback: direct desktop BitBlt of the window rect
-         if(BitBlt(hdc_mem, 0, 0, w, h, hdc_screen, rect[0], rect[1], 0x00CC0020) != 0)
-         {
-            if(GetDIBits(hdc_mem, hbmp, 0, (uint)h, dib_bits, bmi, 0) > 0 &&
-               SS_DibFrameHasContent(dib_bits, w, h, dib_stride))
-               got_pixels = true;
-         }
-      }
-   }
-   SelectObject(hdc_mem, hold);
-   DeleteObject(hbmp);
-   DeleteDC(hdc_mem);
-   ReleaseDC(0, hdc_screen);
-   if(!got_pixels) return false;
-   int png_stride = 1 + w * 3;
-   uchar png_raw[];
-   if(ArrayResize(png_raw, png_stride * h) != png_stride * h) return false;
-   for(int y = 0; y < h; y++)
-   {
-      int drow = y * dib_stride;
-      int prow = y * png_stride;
-      png_raw[prow] = 0; // PNG filter: None
-      int p = prow + 1;
-      int d = drow;
-      for(int x = 0; x < w; x++)
-      {
-         png_raw[p++] = dib_bits[d + 2]; // R
-         png_raw[p++] = dib_bits[d + 1]; // G
-         png_raw[p++] = dib_bits[d + 0]; // B
-         d += 3;
-      }
-   }
-   uchar png_bytes[];
-   if(!SS_BuildPngBytes(w, h, png_raw, png_bytes)) return false;
-   if(!SS_SavePngBytesToFiles(rel_path, png_bytes, copy_common, saved_local, saved_common, out_bytes))
-      return false;
-   out_w = w;
-   out_h = h;
-   return true;
-}
-// --- Tier 3: Pure-MQL5 Dark-Theme Chart PNG Snapshot Renderer (ZERO DLLs) ---
+// --- Pure-MQL5 Dark-Theme Chart PNG Snapshot Renderer (100% ZERO DLLs) ---
 ulong SS_GlyphBits(const ushort ch)
 {
    ushort c = ch;
@@ -48677,15 +48461,19 @@ bool SS_RenderPureMql5StopChartPng(const string rel_path, const bool copy_common
    if(nbars < 10)
       nbars = CopyRates(_Symbol, PERIOD_CURRENT, 0, MathMax(10, Bars(_Symbol, PERIOD_CURRENT)), rates);
    if(nbars < 2) return false;
-   // Fetch EMA200 and RSI(14) aligned oldest -> newest
-   double ema_buf[];
+   // Fetch M1 EMAs (20/50/100/200) and RSI(14) aligned oldest -> newest
+   double ema20_buf[], ema50_buf[], ema100_buf[], ema_buf[];
    double rsi_buf[];
+   ArraySetAsSeries(ema20_buf, false);
+   ArraySetAsSeries(ema50_buf, false);
+   ArraySetAsSeries(ema100_buf, false);
    ArraySetAsSeries(ema_buf, false);
    ArraySetAsSeries(rsi_buf, false);
-   bool has_ema = (g_tf[0].handle_ema_200 != INVALID_HANDLE &&
-                   CopyBuffer(g_tf[0].handle_ema_200, 0, 0, nbars, ema_buf) == nbars);
-   bool has_rsi = (g_tf[0].handle_rsi != INVALID_HANDLE &&
-                   CopyBuffer(g_tf[0].handle_rsi, 0, 0, nbars, rsi_buf) == nbars);
+   bool has_ema20  = (g_tf[0].handle_ema_20  != INVALID_HANDLE && CopyBuffer(g_tf[0].handle_ema_20,  0, 0, nbars, ema20_buf)  == nbars);
+   bool has_ema50  = (g_tf[0].handle_ema_50  != INVALID_HANDLE && CopyBuffer(g_tf[0].handle_ema_50,  0, 0, nbars, ema50_buf)  == nbars);
+   bool has_ema100 = (g_tf[0].handle_ema_100 != INVALID_HANDLE && CopyBuffer(g_tf[0].handle_ema_100, 0, 0, nbars, ema100_buf) == nbars);
+   bool has_ema    = (g_tf[0].handle_ema_200 != INVALID_HANDLE && CopyBuffer(g_tf[0].handle_ema_200, 0, 0, nbars, ema_buf)    == nbars);
+   bool has_rsi    = (g_tf[0].handle_rsi     != INVALID_HANDLE && CopyBuffer(g_tf[0].handle_rsi,     0, 0, nbars, rsi_buf)    == nbars);
    if(!has_rsi)
    {
       ArrayResize(rsi_buf, nbars);
@@ -48728,7 +48516,15 @@ bool SS_RenderPureMql5StopChartPng(const string rel_path, const bool copy_common
          filled[k] = (k < g_setups[sidx].current_step) || g_setups[sidx].reference_leg_filled[k];
       }
       if(g_setups[sidx].current_step >= 1 && g_setups[sidx].current_step <= 5)
+      {
          tp_px = g_setups[sidx].target_levels[g_setups[sidx].current_step - 1];
+         if(g_setups[sidx].current_step >= 2 && g_setups[sidx].break_even_levels[g_setups[sidx].current_step - 2] > 0.0)
+            avg_px = g_setups[sidx].break_even_levels[g_setups[sidx].current_step - 2];
+         else if(g_setups[sidx].step_prices[0] > 0.0)
+            avg_px = g_setups[sidx].step_prices[0];
+         else if(g_setups[sidx].stop_levels[0] > 0.0)
+            avg_px = g_setups[sidx].stop_levels[0];
+      }
       entry_time = (g_setups[sidx].step_times[0] > 0) ? g_setups[sidx].step_times[0] : g_setups[sidx].signal_time;
    }
    if(vidx >= 0)
@@ -48856,7 +48652,43 @@ bool SS_RenderPureMql5StopChartPng(const string rel_path, const bool copy_common
          }
       }
    }
-   // Draw M1 EMA200 curve (crisp white 2px)
+   // Draw M1 EMA curves (20 teal, 50 sky-blue, 100 amber, 200 crisp white 2px)
+   if(has_ema20)
+   {
+      int px0 = -1, py0 = -1;
+      for(int i = 0; i < nbars; i++)
+      {
+         if(ema20_buf[i] <= 0.0 || ema20_buf[i] > 1e9) { px0 = -1; continue; }
+         int cx = P_LEFT + 12 + (int)((i + 0.5) * bar_step);
+         int cy = MathMax(P_TOP, MathMin(P_BOT, P_TOP + (int)((pmax - ema20_buf[i]) / pspan * P_H)));
+         if(px0 >= 0) SS_DrawLine(raw, W, H, stride, px0, py0, cx, cy, 1, 56, 200, 185);
+         px0 = cx; py0 = cy;
+      }
+   }
+   if(has_ema50)
+   {
+      int px0 = -1, py0 = -1;
+      for(int i = 0; i < nbars; i++)
+      {
+         if(ema50_buf[i] <= 0.0 || ema50_buf[i] > 1e9) { px0 = -1; continue; }
+         int cx = P_LEFT + 12 + (int)((i + 0.5) * bar_step);
+         int cy = MathMax(P_TOP, MathMin(P_BOT, P_TOP + (int)((pmax - ema50_buf[i]) / pspan * P_H)));
+         if(px0 >= 0) SS_DrawLine(raw, W, H, stride, px0, py0, cx, cy, 1, 70, 145, 235);
+         px0 = cx; py0 = cy;
+      }
+   }
+   if(has_ema100)
+   {
+      int px0 = -1, py0 = -1;
+      for(int i = 0; i < nbars; i++)
+      {
+         if(ema100_buf[i] <= 0.0 || ema100_buf[i] > 1e9) { px0 = -1; continue; }
+         int cx = P_LEFT + 12 + (int)((i + 0.5) * bar_step);
+         int cy = MathMax(P_TOP, MathMin(P_BOT, P_TOP + (int)((pmax - ema100_buf[i]) / pspan * P_H)));
+         if(px0 >= 0) SS_DrawLine(raw, W, H, stride, px0, py0, cx, cy, 1, 240, 155, 55);
+         px0 = cx; py0 = cy;
+      }
+   }
    if(has_ema)
    {
       int prev_x = -1, prev_y = -1;
@@ -48963,7 +48795,7 @@ bool SS_RenderPureMql5StopChartPng(const string rel_path, const bool copy_common
                               _Symbol, TFToStr(PERIOD_CURRENT), setup_id, side_str, step,
                               reason, (pnl < 0.0 ? "-" : "+"), MathAbs(pnl));
    SS_DrawText(raw, W, H, stride, 16, 8, hdr1, 2, 245, 248, 252);
-   string hdr2 = StringFormat("TIME: %s  |  BAL: $%.2f  |  EQ: $%.2f  |  AVG: %.*f  |  TP: %.*f  |  SL: %.*f  |  EMA200: WHITE",
+   string hdr2 = StringFormat("TIME: %s  |  BAL: $%.2f  |  EQ: $%.2f  |  AVG: %.*f  |  TP: %.*f  |  SL: %.*f  |  EMA: 20/50/100/200",
                               TimeToString(TimeCurrent(), TIME_DATE | TIME_SECONDS),
                               AccountInfoDouble(ACCOUNT_BALANCE),
                               AccountInfoDouble(ACCOUNT_EQUITY),
@@ -49185,34 +49017,15 @@ bool CaptureStopScreenshotInternal(const int setup_id, const bool has_dir,
       ChartRedraw(0);
    }
    // =========================================================================
-   // STRATEGY TESTER PATH:
+   // STRATEGY TESTER PATH (100% PURE MQL5 — ZERO DLL IMPORTS):
    // MetaQuotes disabled ChartScreenShot() inside Strategy Tester (it returns
-   // true without creating any file). Use Tier 2 (Win32 Visual Tester window
-   // capture when Allow DLL imports is ON) with automatic Tier 3 (100% pure-
-   // MQL5 dark chart PNG renderer, ZERO DLLs) fallback.
+   // true without writing any file), and MT5 build 6410 rejects DLL imports in
+   // Strategy Tester agents. Render a crisp 1440x860 TradingView-style dark
+   // chart PNG (candles + EMA20/50/100/200 + RSI(14) + S1..S5 / AVG / TP / SL)
+   // directly in pure MQL5 and save to both local and Terminal\Common\Files.
    // =========================================================================
    if(g_testing)
    {
-      if(g_visual)
-      {
-         int vw = 0, vh = 0;
-         ulong vbytes = 0;
-         bool vloc = false, vcom = false;
-         string wtitle = "";
-         if(SS_CaptureVisualTesterWindowPng(rel_path, inp_stop_screenshot_copy_common,
-                                            vw, vh, vbytes, vloc, vcom, wtitle))
-         {
-            Comment("");
-            Print("STOP_SCREENSHOT_SAVED|Mode=WIN32_VISUAL_TESTER|Setup=", setup_id,
-                  "|Side=", side_tok, "|Step=", step, "|Reason=", reason,
-                  "|PnL=", DoubleToString(pnl, 2),
-                  "|File=", rel_path,
-                  "|Local=", (vloc ? "OK" : "NO"), "|Common=", (vcom ? "OK" : "NO"),
-                  "|Size=", vw, "x", vh, "|Bytes=", vbytes,
-                  "|Window=", wtitle);
-            return true;
-         }
-      }
       int rw = 0, rh = 0;
       ulong rbytes = 0;
       bool rloc = false, rcom = false;
@@ -49221,18 +49034,12 @@ bool CaptureStopScreenshotInternal(const int setup_id, const bool has_dir,
                                        rw, rh, rbytes, rloc, rcom))
       {
          Comment("");
-         bool dll_ok = (TerminalInfoInteger(TERMINAL_DLLS_ALLOWED) != 0 &&
-                        MQLInfoInteger(MQL_DLLS_ALLOWED) != 0);
-         string note = (g_visual && !dll_ok)
-                       ? "Tip=Enable Tools->Options->Expert Advisors->Allow DLL imports to capture exact MT5 Visual Tester window"
-                       : (g_visual ? "VisualWindowUnavailable_UsedPureMql5Renderer" : "NonVisualTester_PureMql5Renderer");
          Print("STOP_SCREENSHOT_SAVED|Mode=PURE_MQL5_RENDER|Setup=", setup_id,
                "|Side=", side_tok, "|Step=", step, "|Reason=", reason,
                "|PnL=", DoubleToString(pnl, 2),
                "|File=", rel_path,
                "|Local=", (rloc ? "OK" : "NO"), "|Common=", (rcom ? "OK" : "NO"),
-               "|Size=", rw, "x", rh, "|Bytes=", rbytes,
-               "|Note=", note);
+               "|Size=", rw, "x", rh, "|Bytes=", rbytes);
          return true;
       }
       Comment("");
