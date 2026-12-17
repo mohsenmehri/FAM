@@ -48134,11 +48134,12 @@ bool TryChartScreenShotWithFallbacks(const string sub_rel_path, const string fla
 // =========================================================================
 // ZERO-DLL SIGNAL-AT-STOP SCREENSHOT ENGINE (Live/Demo + Visual/Non-Visual)
 //  When a position/setup ends in Stop Loss, rewinds M1 history back to the
-//  EXACT bar where its entry signal was issued and renders a crisp 1440x860
+//  EXACT bar where its entry signal was issued and renders a crisp 1440x1140
 //  TradingView-style dark PNG showing:
 //   - Candlesticks ending right at the Signal Confirmation bar (+ right shift)
-//   - M1 EMA20 / EMA50 / EMA100 / EMA200 curves + RSI(14) subwindow
+//   - M1 EMA20 / EMA50 / EMA100 / EMA200 curves + M1 RSI(14) subwindow
 //   - Full Triple-Divergence lines (1->2->3) on BOTH Price and RSI panes
+//   - Multi-Timeframe RSI(14) sub-charts for g_tf[1..5] (M5/M15/M30/H1/H4)
 //   - Divergence scale label (Major / Mid Major / Minor / Super Minor)
 //   - BUY/SELL signal badge + S1..S5 / AVG / TP / SL + Signal/Stop info card
 //  Encoded via MQL5 CryptEncode(CRYPT_ARCH_ZIP) with ZERO DLL imports!
@@ -48557,6 +48558,216 @@ int SS_FindBarIdxByTime(const MqlRates &rates[], const int nbars, const datetime
    }
    return -1;
 }
+double SS_CalcLastWilderRsi(const double &cls[], const int cnt, const int period)
+{
+   int p = MathMax(2, period);
+   if(cnt <= p) return -1.0;
+   double ag = 0.0, al = 0.0;
+   for(int i = 1; i <= p; i++)
+   {
+      double chg = cls[i] - cls[i - 1];
+      if(chg > 0.0) ag += chg / p;
+      else          al += (-chg) / p;
+   }
+   for(int i = p + 1; i < cnt; i++)
+   {
+      double chg = cls[i] - cls[i - 1];
+      double gv = (chg > 0.0) ? chg : 0.0;
+      double lv = (chg < 0.0) ? -chg : 0.0;
+      ag = (ag * (p - 1) + gv) / p;
+      al = (al * (p - 1) + lv) / p;
+   }
+   return (al <= 1e-12) ? 100.0 : (100.0 - 100.0 / (1.0 + ag / al));
+}
+double SS_DrawMtfRsiMiniChart(uchar &raw[], const int W, const int H, const int stride,
+                              const int tf_idx, const int sidx,
+                              const datetime sig_time, const bool is_signal_snap,
+                              const double sig_close,
+                              const int bx, const int by, const int bw, const int bh)
+{
+   // Outer card frame + header bar
+   SS_FillRect(raw, W, H, stride, bx, by, bw, bh, 19, 24, 32);
+   SS_DrawRectBorder(raw, W, H, stride, bx, by, bw, bh, 46, 58, 72);
+   SS_FillRect(raw, W, H, stride, bx + 1, by + 1, bw - 2, 19, 25, 34, 45);
+   SS_DrawHLine(raw, W, H, stride, bx + 1, bx + bw - 2, by + 20, false, 44, 56, 70);
+   if(tf_idx < 0 || tf_idx >= TF_COUNT) return -1.0;
+   ENUM_TIMEFRAMES tf = g_tf[tf_idx].timeframe;
+   string tf_name = (g_tf[tf_idx].name != "") ? g_tf[tf_idx].name : TFToStr(tf);
+   int p_rsi = MathMax(2, inp_rsi_period);
+   int req_bars = (bw >= 600) ? 110 : 85;
+   // Plot geometry inside the mini-chart box
+   const int plot_left  = bx + 6;
+   const int plot_right = bx + bw - 40;
+   const int plot_top   = by + 24;
+   const int plot_bot   = by + bh - 6;
+   const int plot_w     = MathMax(40, plot_right - plot_left);
+   const int plot_h     = MathMax(30, plot_bot - plot_top);
+   // Subtle overbought (>=70) and oversold (<=30) tinted bands
+   int y70 = plot_top + (int)((100.0 - 70.0) / 100.0 * plot_h);
+   int y50 = plot_top + (int)((100.0 - 50.0) / 100.0 * plot_h);
+   int y30 = plot_top + (int)((100.0 - 30.0) / 100.0 * plot_h);
+   SS_FillRect(raw, W, H, stride, plot_left, plot_top, plot_w, MathMax(1, y70 - plot_top), 32, 22, 29);
+   SS_FillRect(raw, W, H, stride, plot_left, y30, plot_w, MathMax(1, plot_bot - y30), 19, 32, 30);
+   SS_DrawHLine(raw, W, H, stride, plot_left, plot_right, y70, true, 128, 68, 78);
+   SS_DrawHLine(raw, W, H, stride, plot_left, plot_right, y50, true, 48, 58, 72);
+   SS_DrawHLine(raw, W, H, stride, plot_left, plot_right, y30, true, 55, 122, 88);
+   SS_DrawText(raw, W, H, stride, plot_right + 5, y70 - 3, "70", 1, 210, 120, 130);
+   SS_DrawText(raw, W, H, stride, plot_right + 5, y50 - 3, "50", 1, 130, 145, 162);
+   SS_DrawText(raw, W, H, stride, plot_right + 5, y30 - 3, "30", 1, 100, 200, 145);
+   // Resolve zero-look-ahead MTF RSI series ending at sig_time
+   int tf_shift = (is_signal_snap && sig_time > 0) ? iBarShift(_Symbol, tf, sig_time, false) : 0;
+   if(tf_shift < 0) tf_shift = 0;
+   datetime tf_open = iTime(_Symbol, tf, tf_shift);
+   int tf_sec  = PeriodSeconds(tf);
+   int cur_sec = PeriodSeconds(PERIOD_CURRENT);
+   bool forming_at_sig = (is_signal_snap && sig_time > 0 && tf_open > 0 && tf_sec > cur_sec &&
+                          tf_open <= sig_time && (sig_time + cur_sec) < (tf_open + tf_sec));
+   double rsi_vals[];
+   datetime bar_times[];
+   ArraySetAsSeries(rsi_vals, false);
+   ArraySetAsSeries(bar_times, false);
+   int cnt = 0;
+   int copy_shift = forming_at_sig ? (tf_shift + 1) : tf_shift;
+   int copy_want  = forming_at_sig ? (req_bars - 1) : req_bars;
+   if(g_tf[tf_idx].handle_rsi != INVALID_HANDLE)
+   {
+      int nr = CopyBuffer(g_tf[tf_idx].handle_rsi, 0, copy_shift, copy_want, rsi_vals);
+      int nt = CopyTime(_Symbol, tf, copy_shift, copy_want, bar_times);
+      cnt = (nr > 0 && nt > 0) ? MathMin(nr, nt) : 0;
+   }
+   // Fallback: compute Wilder RMA RSI from historical closes if CopyBuffer wasn't ready
+   if(cnt < 2)
+   {
+      double cls[];
+      datetime tms[];
+      ArraySetAsSeries(cls, false);
+      ArraySetAsSeries(tms, false);
+      int need = copy_want + p_rsi + 30;
+      int nc = CopyClose(_Symbol, tf, copy_shift, need, cls);
+      int nt = CopyTime(_Symbol, tf, copy_shift, need, tms);
+      int avail = MathMin(nc, nt);
+      if(avail > p_rsi + 1)
+      {
+         double tmp_rsi[];
+         ArrayResize(tmp_rsi, avail);
+         ArrayInitialize(tmp_rsi, 50.0);
+         double ag = 0.0, al = 0.0;
+         for(int i = 1; i < avail; i++)
+         {
+            double chg = cls[i] - cls[i - 1];
+            double gv = (chg > 0.0) ? chg : 0.0;
+            double lv = (chg < 0.0) ? -chg : 0.0;
+            if(i <= p_rsi) { ag += gv / p_rsi; al += lv / p_rsi; }
+            else           { ag = (ag * (p_rsi - 1) + gv) / p_rsi; al = (al * (p_rsi - 1) + lv) / p_rsi; }
+            tmp_rsi[i] = (al <= 1e-12) ? 100.0 : (100.0 - 100.0 / (1.0 + ag / al));
+         }
+         int take = MathMin(copy_want, avail - p_rsi);
+         int start_i = avail - take;
+         ArrayResize(rsi_vals, take);
+         ArrayResize(bar_times, take);
+         for(int k = 0; k < take; k++)
+         {
+            rsi_vals[k]  = tmp_rsi[start_i + k];
+            bar_times[k] = tms[start_i + k];
+         }
+         cnt = take;
+      }
+   }
+   // Append exact zero-look-ahead forming bar RSI at sig_time
+   if(forming_at_sig && cnt >= 1)
+   {
+      double forming_rsi = -1.0;
+      if(sidx >= 0 && g_setups[sidx].setup_steps[0].is_valid[tf_idx] &&
+         g_setups[sidx].setup_steps[0].rsi_value[tf_idx] > 0.0 &&
+         g_setups[sidx].setup_steps[0].rsi_value[tf_idx] <= 100.0)
+      {
+         forming_rsi = g_setups[sidx].setup_steps[0].rsi_value[tf_idx];
+      }
+      else if(sig_close > 0.0)
+      {
+         double cbuf[];
+         ArraySetAsSeries(cbuf, false);
+         int nc = CopyClose(_Symbol, tf, tf_shift + 1, 120, cbuf);
+         if(nc > p_rsi)
+         {
+            ArrayResize(cbuf, nc + 1);
+            cbuf[nc] = sig_close;
+            forming_rsi = SS_CalcLastWilderRsi(cbuf, nc + 1, p_rsi);
+         }
+      }
+      if(forming_rsi >= 0.0 && forming_rsi <= 100.0)
+      {
+         ArrayResize(rsi_vals, cnt + 1);
+         ArrayResize(bar_times, cnt + 1);
+         rsi_vals[cnt]  = forming_rsi;
+         bar_times[cnt] = sig_time;
+         cnt++;
+      }
+   }
+   if(cnt < 2)
+   {
+      SS_DrawText(raw, W, H, stride, bx + 8, by + 7,
+                  StringFormat("%s RSI(%d): N/A", tf_name, p_rsi), 1, 148, 162, 178);
+      return -1.0;
+   }
+   // Vertical time gridlines + bottom timestamps under the mini-chart
+   double step_x = (double)(plot_w - 8) / (double)(cnt - 1);
+   int t_marks = (bw >= 600) ? 4 : 3;
+   for(int m = 0; m < t_marks; m++)
+   {
+      int idx = (m == t_marks - 1) ? (cnt - 1) : (int)((double)m * (cnt - 1) / (double)(t_marks - 1));
+      int gx  = plot_left + 4 + (int)(idx * step_x);
+      if(m > 0 && m < t_marks - 1)
+         SS_DrawVLine(raw, W, H, stride, gx, plot_top, plot_bot, true, 30, 39, 50);
+      MqlDateTime mdt;
+      TimeToStruct(bar_times[idx], mdt);
+      string tlbl = StringFormat("%02d.%02d %02d:%02d", mdt.mon, mdt.day, mdt.hour, mdt.min);
+      int tx = (m == 0) ? bx + 4 : ((m == t_marks - 1) ? (plot_right - StringLen(tlbl) * 6) : (gx - StringLen(tlbl) * 3));
+      if(tx < bx + 2) tx = bx + 2;
+      SS_DrawText(raw, W, H, stride, tx, by + bh + 4, tlbl, 1, 118, 134, 152);
+   }
+   // Signal-moment vertical cyan marker at rightmost point
+   int end_x = plot_left + 4 + (int)((cnt - 1) * step_x);
+   SS_DrawVLine(raw, W, H, stride, end_x, plot_top, plot_bot, true, 78, 132, 188);
+   // Draw zone-colored 2px RSI curve
+   int px = -1, py = -1;
+   for(int i = 0; i < cnt; i++)
+   {
+      double rv = rsi_vals[i];
+      if(rv < 0.0 || rv > 100.0 || !MathIsValidNumber(rv)) { px = -1; continue; }
+      int cx = plot_left + 4 + (int)(i * step_x);
+      int cy = MathMax(plot_top, MathMin(plot_bot, plot_top + (int)((100.0 - rv) / 100.0 * plot_h)));
+      if(px >= 0)
+      {
+         uchar lr = (uchar)((rv >= 70.0) ? 255 : ((rv <= 30.0) ? 0   : 168));
+         uchar lg = (uchar)((rv >= 70.0) ? 92  : ((rv <= 30.0) ? 232 : 125));
+         uchar lb = (uchar)((rv >= 70.0) ? 110 : ((rv <= 30.0) ? 150 : 255));
+         SS_DrawLine(raw, W, H, stride, px, py, cx, cy, 2, lr, lg, lb);
+      }
+      px = cx; py = cy;
+   }
+   double last_rsi = rsi_vals[cnt - 1];
+   double prev_rsi = rsi_vals[cnt - 2];
+   double delta    = last_rsi - prev_rsi;
+   uchar vr = (uchar)((last_rsi >= 70.0) ? 255 : ((last_rsi <= 30.0) ? 0   : 186));
+   uchar vg = (uchar)((last_rsi >= 70.0) ? 92  : ((last_rsi <= 30.0) ? 232 : 154));
+   uchar vb = (uchar)((last_rsi >= 70.0) ? 110 : ((last_rsi <= 30.0) ? 150 : 255));
+   // Glowing signal-moment dot + compact right-axis value pill
+   int end_y = MathMax(plot_top, MathMin(plot_bot, plot_top + (int)((100.0 - last_rsi) / 100.0 * plot_h)));
+   SS_DrawDot(raw, W, H, stride, end_x, end_y, 3, vr, vg, vb, 14, 18, 24);
+   int pill_top = MathMax(plot_top, MathMin(plot_bot - 13, end_y - 6));
+   SS_FillRect(raw, W, H, stride, plot_right + 2, pill_top, 36, 13, vr, vg, vb);
+   SS_DrawText(raw, W, H, stride, plot_right + 5, pill_top + 3,
+               StringFormat("%.1f", last_rsi), 1, 14, 18, 24);
+   // Mini-chart header title + zone/delta badge
+   string zone_tag = (last_rsi >= 70.0) ? " [OB]" : ((last_rsi <= 30.0) ? " [OS]" : "");
+   string h_left = StringFormat("%s RSI(%d)", tf_name, p_rsi);
+   SS_DrawText(raw, W, H, stride, bx + 8, by + 7, h_left, 1, 224, 236, 248);
+   string h_right = StringFormat("%.1f%s (%s%.1f)", last_rsi, zone_tag, (delta >= 0.0 ? "+" : ""), delta);
+   int r_x = bx + bw - StringLen(h_right) * 6 - 8;
+   SS_DrawText(raw, W, H, stride, r_x, by + 7, h_right, 1, vr, vg, vb);
+   return last_rsi;
+}
 bool SS_RenderPureMql5StopChartPng(const string rel_path, const bool copy_common,
                                    const int setup_id, const bool has_dir,
                                    const bool is_bull, const int step,
@@ -48567,7 +48778,7 @@ bool SS_RenderPureMql5StopChartPng(const string rel_path, const bool copy_common
    out_w = 0; out_h = 0; out_bytes = 0;
    saved_local = false; saved_common = false;
    const int W = 1440;
-   const int H = 860;
+   const int H = 1140;
    const int stride = 1 + W * 3;
    uchar raw[];
    if(ArrayResize(raw, stride * H) != stride * H) return false;
@@ -48778,14 +48989,14 @@ bool SS_RenderPureMql5StopChartPng(const string rel_path, const bool copy_common
          }
       }
    }
-   // Pane geometry (leave clean right-margin shift zone after Signal bar)
+   // Pane geometry (Main M1 Price + M1 Divergence RSI + 5 MTF RSI panels below)
    const int HUD_H          = 54;
    const int P_LEFT         = 16;
    const int P_RIGHT        = 1320;
    const int P_TOP          = 62;
-   const int P_BOT          = 642;
-   const int R_TOP          = 660;
-   const int R_BOT          = 826;
+   const int P_BOT          = 582;
+   const int R_TOP          = 594;
+   const int R_BOT          = 738;
    const int P_W            = P_RIGHT - P_LEFT;
    const int P_H            = P_BOT - P_TOP;
    const int R_H            = R_BOT - R_TOP;
@@ -49110,10 +49321,11 @@ bool SS_RenderPureMql5StopChartPng(const string rel_path, const bool copy_common
          }
       }
       double last_rsi = rsi_buf[nbars - 1];
+      string main_tf_s = TFToStr(PERIOD_CURRENT);
       string rsi_hdr = div_ok
-                       ? StringFormat("RSI(%d): %.1f  |  DIV RSI: %.1f -> %.1f -> %.1f",
-                                      inp_reference_rsi_period, last_rsi, div_r_val[0], div_r_val[1], div_r_val[2])
-                       : StringFormat("RSI(%d): %.1f", inp_reference_rsi_period, last_rsi);
+                       ? StringFormat("%s RSI(%d): %.1f  |  DIV RSI: %.1f -> %.1f -> %.1f",
+                                      main_tf_s, inp_reference_rsi_period, last_rsi, div_r_val[0], div_r_val[1], div_r_val[2])
+                       : StringFormat("%s RSI(%d): %.1f", main_tf_s, inp_reference_rsi_period, last_rsi);
       SS_DrawText(raw, W, H, stride, P_LEFT + 10, R_TOP + 6, rsi_hdr, 1, 198, 174, 255);
    }
    // Top Dark-Slate Signal+Stop HUD Banner
@@ -49197,6 +49409,65 @@ bool SS_RenderPureMql5StopChartPng(const string rel_path, const bool copy_common
                   : StringFormat("S%d [ - ] : --", k + 1);
       SS_DrawText(raw, W, H, stride, CX + 8, row_y + k * 13, st, 1,
                   (uchar)(filled[k] ? 236 : 128), (uchar)(filled[k] ? 242 : 142), (uchar)(filled[k] ? 248 : 158));
+   }
+   // =========================================================================
+   // MULTI-TIMEFRAME RSI CHARTS AT SIGNAL MOMENT (g_tf[1..TF_COUNT-1]: M5, M15, M30, H1, H4)
+   // =========================================================================
+   double mtf_last_rsi[TF_COUNT];
+   ArrayInitialize(mtf_last_rsi, -1.0);
+   double sig_close_px = rates[nbars - 1].close;
+   // Row 1: M5 (tf=1), M15 (tf=2), M30 (tf=3) — 3 crisp panels x 460px wide
+   const int MTF_X0   = 16;
+   const int MTF_GAP  = 14;
+   const int R1_Y     = 792;
+   const int R1_W     = 460;
+   const int R1_H     = 142;
+   for(int c = 0; c < 3 && (c + 1) < TF_COUNT; c++)
+   {
+      int t_idx = c + 1;
+      int bx = MTF_X0 + c * (R1_W + MTF_GAP);
+      mtf_last_rsi[t_idx] = SS_DrawMtfRsiMiniChart(raw, W, H, stride, t_idx, sidx,
+                                                   sig_time, is_signal_snap, sig_close_px,
+                                                   bx, R1_Y, R1_W, R1_H);
+   }
+   // Row 2: H1 (tf=4), H4 (tf=5) — 2 wide panels x 697px wide
+   const int R2_Y     = 958;
+   const int R2_W     = 697;
+   const int R2_H     = 152;
+   for(int c = 0; c < 2 && (c + 4) < TF_COUNT; c++)
+   {
+      int t_idx = c + 4;
+      int bx = MTF_X0 + c * (R2_W + MTF_GAP);
+      mtf_last_rsi[t_idx] = SS_DrawMtfRsiMiniChart(raw, W, H, stride, t_idx, sidx,
+                                                   sig_time, is_signal_snap, sig_close_px,
+                                                   bx, R2_Y, R2_W, R2_H);
+   }
+   // MTF Summary Header Strip right above Row 1 (y = 762..784)
+   const int BAR_Y = 762;
+   const int BAR_H = 22;
+   const int BAR_W = 1408;
+   SS_FillRect(raw, W, H, stride, MTF_X0, BAR_Y, BAR_W, BAR_H, 23, 31, 42);
+   SS_DrawRectBorder(raw, W, H, stride, MTF_X0, BAR_Y, BAR_W, BAR_H, 48, 62, 78);
+   SS_FillRect(raw, W, H, stride, MTF_X0, BAR_Y, 4, BAR_H, 168, 125, 255);
+   string strip_hdr = StringFormat("MTF RSI(%d) AT %s:", inp_rsi_period, (is_signal_snap ? "SIGNAL MOMENT" : "SNAPSHOT"));
+   SS_DrawText(raw, W, H, stride, MTF_X0 + 12, BAR_Y + 7, strip_hdr, 1, 214, 226, 240);
+   int sx = MTF_X0 + 12 + StringLen(strip_hdr) * 6 + 18;
+   for(int t = 1; t < TF_COUNT; t++)
+   {
+      string tn = (g_tf[t].name != "") ? g_tf[t].name : TFToStr(g_tf[t].timeframe);
+      double rv = mtf_last_rsi[t];
+      string tok = (rv >= 0.0)
+                   ? StringFormat("%s: %.1f%s", tn, rv, (rv >= 70.0 ? " [OB]" : (rv <= 30.0 ? " [OS]" : "")))
+                   : StringFormat("%s: N/A", tn);
+      uchar sr = (uchar)((rv >= 70.0) ? 255 : ((rv >= 0.0 && rv <= 30.0) ? 0   : ((rv >= 0.0) ? 196 : 132)));
+      uchar sg = (uchar)((rv >= 70.0) ? 98  : ((rv >= 0.0 && rv <= 30.0) ? 232 : ((rv >= 0.0) ? 168 : 146)));
+      uchar sb = (uchar)((rv >= 70.0) ? 114 : ((rv >= 0.0 && rv <= 30.0) ? 152 : ((rv >= 0.0) ? 255 : 162)));
+      SS_DrawText(raw, W, H, stride, sx, BAR_Y + 7, tok, 1, sr, sg, sb);
+      sx += StringLen(tok) * 6 + 22;
+      if(t < TF_COUNT - 1)
+      {
+         SS_DrawText(raw, W, H, stride, sx - 14, BAR_Y + 7, "|", 1, 68, 84, 102);
+      }
    }
    uchar png_bytes[];
    if(!SS_BuildPngBytes(W, H, raw, png_bytes)) return false;
@@ -49412,12 +49683,12 @@ bool CaptureStopScreenshotInternal(const int setup_id, const bool has_dir,
       ChartRedraw(0);
    }
    // =========================================================================
-   // SIGNAL-MOMENT + DIVERGENCE PNG PATH (Strategy Tester AND Live/Demo):
+   // SIGNAL-MOMENT + DIVERGENCE + MTF RSI PNG PATH (Strategy Tester AND Live/Demo):
    // Rewinds M1 history to the EXACT bar where the stopped-out setup's entry
-   // signal was issued and renders a crisp 1440x860 TradingView-style dark PNG
-   // showing candles, EMA20/50/100/200, RSI(14), full Triple Divergence lines
-   // (1->2->3 on both Price and RSI), BUY/SELL signal badge, and S1..S5/TP/SL.
-   // 100% pure MQL5 — ZERO DLL imports!
+   // signal was issued and renders a crisp 1440x1140 TradingView-style dark PNG
+   // showing candles, EMA20/50/100/200, M1 RSI(14), full Triple Divergence lines
+   // (1->2->3 on both Price and RSI), MTF RSI(14) charts (M5/M15/M30/H1/H4),
+   // BUY/SELL signal badge, and S1..S5/TP/SL. 100% pure MQL5 — ZERO DLL imports!
    // =========================================================================
    if(g_testing || has_sig_snap)
    {
