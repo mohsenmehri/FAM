@@ -867,6 +867,23 @@ input int    inp_reference_extra_ticks = 1;
 input bool   inp_reference_pause_entries_without_target = true;
 input double inp_reference_emergency_stop_dollars = 0.0; // 0 = use inp_max_loss_dollars (legacy basket $ stop, default 300); >0 = custom basket $ stop for reference setups; set BOTH to 0 for exact Divergence.txt NO-STOP parity.
 input bool   inp_reference_tester_replay = true; // Tester: also log isolated TV_REPLAY close/OHLC fills (not orders)
+input group "=============== 5-Step ATR Risk, Step4/5 TP & Entry Filters ==============="
+input bool   inp_use_atr_basket_stop        = true;  // Replace fixed $300 stop with structural ATR stop beyond Step 5 (keeps all 5 steps intact)
+input double inp_atr_stop_beyond_step5_mult = 3.0;   // Extra ATRDistance (D) beyond Step 5 before basket stop (3.0 => 120D total; 5.0 => 150D)
+input bool   inp_use_atr_risk_lot_sizing    = true;  // Auto-size Step-1 base lot from ATR so full 5-step stop risks ~inp_atr_risk_per_setup_usd
+input double inp_atr_risk_per_setup_usd     = 300.0; // Target $ risk per 5-step setup at the ATR stop (constant across low & high Gold ATR!)
+input double inp_atr_max_base_lot           = 0.10;  // Safety ceiling on auto-sized Step-1 base lot (Step 5 = 5x base lot; 0 = broker limit)
+input double inp_atr_stop_min_dollars       = 0.0;   // Optional minimum floor ($) for ATR basket stop (0 = off)
+input double inp_atr_stop_max_dollars       = 0.0;   // Optional maximum ceiling ($) for ATR basket stop (0 = off; lets Step 5 finish in high ATR)
+input double inp_step4_tp_offset_d          = 0.25;  // Step 4 TP offset beyond net BE in ATRDistance units (0.0 = classic Pine BE; 0.25 = positive profit)
+input double inp_step5_tp_offset_d          = 0.25;  // Step 5 TP offset beyond net BE in ATRDistance units (0.0 = classic Pine BE; 0.25 = positive profit)
+input bool   inp_block_bad_asia_hours       = true;  // Block worst Asia server hours (default 03:00..05:59)
+input int    inp_bad_hours_start            = 3;     // First blocked server hour (inclusive, 0..23)
+input int    inp_bad_hours_end              = 5;     // Last blocked server hour (inclusive, 0..23)
+input bool   inp_use_h4_room_filter         = true;  // Block counter-breakout entries too close to H4 50-bar high/low
+input double inp_min_room_against_atr_h4    = 3.0;   // Minimum H4 RoomAgainstATR (walk-forward verified >= 3.0)
+input bool   inp_use_h1_di_filter           = false; // Optional: require H1 DI alignment >= inp_min_h1_di_aligned
+input double inp_min_h1_di_aligned          = -5.0;  // Minimum H1 (+DI - -DI) aligned with trade direction
 input group "=============== General Settings ==============="
 input ulong    inp_magic_number     = 123456;
 input int      inp_slippage_points  = 10;
@@ -12759,6 +12776,10 @@ public:
    bool is_bullish, is_active, is_above_ema200, use_ema200_as_target, external_close_handled;
    double stop_levels[5], break_even_levels[4], target_levels[5];
    double atr_distance, ema200_at_entry;
+   // Per-setup ATR-normalized 5-step sizing & structural basket stop (0 = legacy fixed mode)
+   double setup_base_lot;
+   double setup_atr_stop_dollars;
+   double setup_atr_stop_price;
    datetime created_time;
    datetime signal_time;
    double max_drawdown_money, max_drawdown_percent, peak_profit, lowest_profit, entry_balance, entry_equity;
@@ -12819,6 +12840,7 @@ public:
       ArrayInitialize(break_even_levels, 0);
       ArrayInitialize(target_levels, 0);
       atr_distance = ema200_at_entry = 0;
+      setup_base_lot = setup_atr_stop_dollars = setup_atr_stop_price = 0.0;
       signal_time = created_time = 0;
       max_drawdown_money = max_drawdown_percent = peak_profit = lowest_profit = entry_balance = entry_equity = 0;
       pending_step_entry = 0;
@@ -14375,6 +14397,15 @@ bool ReferenceInputsValid()
    if(inp_reference_pivot_name_offset < 0.0 || inp_reference_pivot_name_offset > 5.0 ||
       inp_reference_keep_patterns < 1 || inp_reference_keep_patterns > 30)
       { LogError("Invalid reference display settings (pivot name offset 0..5 ATR, keep patterns 1..30)"); return false; }
+   if(inp_atr_stop_beyond_step5_mult < 0.0 || inp_atr_risk_per_setup_usd < 0.0 ||
+      inp_atr_max_base_lot < 0.0 || inp_atr_stop_min_dollars < 0.0 || inp_atr_stop_max_dollars < 0.0 ||
+      (inp_atr_stop_min_dollars > 0.0 && inp_atr_stop_max_dollars > 0.0 &&
+       inp_atr_stop_min_dollars > inp_atr_stop_max_dollars) ||
+      inp_step4_tp_offset_d < 0.0 || inp_step5_tp_offset_d < 0.0 ||
+      inp_bad_hours_start < 0 || inp_bad_hours_start > 23 ||
+      inp_bad_hours_end < 0 || inp_bad_hours_end > 23 ||
+      inp_min_room_against_atr_h4 < 0.0)
+      { LogError("Invalid 5-step ATR risk / Step4-5 TP / walk-forward filter settings"); return false; }
    return true;
 }
 bool ValidateInputs()
@@ -15467,6 +15498,9 @@ void SaveSetupBackup(int idx)
    FileWriteString(h, "CurrentStep="       + IntegerToString(g_setups[idx].current_step)              + "\n");
    FileWriteString(h, "MaxStepReached="    + IntegerToString(g_setups[idx].max_step_reached)          + "\n");
    FileWriteString(h, "ATRDistance="       + DoubleToString(g_setups[idx].atr_distance, _Digits)      + "\n");
+   FileWriteString(h, "SetupBaseLot="      + DoubleToString(g_setups[idx].setup_base_lot, 8)          + "\n");
+   FileWriteString(h, "SetupAtrStopUSD="   + DoubleToString(g_setups[idx].setup_atr_stop_dollars, 2)  + "\n");
+   FileWriteString(h, "SetupAtrStopPrice=" + DoubleToString(g_setups[idx].setup_atr_stop_price, _Digits) + "\n");
    FileWriteString(h, "EntryBalance="      + DoubleToString(g_setups[idx].entry_balance, 2)           + "\n");
    FileWriteString(h, "EntryEquity="       + DoubleToString(g_setups[idx].entry_equity, 2)            + "\n");
    FileWriteString(h, "EMA200AtEntry="     + DoubleToString(g_setups[idx].ema200_at_entry, _Digits)   + "\n");
@@ -15744,6 +15778,12 @@ bool LoadSetupBackup(string fn, int &idx)
          temp.mae_money = StringToDouble(val);
       else if(key == "Magic")
          file_magic = StringToInteger(val);
+      else if(key == "SetupBaseLot")
+         temp.setup_base_lot = StringToDouble(val);
+      else if(key == "SetupAtrStopUSD")
+         temp.setup_atr_stop_dollars = StringToDouble(val);
+      else if(key == "SetupAtrStopPrice")
+         temp.setup_atr_stop_price = StringToDouble(val);
       else if(key == "DivValid")
          temp.div_valid = (StringToInteger(val) == 1);
       else if(key == "DivScale")
@@ -16306,7 +16346,12 @@ void ReferenceBuildLadder(const bool bullish, const double first_fill, const dou
    double d = MathAbs(ladder.levels[1] - ladder.levels[0]);
    ladder.targets[0] = ReferenceRoundToTick(ladder.levels[0] + sign * d);
    for(int leg = 1; leg < 5; leg++)
-      ladder.targets[leg] = ReferenceRoundToTick(ladder.break_evens[leg-1] + (leg < 3 ? sign * d / 2.0 : 0.0));
+   {
+      double off_mult = (leg < 3 ? 0.5
+                         : (leg == 3 ? MathMax(0.0, inp_step4_tp_offset_d)
+                                     : MathMax(0.0, inp_step5_tp_offset_d)));
+      ladder.targets[leg] = ReferenceRoundToTick(ladder.break_evens[leg-1] + sign * d * off_mult);
+   }
 }
 bool ReferenceNetBreakEven(const bool bullish, const double average, double &result)
 {
@@ -16328,7 +16373,8 @@ bool ReferenceNetBreakEven(const bool bullish, const double average, double &res
 }
 bool ReferenceActiveTarget(const bool bullish, const int step, const double planned,
                            const double average, double &target,
-                           const double ema200_counter_fixed_target = 0.0)
+                           const double ema200_counter_fixed_target = 0.0,
+                           const double atr_distance = 0.0)
 {
    target = 0.0;
    double net_be = 0.0;
@@ -16345,7 +16391,20 @@ bool ReferenceActiveTarget(const bool bullish, const int step, const double plan
       if(!bullish && target >= average) target = net_be;
       return target > 0.0;
    }
-   if(step >= 4) target = net_be;
+   if(step >= 4)
+   {
+      double off_mult = (step == 4 ? MathMax(0.0, inp_step4_tp_offset_d)
+                                   : MathMax(0.0, inp_step5_tp_offset_d));
+      if(off_mult > 0.0 && ReferenceValid(atr_distance) && atr_distance > 0.0)
+      {
+         double raw_tp = net_be + (bullish ? 1.0 : -1.0) * off_mult * atr_distance;
+         target = ReferenceRoundToTick(raw_tp);
+         if(bullish && target < net_be) target = net_be;
+         if(!bullish && target > net_be) target = net_be;
+      }
+      else
+         target = net_be;
+   }
    else if(ReferenceValid(planned) && planned > 0.0)
       target = bullish ? MathMax(planned, net_be) : MathMin(planned, net_be);
    return target > 0.0;
@@ -16359,7 +16418,7 @@ struct SReferenceReplay
 {
    bool bullish;
    int step;
-   double volume, notional, target;
+   double volume, notional, target, atr_distance;
    SReferenceLadder ladder;
 };
 SReferenceReplay g_ref_replay;
@@ -16378,7 +16437,8 @@ void ReferenceReplayFill(const datetime bar_time, const double price)
    g_ref_replay.volume += step; // units of the base quantity; cancels out of the average
    g_ref_replay.notional += step * price;
    ReferenceActiveTarget(g_ref_replay.bullish, step, g_ref_replay.ladder.targets[step-1],
-                         g_ref_replay.notional / g_ref_replay.volume, g_ref_replay.target);
+                         g_ref_replay.notional / g_ref_replay.volume, g_ref_replay.target,
+                         0.0, g_ref_replay.atr_distance);
    ReferenceReplayLog(step == 1 ? "CLOSE_ENTRY" : "LIMIT_ENTRY", bar_time, price);
 }
 void ReferenceReplayStart(const bool bullish, const MqlRates &bar)
@@ -16386,7 +16446,8 @@ void ReferenceReplayStart(const bool bullish, const MqlRates &bar)
    if(g_ref_replay.step != 0) return;
    g_ref_replay.bullish = bullish;
    g_ref_replay.volume = g_ref_replay.notional = 0.0;
-   ReferenceBuildLadder(bullish, bar.close, ReferenceStepDistance(), g_ref_replay.ladder);
+   g_ref_replay.atr_distance = ReferenceStepDistance();
+   ReferenceBuildLadder(bullish, bar.close, g_ref_replay.atr_distance, g_ref_replay.ladder);
    ReferenceReplayFill(bar.time, bar.close);
 }
 void ReferenceReplaySegment(const datetime bar_time, const double price, const bool at_open)
@@ -16728,6 +16789,86 @@ bool ReferenceCanOpenNewSetup(const bool bullish, string &reason)
    }
    return true;
 }
+bool ReferenceIsBlockedServerHour(const datetime bar_time, int &out_hour)
+{
+   out_hour = -1;
+   if(!inp_block_bad_asia_hours || bar_time <= 0) return false;
+   MqlDateTime dt;
+   TimeToStruct(bar_time, dt);
+   out_hour = dt.hour;
+   if(inp_bad_hours_start <= inp_bad_hours_end)
+      return (out_hour >= inp_bad_hours_start && out_hour <= inp_bad_hours_end);
+   return (out_hour >= inp_bad_hours_start || out_hour <= inp_bad_hours_end);
+}
+bool ReferencePassWalkForwardFilters(const bool bullish, const MqlRates &bar, string &block_reason)
+{
+   block_reason = "";
+   // 1) Bad Asia server-hour filter (default 03..05 where 58% of Asia stops occur)
+   int srv_hour = -1;
+   if(ReferenceIsBlockedServerHour(bar.time, srv_hour))
+   {
+      block_reason = "BAD_ASIA_HOUR_" + IntegerToString(srv_hour);
+      return false;
+   }
+   // 2) H4 RoomAgainstATR filter (exact 50-bar H4 high/low / H4 ATR shift-1 parity with RX_Features)
+   if(inp_use_h4_room_filter && inp_min_room_against_atr_h4 > 0.0)
+   {
+      int tf_h4 = -1;
+      for(int ti = 0; ti < TF_COUNT; ti++)
+         if(g_tf[ti].timeframe == PERIOD_H4) { tf_h4 = ti; break; }
+      if(tf_h4 >= 0 && g_tf[tf_h4].CopyIndicatorBuffers(5))
+      {
+         double atr_h4 = g_tf[tf_h4].GetBufferValue(g_tf[tf_h4].buffer_atr, 1);
+         int bars_h4 = iBars(_Symbol, PERIOD_H4);
+         int lookback = (bars_h4 < 52 ? MathMax(10, bars_h4 - 2) : 50);
+         if(ReferenceValid(atr_h4) && atr_h4 > 0.0 && bars_h4 >= 12 && lookback > 0)
+         {
+            double hi = -1e100, lo = 1e100;
+            for(int b = 1; b <= lookback; b++)
+            {
+               double h = iHigh(_Symbol, PERIOD_H4, b);
+               double l = iLow(_Symbol, PERIOD_H4, b);
+               if(h > hi) hi = h;
+               if(l < lo) lo = l;
+            }
+            if(hi > lo)
+            {
+               double room_against = bullish ? (bar.close - lo) / atr_h4
+                                             : (hi - bar.close) / atr_h4;
+               if(room_against < inp_min_room_against_atr_h4)
+               {
+                  block_reason = "H4_ROOM_ATR(" + DoubleToString(room_against, 2) + "<" +
+                                 DoubleToString(inp_min_room_against_atr_h4, 2) + ")";
+                  return false;
+               }
+            }
+         }
+      }
+   }
+   // 3) Optional H1 DI aligned filter (closed shift-1 +DI/-DI)
+   if(inp_use_h1_di_filter)
+   {
+      int tf_h1 = -1;
+      for(int ti = 0; ti < TF_COUNT; ti++)
+         if(g_tf[ti].timeframe == PERIOD_H1) { tf_h1 = ti; break; }
+      if(tf_h1 >= 0 && g_tf[tf_h1].CopyIndicatorBuffers(5))
+      {
+         double pdi = g_tf[tf_h1].GetBufferValue(g_tf[tf_h1].buffer_plus_di, 1);
+         double mdi = g_tf[tf_h1].GetBufferValue(g_tf[tf_h1].buffer_minus_di, 1);
+         if(ReferenceValid(pdi) && ReferenceValid(mdi) && (pdi > 0.0 || mdi > 0.0))
+         {
+            double di_aligned = bullish ? (pdi - mdi) : (mdi - pdi);
+            if(di_aligned < inp_min_h1_di_aligned)
+            {
+               block_reason = "H1_DI_ALIGNED(" + DoubleToString(di_aligned, 1) + "<" +
+                              DoubleToString(inp_min_h1_di_aligned, 1) + ")";
+               return false;
+            }
+         }
+      }
+   }
+   return true;
+}
 void ReferenceHandleSignal(const bool bullish, const SReferencePattern &pattern, const MqlRates &bar)
 {
    string source = "DIVERGENCE_TXT_" + ReferenceScaleName(pattern.scale);
@@ -16744,6 +16885,12 @@ void ReferenceHandleSignal(const bool bullish, const SReferencePattern &pattern,
    {
       Print("DIVERGENCE_TXT_SIGNAL_BLOCKED|Reason=SESSION_FILTER|Side=", bullish ? "BUY" : "SELL",
             "|Hint=inp_use_session_filter");
+      return;
+   }
+   string wf_reason = "";
+   if(!ReferencePassWalkForwardFilters(bullish, bar, wf_reason))
+   {
+      Print("DIVERGENCE_TXT_SIGNAL_BLOCKED|Reason=", wf_reason, "|Side=", bullish ? "BUY" : "SELL");
       return;
    }
    string gate_reason = "";
@@ -17721,6 +17868,107 @@ double NormalizeBrokerLot(double lot)
    if(max_lot > 0.0) lot = MathMin(max_lot, lot);
    return NormalizeDouble(lot, 8);
 }
+// Account-currency value of a 1.0 price move on 1.0 standard lot (prefer loss tick value).
+double ReferenceValuePerPriceUnit()
+{
+   double tick_size = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
+   if(tick_size <= 0.0) tick_size = SymbolInfoDouble(_Symbol, SYMBOL_POINT);
+   double tick_val = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_VALUE_LOSS);
+   if(tick_val <= 0.0) tick_val = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_VALUE);
+   if(tick_size <= 0.0 || tick_val <= 0.0) return 0.0;
+   return tick_val / tick_size;
+}
+// Compute Step-1 base lot from ATRDistance so a full 5-step ladder hitting the
+// structural ATR stop (K*D beyond Step 5) risks approximately inp_atr_risk_per_setup_usd.
+double ReferenceComputeSetupBaseLot(const double atr_distance)
+{
+   double fallback = NormalizeBrokerLot(inp_reference_base_lot);
+   if(!inp_use_atr_risk_lot_sizing || inp_use_custom_step_lots ||
+      inp_atr_risk_per_setup_usd <= 0.0 || !ReferenceValid(atr_distance) || atr_distance <= 0.0)
+      return fallback;
+   double v_per_price = ReferenceValuePerPriceUnit();
+   if(v_per_price <= 0.0) return fallback;
+   double k = MathMax(0.0, inp_atr_stop_beyond_step5_mult);
+   // Exact 1:2:3:4:5 loss at L5 - sign*K*D: (1*11 + 2*10 + 3*8 + 4*5 + 5*0 + 15*K) = 75 + 15*K
+   double unit_loss_at_stop = (75.0 + 15.0 * k) * atr_distance * v_per_price;
+   if(unit_loss_at_stop <= 0.0) return fallback;
+   double raw_lot = inp_atr_risk_per_setup_usd / unit_loss_at_stop;
+   if(inp_atr_max_base_lot > 0.0)
+      raw_lot = MathMin(raw_lot, inp_atr_max_base_lot);
+   double max_lot = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MAX);
+   if(max_lot > 0.0)
+      raw_lot = MathMin(raw_lot, max_lot / 5.0);
+   return NormalizeBrokerLot(raw_lot);
+}
+double ReferenceStepLotForSetup(const int setup_idx, const int step)
+{
+   int leg = MathMax(1, MathMin(5, step));
+   if(inp_use_custom_step_lots)
+      return NormalizeBrokerLot(GetCustomStepLot(leg));
+   double base = (setup_idx >= 0 && setup_idx < g_setup_cnt &&
+                  g_setups[setup_idx].setup_base_lot > 0.0)
+                 ? g_setups[setup_idx].setup_base_lot
+                 : inp_reference_base_lot;
+   return NormalizeBrokerLot(base * leg);
+}
+// Exact floating loss ($) when all 5 legs of this setup reach L5 - sign * K * D.
+// Uses actual normalized step lots so broker min_lot clamping still gives Step 5 full room.
+double ReferenceComputeAtrBasketStopDollars(const int setup_idx, const double atr_distance)
+{
+   if(!inp_use_atr_basket_stop || !ReferenceValid(atr_distance) || atr_distance <= 0.0)
+      return 0.0;
+   double v_per_price = ReferenceValuePerPriceUnit();
+   if(v_per_price <= 0.0) return 0.0;
+   double k = MathMax(0.0, inp_atr_stop_beyond_step5_mult);
+   const double step_off[5] = {0.0, 1.0, 3.0, 6.0, 11.0};
+   double total_stop_usd = 0.0;
+   for(int s = 0; s < 5; s++)
+   {
+      double leg_lot = ReferenceStepLotForSetup(setup_idx, s + 1);
+      double dist_to_stop = ((11.0 + k) - step_off[s]) * atr_distance;
+      total_stop_usd += leg_lot * dist_to_stop * v_per_price;
+   }
+   if(inp_atr_stop_min_dollars > 0.0)
+      total_stop_usd = MathMax(total_stop_usd, inp_atr_stop_min_dollars);
+   if(inp_atr_stop_max_dollars > 0.0)
+      total_stop_usd = MathMin(total_stop_usd, inp_atr_stop_max_dollars);
+   return NormalizeDouble(total_stop_usd, 2);
+}
+double ReferenceGetSetupDollarStop(const int setup_idx)
+{
+   if(inp_use_atr_basket_stop && setup_idx >= 0 && setup_idx < g_setup_cnt)
+   {
+      if(g_setups[setup_idx].setup_atr_stop_dollars > 0.0)
+         return g_setups[setup_idx].setup_atr_stop_dollars;
+      if(g_setups[setup_idx].atr_distance > 0.0)
+      {
+         double calc = ReferenceComputeAtrBasketStopDollars(setup_idx, g_setups[setup_idx].atr_distance);
+         if(calc > 0.0)
+         {
+            g_setups[setup_idx].setup_atr_stop_dollars = calc;
+            return calc;
+         }
+      }
+   }
+   return (inp_reference_emergency_stop_dollars > 0.0)
+          ? inp_reference_emergency_stop_dollars : inp_max_loss_dollars;
+}
+// When ATR basket stop is active, ensure the global account kill switch never
+// amputates an active 5-step setup mid-ladder below its structural ATR stop.
+double ReferenceGetEffectiveAccountStopDollars()
+{
+   if(inp_account_stop_dollars <= 0.0) return 0.0;
+   if(!inp_use_atr_basket_stop) return inp_account_stop_dollars;
+   double active_stop_sum = 0.0;
+   for(int i = 0; i < g_setup_cnt; i++)
+   {
+      if(!g_setups[i].is_active) continue;
+      double s = ReferenceGetSetupDollarStop(i);
+      if(s > 0.0) active_stop_sum += s;
+   }
+   if(active_stop_sum <= 0.0) return inp_account_stop_dollars;
+   return MathMax(inp_account_stop_dollars, active_stop_sum * 1.05);
+}
 void PO_GetSessionNameAndId(datetime t, string &session_name, int &session_id)
 {
    session_name = "Unknown";
@@ -18062,8 +18310,7 @@ void RecordPositionOpenBySetup(int setup_idx,
    rec.fill_price  = fill_price;
    rec.indicator_shift_used = 0;
    rec.planned_entry_level = g_setups[setup_idx].stop_levels[step_no - 1];
-   rec.dollar_stop_usd = (inp_reference_emergency_stop_dollars > 0.0)
-                         ? inp_reference_emergency_stop_dollars : inp_max_loss_dollars;
+   rec.dollar_stop_usd = ReferenceGetSetupDollarStop(setup_idx);
    rec.tp1 = g_setups[setup_idx].target_levels[0];
    rec.tp2 = g_setups[setup_idx].target_levels[1];
    rec.tp3 = g_setups[setup_idx].target_levels[2];
@@ -18117,7 +18364,8 @@ void RecordPositionOpenBySetup(int setup_idx,
          ema200_counter_fixed_target = (live_ema200 > 0.0) ? live_ema200 : g_setups[setup_idx].ema200_at_entry;
       }
    }
-   ReferenceActiveTarget(rec.is_buy, step_no, planned, rec.actual_basket_be, rec.current_target_price, ema200_counter_fixed_target);
+   ReferenceActiveTarget(rec.is_buy, step_no, planned, rec.actual_basket_be, rec.current_target_price,
+                         ema200_counter_fixed_target, g_setups[setup_idx].atr_distance);
    rec.recovery_to_current_target_points = PO_RecoveryPoints(rec.is_buy, fill_price, rec.current_target_price);
    rec.recovery_to_current_target_atr = PO_PointsToATR(rec.recovery_to_current_target_points, atr_main_live);
    if(step_no < 5)
@@ -19698,8 +19946,19 @@ bool ReferenceSyncFirstFill(const int idx)
    bool bullish = g_setups[idx].is_bullish;
    SReferenceLadder ladder;
    ReferenceBuildLadder(bullish, price, g_setups[idx].atr_distance, ladder);
+   if(g_setups[idx].setup_base_lot <= 0.0)
+      g_setups[idx].setup_base_lot = ReferenceComputeSetupBaseLot(g_setups[idx].atr_distance);
+   if(inp_use_atr_basket_stop)
+   {
+      double stop_sign = bullish ? 1.0 : -1.0;
+      g_setups[idx].setup_atr_stop_dollars = ReferenceComputeAtrBasketStopDollars(idx, g_setups[idx].atr_distance);
+      g_setups[idx].setup_atr_stop_price = ReferenceRoundToTick(
+         ladder.levels[4] - stop_sign * MathMax(0.0, inp_atr_stop_beyond_step5_mult) * g_setups[idx].atr_distance);
+   }
    Print("DIVERGENCE_TXT_STEP1|Setup=",id,"|SignalClose=",DoubleToString(g_setups[idx].stop_levels[0],_Digits),
-         "|BrokerFill=",DoubleToString(price,_Digits),"|FillTime=",TimeToString(fill_time,TIME_DATE|TIME_SECONDS));
+         "|BrokerFill=",DoubleToString(price,_Digits),"|FillTime=",TimeToString(fill_time,TIME_DATE|TIME_SECONDS),
+         "|BaseLot=",DoubleToString(ReferenceStepLotForSetup(idx,1),2),
+         "|StopUSD=",DoubleToString(ReferenceGetSetupDollarStop(idx),2));
    ArrayCopy(g_setups[idx].stop_levels, ladder.levels);
    ArrayCopy(g_setups[idx].break_even_levels, ladder.break_evens);
    ArrayCopy(g_setups[idx].target_levels, ladder.targets);
@@ -19748,8 +20007,16 @@ bool CreateSetupWithPrediction(bool is_bull, double &ent[], double &be[], double
    ArrayCopy(g_setups[idx].stop_levels, ent);
    ArrayCopy(g_setups[idx].break_even_levels, be);
    ArrayCopy(g_setups[idx].target_levels, tp);
-   // Reference steps 4/5 use the Pine fee-adjusted target.
+   // Reference steps 4/5 use the Pine fee-adjusted target (plus optional ATR offset).
    g_setups[idx].atr_distance = dist;
+   g_setups[idx].setup_base_lot = ReferenceComputeSetupBaseLot(dist);
+   if(inp_use_atr_basket_stop)
+   {
+      double stop_sign = is_bull ? 1.0 : -1.0;
+      g_setups[idx].setup_atr_stop_dollars = ReferenceComputeAtrBasketStopDollars(idx, dist);
+      g_setups[idx].setup_atr_stop_price = ReferenceRoundToTick(
+         ent[4] - stop_sign * MathMax(0.0, inp_atr_stop_beyond_step5_mult) * dist);
+   }
    g_setups[idx].signal_time = signal_time;
    g_setups[idx].created_time = TimeCurrent();
    if(g_live_div_geometry_ready)
@@ -19841,9 +20108,7 @@ void StoreSignal(datetime t, bool is_bull, double &ent[], double &be[], double &
 }
 double ReferenceStepLot(const int step)
 {
-   int leg = MathMax(1, MathMin(5, step));
-   double lot = inp_use_custom_step_lots ? GetCustomStepLot(leg) : inp_reference_base_lot * leg;
-   return NormalizeBrokerLot(lot);
+   return ReferenceStepLotForSetup(-1, step);
 }
 bool PlaceEntry(int id, bool is_long, int step)
 {
@@ -19854,16 +20119,17 @@ bool PlaceEntry(int id, bool is_long, int step)
       return false;
    // Account-level kill switch: while the account is at/below the stop, block
    // new entries from this EA (prevents open->immediate-close churn).
-   if(inp_account_stop_dollars > 0.0 &&
-      AccountInfoDouble(ACCOUNT_EQUITY) - AccountInfoDouble(ACCOUNT_BALANCE) <= -inp_account_stop_dollars)
+   double eff_acct_stop = ReferenceGetEffectiveAccountStopDollars();
+   if(eff_acct_stop > 0.0 &&
+      AccountInfoDouble(ACCOUNT_EQUITY) - AccountInfoDouble(ACCOUNT_BALANCE) <= -eff_acct_stop)
    {
-      Print("ACCOUNT_STOP|EntryBlocked|Setup=", id, "|Step=", step);
+      Print("ACCOUNT_STOP|EntryBlocked|Setup=", id, "|Step=", step, "|Limit=", DoubleToString(eff_acct_stop, 2));
       return false;
    }
    if(!IsMarketOpen() || !IsSpreadOK()) return false;
    int ref_idx = FindSetupIndexById(id);
    if(ref_idx < 0) return false;
-   double lot = ReferenceStepLot(step);
+   double lot = ReferenceStepLotForSetup(ref_idx, step);
    string comment = BuildComment(id);
    // Recheck the explicit symbol session and broker state immediately
    // before every execution request. A closed market is a skip, not a
@@ -21492,7 +21758,7 @@ void FinalizeSnapshot(int setup_idx, double profit, string close_evt)
    g_current_snapshot.mae_money = g_setups[setup_idx].mae_money;
    double tick_val  = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_VALUE);
    double tick_size = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
-   double base_lot = ReferenceStepLot(1);
+   double base_lot = ReferenceStepLotForSetup(setup_idx, 1);
    if(tick_val > 0.0 && tick_size > 0.0 && base_lot > 0.0)
    {
       double pips_per_dollar = (tick_val / tick_size) * base_lot;
@@ -42465,9 +42731,10 @@ void CalculateGroupStats()
 // exposure left. 0 = off.
 void AccountStopCheck()
 {
-   if(inp_account_stop_dollars <= 0.0) return;
+   double eff_acct_stop = ReferenceGetEffectiveAccountStopDollars();
+   if(eff_acct_stop <= 0.0) return;
    double floating = AccountInfoDouble(ACCOUNT_EQUITY) - AccountInfoDouble(ACCOUNT_BALANCE);
-   if(floating > -inp_account_stop_dollars) return;
+   if(floating > -eff_acct_stop) return;
    if(!IsMarketOpen()) return;
    bool any = CountActiveSetups() > 0;
    if(!any)
@@ -42495,7 +42762,7 @@ void AccountStopCheck()
    // No EA exposure: nothing to close (foreign losses must not spam the log).
    if(!any) return;
    Print("ACCOUNT_STOP|AccountFloating=", DoubleToString(floating, 2),
-         "|Limit=", DoubleToString(-inp_account_stop_dollars, 2),
+         "|Limit=", DoubleToString(-eff_acct_stop, 2),
          "|Action=CLOSE_ALL_EA_POSITIONS");
    bool had_active_setup = false;
    int active_setup_cnt = 0;
@@ -43132,7 +43399,7 @@ bool ReferencePlaceLimitEntry(const int idx, const int step, const double target
    if(g_setups[idx].reference_leg_filled[step-1] || g_setups[idx].reference_order_tickets[step-1] != 0) return false;
    bool bullish = g_setups[idx].is_bullish;
    double price = g_setups[idx].stop_levels[step-1];
-   double volume = ReferenceStepLot(step);
+   double volume = ReferenceStepLotForSetup(idx, step);
    if(price <= 0.0 || volume <= 0.0 || CountPositions(g_setups[idx].setup_id) == 0) return false;
    ENUM_ORDER_TYPE type = bullish ? ORDER_TYPE_BUY_LIMIT : ORDER_TYPE_SELL_LIMIT;
    double margin = 0.0;
@@ -43227,12 +43494,10 @@ void ManageReferenceSetup(const int idx)
       return;
    }
    UpdateDrawdown(idx);
-   // Basket $ stop for reference setups — same behavior as the legacy path: the
-   // effective limit is inp_reference_emergency_stop_dollars when > 0, otherwise the
-   // legacy inp_max_loss_dollars (default 300). Set both to 0 for exact Divergence.txt
-   // NO-STOP parity.
-   double ref_dollar_stop = (inp_reference_emergency_stop_dollars > 0.0)
-                            ? inp_reference_emergency_stop_dollars : inp_max_loss_dollars;
+   // Basket stop for reference setups: when inp_use_atr_basket_stop is true, use
+   // this setup's structural ATR stop (K*D beyond Step 5); otherwise fall back to
+   // inp_reference_emergency_stop_dollars (>0) or inp_max_loss_dollars (default 300).
+   double ref_dollar_stop = ReferenceGetSetupDollarStop(idx);
    if(ref_dollar_stop > 0.0)
    {
       double floating_net = 0.0;
@@ -43254,6 +43519,8 @@ void ManageReferenceSetup(const int idx)
       if(floating_net <= -ref_dollar_stop)
       {
          Print("DIVERGENCE_TXT_DOLLAR_STOP|Setup=",g_setups[idx].setup_id,
+               "|Mode=",(inp_use_atr_basket_stop ? "ATR_STEP5" : "FIXED_USD"),
+               "|Step=",g_setups[idx].current_step,
                "|Net=",DoubleToString(floating_net,2),
                "|Limit=",DoubleToString(ref_dollar_stop,2));
          CloseSetupWithReason(idx, "SL_DOLLAR");
@@ -43275,7 +43542,8 @@ void ManageReferenceSetup(const int idx)
       }
    }
    bool ready = ReferenceBasketAverage(idx, average) &&
-      ReferenceActiveTarget(g_setups[idx].is_bullish, step, g_setups[idx].target_levels[step-1], average, target, ema200_counter_target);
+      ReferenceActiveTarget(g_setups[idx].is_bullish, step, g_setups[idx].target_levels[step-1],
+                            average, target, ema200_counter_target, g_setups[idx].atr_distance);
    TVVisualUpdateLiveSetup(idx, average, target, ready);
    bool positions_ok = false, pending_ok = false;
    if(ready && ema200_counter_target > 0.0)
@@ -44880,6 +45148,16 @@ int OnInit()
       Print("DIVERGENCE_TXT_BROKER_SL|AtrMult=",DoubleToString(inp_broker_protection_sl_atr,2));
    if(inp_account_stop_dollars > 0.0)
       Print("ACCOUNT_STOP|Limit=",DoubleToString(inp_account_stop_dollars,2),"|Basis=ACCOUNT_EQUITY_MINUS_BALANCE");
+   Print("FIVE_STEP_UPGRADE|AtrStop=",(inp_use_atr_basket_stop ? "ON" : "OFF"),
+         "|BeyondS5=",DoubleToString(inp_atr_stop_beyond_step5_mult,2),"D",
+         "|AtrLotSizing=",(inp_use_atr_risk_lot_sizing ? "ON" : "OFF"),
+         "|RiskUSD=",DoubleToString(inp_atr_risk_per_setup_usd,2),
+         "|MaxBaseLot=",DoubleToString(inp_atr_max_base_lot,2),
+         "|S4TPOff=",DoubleToString(inp_step4_tp_offset_d,2),"D",
+         "|S5TPOff=",DoubleToString(inp_step5_tp_offset_d,2),"D",
+         "|BadHours=",(inp_block_bad_asia_hours ? (IntegerToString(inp_bad_hours_start)+".."+IntegerToString(inp_bad_hours_end)) : "OFF"),
+         "|H4RoomMin=",(inp_use_h4_room_filter ? DoubleToString(inp_min_room_against_atr_h4,2) : "OFF"),
+         "|H1DIMin=",(inp_use_h1_di_filter ? DoubleToString(inp_min_h1_di_aligned,1) : "OFF"));
    if(ref_stop_active <= 0.0 && inp_broker_protection_sl_atr <= 0.0)
       Print("DIVERGENCE_TXT_RISK_WARNING|Source=NO_STOP|PotentialLossIsNotCapped=YES|PeakFilledExposure=15xBaseLot");
    //Initialize MTF
@@ -47489,6 +47767,7 @@ void TVLeftDashboardUpdate(const bool force = false)
    int  disp_cur_st  = 0;
    if(focus_idx >= 0)
    {
+      lot = ReferenceStepLotForSetup(focus_idx, 1);
       disp_is_live = true;
       disp_is_bull = g_setups[focus_idx].is_bullish;
       disp_sid     = g_setups[focus_idx].setup_id;
@@ -50918,8 +51197,11 @@ void TVPanelDrawBox(const int slot, const bool has_data, const STVTradeVisual &v
    string side_str = v.is_bullish ? "LONG" : "SHORT";
    string state_str = v.is_live ? "LIVE" : "CLOSED";
    color state_clr = v.is_live ? tp_txt : muted_txt;
-   double ref_stop = (inp_reference_emergency_stop_dollars > 0.0)
-                     ? inp_reference_emergency_stop_dollars : inp_max_loss_dollars;
+   int v_sidx = FindSetupIndexById(v.setup_id);
+   double ref_stop = (v_sidx >= 0)
+                     ? ReferenceGetSetupDollarStop(v_sidx)
+                     : ((inp_reference_emergency_stop_dollars > 0.0)
+                        ? inp_reference_emergency_stop_dollars : inp_max_loss_dollars);
    int y_rows[10];
    for(int r = 0; r < 10; r++)
       y_rows[r] = is_bottom ? (base_y + panel_h - 6 - r * row_h) : (base_y + 6 + r * row_h);
