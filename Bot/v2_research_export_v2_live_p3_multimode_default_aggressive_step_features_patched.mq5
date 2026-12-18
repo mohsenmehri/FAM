@@ -965,6 +965,40 @@ input bool     inp_win_screenshot_enable       = true;              // Also capt
 input string   inp_win_screenshot_folder       = "WinScreenshots";  // Subfolder for sampled WIN PNGs under MQL5\Files\ (and Terminal\Common\Files\)
 input int      inp_win_screenshot_every_n      = 50;                // Save 1 clean WIN PNG every N eligible TP wins (plus the 1st clean win immediately)
 input int      inp_win_screenshot_max_step     = 2;                 // Only sample clean TP wins closed at Step <= this (0 = any winning TP)
+enum ENUM_GANN_FAN_PRESET
+{
+   GANN_PRESET_TV_HYBRID   = 0,  // TV Fib + Gann Hybrid (0.25, 0.382, 0.5, 0.618, 0.75)
+   GANN_PRESET_CLASSIC     = 1,  // W.D. Gann Classic Angles (1x8..8x1)
+   GANN_PRESET_EDSON_GOULD = 2   // Edson Gould Speed Resistance (1/3, 1/2, 2/3)
+};
+enum ENUM_GANN_ANCHOR_MODE
+{
+   GANN_ANCHOR_SMART_FIT   = 0,  // Smart Trendline Fit (Default)
+   GANN_ANCHOR_WAVE1       = 1,  // Pro Wave-1 Impulse Projection
+   GANN_ANCHOR_ATR_BOX     = 2,  // W.D. Gann ATR Price=Time Box (1x1)
+   GANN_ANCHOR_MAJOR_SWING = 3   // Major Swing High/Low
+};
+enum ENUM_GANN_DIR_MODE
+{
+   GANN_DIR_AUTO_TREND     = 0,  // Auto Active Trend
+   GANN_DIR_BOTH_GRID      = 1,  // Both Bullish & Bearish (Dual Gann Grid)
+   GANN_DIR_BULL_ONLY      = 2,  // Bullish Only (From Low)
+   GANN_DIR_BEAR_ONLY      = 3   // Bearish Only (From High)
+};
+input group "=============== Auto Gann / Fib Speed Resistance Fan ==============="
+input bool                  inp_gann_enable        = true;                  // Enable Auto Gann/Fib Speed Resistance Fan (MTF PNG + Chart)
+input bool                  inp_gann_draw_on_chart = true;                  // Draw Auto Gann/Fib Fan on live/visual MT5 chart
+input ENUM_GANN_FAN_PRESET  inp_gann_preset        = GANN_PRESET_TV_HYBRID; // Fan Ratio Standard
+input ENUM_GANN_ANCHOR_MODE inp_gann_anchor_mode   = GANN_ANCHOR_SMART_FIT; // Anchor Method
+input ENUM_GANN_DIR_MODE    inp_gann_dir_mode      = GANN_DIR_AUTO_TREND;   // Direction Mode
+input int                   inp_gann_lookback_bars = 1200;                  // Lookback Bars (30..4800)
+input int                   inp_gann_pivot_len     = 8;                     // Pivot Length (2..50)
+input double                inp_gann_atr_mult      = 0.35;                  // Gann 1x1 ATR Scale (ATR Box mode)
+input double                inp_gann_p2_time_ratio = 0.55;                  // P2 Time Ratio (Smart Fit / ATR Box)
+input bool                  inp_gann_use_wicks     = true;                  // Use Candle Wicks (High/Low)
+input bool                  inp_gann_show_upper    = true;                  // Show Upper Half Rays (Time Division)
+input bool                  inp_gann_show_lower    = true;                  // Show Lower Half Rays (Price Division)
+input bool                  inp_gann_show_grid     = true;                  // Show Reference Axes (1) & Anchor Dots
 input group "=============== Dynamic Step Sizing ==============="
 input bool     inp_use_dynamic_step_sizing     = false;
 input bool     inp_use_stability_based_sizing  = false;
@@ -45098,6 +45132,7 @@ int OnInit()
    TVVisualUpdatePanel(true);
    Comment("");
    TVLeftDashboardUpdate(true);
+   GannFanUpdateChartOverlay();
    return INIT_SUCCEEDED;
 }
 struct SDecisionResult
@@ -45439,6 +45474,7 @@ void OnDeinit(const int reason)
    PrintProfileStatistics();
    ExportProfileStatisticsCSV();
    RX_ExportAll();
+   GannFanDeleteChartObjects();
    S2D_FinalCleanupOnly(reason);
 }
 #define AFM_MAX_CANDIDATES 512
@@ -46869,6 +46905,7 @@ void OnTick()
          ME_UpdateOnNewClosedBar();
       last_bar = cur_bar;
       ProcessNewBar();
+      GannFanUpdateChartOverlay();
    }
    // Retry an incomplete CopyRates on the same bar, but process each
    // confirmed bar at most once. Confirmed closed-bar signals open immediately
@@ -51172,6 +51209,1025 @@ void SS_DrawSignalDivPriceAndRsiSection(uchar &raw[], const int W, const int H, 
    SS_FillRect(raw, W, H, stride, P_RIGHT + 2, end_ry - 7, 42, 14, 168, 125, 255);
    SS_DrawText(raw, W, H, stride, P_RIGHT + 6, end_ry - 3, StringFormat("%.1f", last_r), 1, 14, 18, 24);
 }
+// ============================================================================
+// AUTO GANN / FIB SPEED RESISTANCE FAN ENGINE (100% Pine v6 Parity, Pure MQL5)
+// Shared by BOTH Live/Visual MT5 Chart Overlay (GFAN_*) AND 6-TF PNG Renderer!
+// ============================================================================
+struct SGannFanResult
+{
+   bool   valid;
+   bool   draw_bull;
+   bool   draw_bear;
+   bool   u_valid;
+   int    u_b1;
+   int    u_b2;
+   double u_p1;
+   double u_p2;
+   bool   d_valid;
+   int    d_b1;
+   int    d_b2;
+   double d_p1;
+   double d_p2;
+   bool   has_1x1;
+   bool   primary_is_bull;
+   bool   above_1x1;
+   double main_1x1_now;
+   double close_now;
+   int    wave_bars;
+   string wave_lbl;
+   string zone_lbl;
+   void Reset()
+   {
+      valid = false; draw_bull = false; draw_bear = false;
+      u_valid = false; u_b1 = 0; u_b2 = 0; u_p1 = 0.0; u_p2 = 0.0;
+      d_valid = false; d_b1 = 0; d_b2 = 0; d_p1 = 0.0; d_p2 = 0.0;
+      has_1x1 = false; primary_is_bull = true; above_1x1 = false;
+      main_1x1_now = 0.0; close_now = 0.0; wave_bars = 0;
+      wave_lbl = "N/A"; zone_lbl = "--";
+   }
+};
+int GannBuildPresetLevels(double &vals[], uchar &rr[], uchar &gg[], uchar &bb[], string &short_tags[])
+{
+   if(inp_gann_preset == GANN_PRESET_CLASSIC)
+   {
+      ArrayResize(vals, 4); ArrayResize(rr, 4); ArrayResize(gg, 4); ArrayResize(bb, 4); ArrayResize(short_tags, 4);
+      vals[0] = 0.5;       rr[0] = 76;  gg[0] = 175; bb[0] = 80;  short_tags[0] = "1x2";
+      vals[1] = 2.0 / 3.0; rr[1] = 0;   gg[1] = 188; bb[1] = 212; short_tags[1] = "1x3";
+      vals[2] = 0.75;      rr[2] = 255; gg[2] = 152; bb[2] = 0;   short_tags[2] = "1x4";
+      vals[3] = 0.875;     rr[3] = 41;  gg[3] = 98;  bb[3] = 255; short_tags[3] = "1x8";
+      return 4;
+   }
+   if(inp_gann_preset == GANN_PRESET_EDSON_GOULD)
+   {
+      ArrayResize(vals, 3); ArrayResize(rr, 3); ArrayResize(gg, 3); ArrayResize(bb, 3); ArrayResize(short_tags, 3);
+      vals[0] = 1.0 / 3.0; rr[0] = 255; gg[0] = 152; bb[0] = 0;   short_tags[0] = "1/3";
+      vals[1] = 0.5;       rr[1] = 76;  gg[1] = 175; bb[1] = 80;  short_tags[1] = "1/2";
+      vals[2] = 2.0 / 3.0; rr[2] = 41;  gg[2] = 98;  bb[2] = 255; short_tags[2] = "2/3";
+      return 3;
+   }
+   // Default: TV Fib + Gann Hybrid (0.25, 0.382, 0.5, 0.618, 0.75) — exact TradingView colors!
+   ArrayResize(vals, 5); ArrayResize(rr, 5); ArrayResize(gg, 5); ArrayResize(bb, 5); ArrayResize(short_tags, 5);
+   vals[0] = 0.25;  rr[0] = 255; gg[0] = 152; bb[0] = 0;   short_tags[0] = ".25";
+   vals[1] = 0.382; rr[1] = 0;   gg[1] = 188; bb[1] = 212; short_tags[1] = ".38";
+   vals[2] = 0.50;  rr[2] = 76;  gg[2] = 175; bb[2] = 80;  short_tags[2] = ".50";
+   vals[3] = 0.618; rr[3] = 8;   gg[3] = 153; bb[3] = 129; short_tags[3] = ".62";
+   vals[4] = 0.75;  rr[4] = 41;  gg[4] = 98;  bb[4] = 255; short_tags[4] = ".75";
+   return 5;
+}
+string GannShortMethodName()
+{
+   if(inp_gann_anchor_mode == GANN_ANCHOR_WAVE1)       return "WAVE-1 IMPULSE";
+   if(inp_gann_anchor_mode == GANN_ANCHOR_ATR_BOX)     return "GANN ATR 1x1 BOX";
+   if(inp_gann_anchor_mode == GANN_ANCHOR_MAJOR_SWING) return "MAJOR SWING H/L";
+   return "SMART TREND FIT";
+}
+string GannShortPresetName()
+{
+   if(inp_gann_preset == GANN_PRESET_CLASSIC)     return "CLASSIC GANN (1x8..8x1)";
+   if(inp_gann_preset == GANN_PRESET_EDSON_GOULD) return "EDSON GOULD (1/3,1/2,2/3)";
+   return "TV FIB+GANN (0.25..0.75)";
+}
+string GannShortDirName()
+{
+   if(inp_gann_dir_mode == GANN_DIR_BOTH_GRID) return "DUAL GRID";
+   if(inp_gann_dir_mode == GANN_DIR_BULL_ONLY) return "BULL ONLY";
+   if(inp_gann_dir_mode == GANN_DIR_BEAR_ONLY) return "BEAR ONLY";
+   return "AUTO TREND";
+}
+string GannAngleLabel(const double r, const bool is_steep)
+{
+   if(MathAbs(r - 0.5) < 0.003)              return is_steep ? "0.5 (2x1)"   : "0.5 (1x2)";
+   if(MathAbs(r - 2.0 / 3.0) < 0.005)        return is_steep ? "0.667 (3x1)" : "0.667 (1x3)";
+   if(MathAbs(r - 0.75) < 0.003)             return is_steep ? "0.75 (4x1)"  : "0.75 (1x4)";
+   if(MathAbs(r - 0.875) < 0.003)            return is_steep ? "0.875 (8x1)" : "0.875 (1x8)";
+   if(MathAbs(r - 1.0 / 3.0) < 0.005)        return is_steep ? "0.333 (3/2)" : "0.333 (2/3)";
+   return DoubleToString(r, 3);
+}
+void GannComputeFanForRates(const MqlRates &rates[], const int n, SGannFanResult &res)
+{
+   res.Reset();
+   if(n < 20) return;
+   const int lb  = MathMax(30, MathMin(4800, inp_gann_lookback_bars));
+   const int plen = MathMax(2, MathMin(50, inp_gann_pivot_len));
+   const double p2_ratio = MathMax(0.20, MathMin(1.00, inp_gann_p2_time_ratio));
+   const double atr_mult = MathMax(0.05, MathMin(3.00, inp_gann_atr_mult));
+   double srcH[], srcL[], atr14[];
+   ArrayResize(srcH, n); ArrayResize(srcL, n); ArrayResize(atr14, n);
+   double fallback_atr = MathMax(_Point * 10.0, (rates[n - 1].high - rates[n - 1].low));
+   for(int i = 0; i < n; i++)
+   {
+      srcH[i] = inp_gann_use_wicks ? rates[i].high : MathMax(rates[i].open, rates[i].close);
+      srcL[i] = inp_gann_use_wicks ? rates[i].low  : MathMin(rates[i].open, rates[i].close);
+      atr14[i] = fallback_atr;
+   }
+   // Wilder RMA ATR(14) across history
+   double avg_tr = 0.0;
+   for(int i = 1; i < n; i++)
+   {
+      double tr = MathMax(rates[i].high - rates[i].low,
+                          MathMax(MathAbs(rates[i].high - rates[i - 1].close),
+                                  MathAbs(rates[i].low  - rates[i - 1].close)));
+      if(i <= 14) avg_tr += tr / 14.0;
+      else        avg_tr = (avg_tr * 13.0 + tr) / 14.0;
+      atr14[i] = (avg_tr > 1e-9 ? avg_tr : fallback_atr);
+   }
+   if(n > 1) atr14[0] = atr14[1];
+   // Pivot Highs & Pivot Lows (exact Pine ta.pivothigh / ta.pivotlow with left=right=plen)
+   int phB[], plB[];
+   double phP[], plP[];
+   int nPh = 0, nPl = 0;
+   ArrayResize(phB, 0); ArrayResize(phP, 0);
+   ArrayResize(plB, 0); ArrayResize(plP, 0);
+   for(int i = plen; i < n - plen; i++)
+   {
+      bool is_ph = true, is_pl = true;
+      double hi = srcH[i], lo = srcL[i];
+      for(int k = i - plen; k < i; k++)
+      {
+         if(srcH[k] > hi) is_ph = false;
+         if(srcL[k] < lo) is_pl = false;
+         if(!is_ph && !is_pl) break;
+      }
+      if(is_ph || is_pl)
+      {
+         for(int k = i + 1; k <= i + plen; k++)
+         {
+            if(srcH[k] >= hi) is_ph = false;
+            if(srcL[k] <= lo) is_pl = false;
+            if(!is_ph && !is_pl) break;
+         }
+      }
+      if(is_ph)
+      {
+         ArrayResize(phB, nPh + 1, 64); ArrayResize(phP, nPh + 1, 64);
+         phB[nPh] = i; phP[nPh] = hi; nPh++;
+      }
+      if(is_pl)
+      {
+         ArrayResize(plB, nPl + 1, 64); ArrayResize(plP, nPl + 1, 64);
+         plB[nPl] = i; plP[nPl] = lo; nPl++;
+      }
+   }
+   const int startIdx = MathMax(0, n - 1 - lb);
+   const double close_now = rates[n - 1].close;
+   res.close_now = close_now;
+   // ==================== 1. BULLISH ANCHORS (exact Pine port) ====================
+   int minIdx = startIdx;
+   double minP = srcL[startIdx];
+   for(int i = startIdx; i < n; i++)
+   {
+      if(srcL[i] <= minP) { minP = srcL[i]; minIdx = i; }
+   }
+   int uB1 = minIdx;
+   double uP1 = minP;
+   int peakIdx = minIdx;
+   double pPeak = minP;
+   if(minIdx < n - 1)
+   {
+      pPeak = srcH[minIdx + 1];
+      peakIdx = minIdx + 1;
+      for(int i = minIdx + 1; i < n; i++)
+      {
+         if(srcH[i] >= pPeak) { pPeak = srcH[i]; peakIdx = i; }
+      }
+   }
+   int bPeak = peakIdx;
+   bool uValid = ((bPeak - uB1) >= 5 && pPeak > uP1);
+   int uB2 = bPeak;
+   double uP2 = pPeak;
+   if(uValid)
+   {
+      if(inp_gann_anchor_mode == GANN_ANCHOR_WAVE1)
+      {
+         double minImp = MathMax((pPeak - uP1) * 0.25, atr14[uB1] * 2.5);
+         for(int k = 0; k < nPh; k++)
+         {
+            if(phB[k] >= uB1 + 5 && (phP[k] - uP1) >= minImp)
+            { uB2 = phB[k]; uP2 = phP[k]; break; }
+         }
+      }
+      else if(inp_gann_anchor_mode == GANN_ANCHOR_ATR_BOX)
+      {
+         double baseAtr = 0.5 * (atr14[uB1] + atr14[n - 1]);
+         double gannSlope = baseAtr * atr_mult;
+         int targetSpan = MathMax(8, (int)MathRound((double)((n - 1) - uB1) * p2_ratio));
+         uB2 = MathMin(n - 2, uB1 + targetSpan);
+         if(uB2 <= uB1) uB2 = MathMin(n - 1, uB1 + 1);
+         uP2 = uP1 + gannSlope * (double)(uB2 - uB1);
+      }
+      else if(inp_gann_anchor_mode == GANN_ANCHOR_SMART_FIT)
+      {
+         double rawPeakSlope = (pPeak - uP1) / MathMax(1.0, (double)(bPeak - uB1));
+         double bestSlope = rawPeakSlope;
+         double cand[];
+         int nCand = 0;
+         ArrayResize(cand, 0);
+         for(int si = 0; si <= 22; si++)
+         {
+            ArrayResize(cand, nCand + 1, 64);
+            cand[nCand++] = rawPeakSlope * (0.42 + (double)si * 0.03);
+         }
+         for(int k = 0; k < nPl; k++)
+         {
+            if(plB[k] > uB1 + 4 && plP[k] > uP1)
+            {
+               double s = (plP[k] - uP1) / (double)(plB[k] - uB1);
+               if(s > rawPeakSlope * 0.25 && s < rawPeakSlope * 1.35)
+               { ArrayResize(cand, nCand + 1, 64); cand[nCand++] = s; }
+            }
+         }
+         for(int k = 0; k < nPh; k++)
+         {
+            if(phB[k] > uB1 + 4 && phP[k] > uP1)
+            {
+               double s = (phP[k] - uP1) / (double)(phB[k] - uB1);
+               if(s * 0.75 > rawPeakSlope * 0.25 && s * 0.75 < rawPeakSlope * 1.25)
+               { ArrayResize(cand, nCand + 1, 64); cand[nCand++] = s * 0.75; }
+            }
+         }
+         double bestScore = -1e18;
+         int spanBars = (n - 1) - uB1;
+         double waveRange = pPeak - uP1;
+         double tol = MathMax(_Point, waveRange * 0.025);
+         for(int c = 0; c < nCand; c++)
+         {
+            double s0 = cand[c];
+            double score = 0.0;
+            for(int k = 0; k < nPl; k++)
+            {
+               int pb = plB[k];
+               if(pb > uB1 + 2)
+               {
+                  double pp = plP[k];
+                  double dx = (double)(pb - uB1);
+                  double y0   = uP1 + s0 * dx;
+                  double yL25 = uP1 + s0 * 0.75 * dx;
+                  double yU25 = uP1 + (s0 / 0.75) * dx;
+                  double dMin = MathMin(MathAbs(pp - y0), MathMin(MathAbs(pp - yL25), MathAbs(pp - yU25)));
+                  if(dMin <= tol) score += (1.0 - dMin / tol) * 3.0;
+                  if(pb <= bPeak && pp >= yL25 - tol) score += 0.8;
+               }
+            }
+            for(int k = 0; k < nPh; k++)
+            {
+               int hb = phB[k];
+               if(hb > uB1 + 2)
+               {
+                  double hp = phP[k];
+                  double dx = (double)(hb - uB1);
+                  double y0   = uP1 + s0 * dx;
+                  double yU25 = uP1 + (s0 / 0.75) * dx;
+                  double yU38 = uP1 + (s0 / 0.618) * dx;
+                  double yU50 = uP1 + (s0 / 0.50) * dx;
+                  double dMin = MathMin(MathMin(MathAbs(hp - y0), MathAbs(hp - yU25)),
+                                        MathMin(MathAbs(hp - yU38), MathAbs(hp - yU50)));
+                  if(dMin <= tol) score += (1.0 - dMin / tol) * 2.5;
+                  if(hb == bPeak)
+                  {
+                     if(hp >= y0 && hp <= yU38 + tol) score += 4.0;
+                     else if(hp < y0 * 0.995)         score -= 2.5;
+                  }
+               }
+            }
+            double curDx = (double)spanBars;
+            double curYL618 = uP1 + s0 * 0.382 * curDx;
+            double curYU50  = uP1 + (s0 / 0.50) * curDx;
+            if(close_now >= curYL618 && close_now <= curYU50) score += 3.5;
+            if(score > bestScore) { bestScore = score; bestSlope = s0; }
+         }
+         int targetSpan = MathMax(6, (int)MathRound((double)((n - 1) - uB1) * p2_ratio));
+         uB2 = MathMin(n - 2, uB1 + targetSpan);
+         if(uB2 <= uB1) uB2 = MathMin(n - 1, uB1 + 1);
+         uP2 = uP1 + bestSlope * (double)(uB2 - uB1);
+      }
+   }
+   // ==================== 2. BEARISH ANCHORS (exact Pine port) ====================
+   int maxIdx = startIdx;
+   double maxP = srcH[startIdx];
+   for(int i = startIdx; i < n; i++)
+   {
+      if(srcH[i] >= maxP) { maxP = srcH[i]; maxIdx = i; }
+   }
+   int dB1 = maxIdx;
+   double dP1 = maxP;
+   int troughIdx = maxIdx;
+   double pTrough = maxP;
+   if(maxIdx < n - 1)
+   {
+      pTrough = srcL[maxIdx + 1];
+      troughIdx = maxIdx + 1;
+      for(int i = maxIdx + 1; i < n; i++)
+      {
+         if(srcL[i] <= pTrough) { pTrough = srcL[i]; troughIdx = i; }
+      }
+   }
+   int bTrough = troughIdx;
+   bool dValid = ((bTrough - dB1) >= 5 && pTrough < dP1);
+   int dB2 = bTrough;
+   double dP2 = pTrough;
+   if(dValid)
+   {
+      if(inp_gann_anchor_mode == GANN_ANCHOR_WAVE1)
+      {
+         double minImp = MathMax((dP1 - pTrough) * 0.25, atr14[dB1] * 2.5);
+         for(int k = 0; k < nPl; k++)
+         {
+            if(plB[k] >= dB1 + 5 && (dP1 - plP[k]) >= minImp)
+            { dB2 = plB[k]; dP2 = plP[k]; break; }
+         }
+      }
+      else if(inp_gann_anchor_mode == GANN_ANCHOR_ATR_BOX)
+      {
+         double baseAtr = 0.5 * (atr14[dB1] + atr14[n - 1]);
+         double gannSlope = -baseAtr * atr_mult;
+         int targetSpan = MathMax(8, (int)MathRound((double)((n - 1) - dB1) * p2_ratio));
+         dB2 = MathMin(n - 2, dB1 + targetSpan);
+         if(dB2 <= dB1) dB2 = MathMin(n - 1, dB1 + 1);
+         dP2 = dP1 + gannSlope * (double)(dB2 - dB1);
+      }
+      else if(inp_gann_anchor_mode == GANN_ANCHOR_SMART_FIT)
+      {
+         double rawSlope = (pTrough - dP1) / MathMax(1.0, (double)(bTrough - dB1));
+         double bestSlope = rawSlope;
+         double cand[];
+         int nCand = 0;
+         ArrayResize(cand, 0);
+         for(int si = 0; si <= 22; si++)
+         {
+            ArrayResize(cand, nCand + 1, 64);
+            cand[nCand++] = rawSlope * (0.42 + (double)si * 0.03);
+         }
+         for(int k = 0; k < nPh; k++)
+         {
+            if(phB[k] > dB1 + 4 && phP[k] < dP1)
+            {
+               double s = (phP[k] - dP1) / (double)(phB[k] - dB1);
+               if(MathAbs(s) > MathAbs(rawSlope) * 0.25 && MathAbs(s) < MathAbs(rawSlope) * 1.35)
+               { ArrayResize(cand, nCand + 1, 64); cand[nCand++] = s; }
+            }
+         }
+         for(int k = 0; k < nPl; k++)
+         {
+            if(plB[k] > dB1 + 4 && plP[k] < dP1)
+            {
+               double s = (plP[k] - dP1) / (double)(plB[k] - dB1);
+               if(MathAbs(s * 0.75) > MathAbs(rawSlope) * 0.25 && MathAbs(s * 0.75) < MathAbs(rawSlope) * 1.25)
+               { ArrayResize(cand, nCand + 1, 64); cand[nCand++] = s * 0.75; }
+            }
+         }
+         double bestScore = -1e18;
+         int spanBars = (n - 1) - dB1;
+         double waveRange = dP1 - pTrough;
+         double tol = MathMax(_Point, waveRange * 0.025);
+         for(int c = 0; c < nCand; c++)
+         {
+            double s0 = cand[c];
+            double score = 0.0;
+            for(int k = 0; k < nPh; k++)
+            {
+               int hb = phB[k];
+               if(hb > dB1 + 2)
+               {
+                  double hp = phP[k];
+                  double dx = (double)(hb - dB1);
+                  double y0   = dP1 + s0 * dx;
+                  double yU25 = dP1 + s0 * 0.75 * dx;
+                  double yL25 = dP1 + (s0 / 0.75) * dx;
+                  double dMin = MathMin(MathAbs(hp - y0), MathMin(MathAbs(hp - yU25), MathAbs(hp - yL25)));
+                  if(dMin <= tol) score += (1.0 - dMin / tol) * 3.0;
+                  if(hb <= bTrough && hp <= yU25 + tol) score += 0.8;
+               }
+            }
+            for(int k = 0; k < nPl; k++)
+            {
+               int pb = plB[k];
+               if(pb > dB1 + 2)
+               {
+                  double pp = plP[k];
+                  double dx = (double)(pb - dB1);
+                  double y0   = dP1 + s0 * dx;
+                  double yL25 = dP1 + (s0 / 0.75) * dx;
+                  double yL38 = dP1 + (s0 / 0.618) * dx;
+                  double yL50 = dP1 + (s0 / 0.50) * dx;
+                  double dMin = MathMin(MathMin(MathAbs(pp - y0), MathAbs(pp - yL25)),
+                                        MathMin(MathAbs(pp - yL38), MathAbs(pp - yL50)));
+                  if(dMin <= tol) score += (1.0 - dMin / tol) * 2.5;
+                  if(pb == bTrough)
+                  {
+                     if(pp <= y0 && pp >= yL38 - tol) score += 4.0;
+                     else if(pp > y0 * 1.005)         score -= 2.5;
+                  }
+               }
+            }
+            double curDx = (double)spanBars;
+            double curYU618 = dP1 + s0 * 0.382 * curDx;
+            double curYL50  = dP1 + (s0 / 0.50) * curDx;
+            if(close_now <= curYU618 && close_now >= curYL50) score += 3.5;
+            if(score > bestScore) { bestScore = score; bestSlope = s0; }
+         }
+         int targetSpan = MathMax(6, (int)MathRound((double)((n - 1) - dB1) * p2_ratio));
+         dB2 = MathMin(n - 2, dB1 + targetSpan);
+         if(dB2 <= dB1) dB2 = MathMin(n - 1, dB1 + 1);
+         dP2 = dP1 + bestSlope * (double)(dB2 - dB1);
+      }
+   }
+   // ==================== 3. AUTO ACTIVE TREND SELECTION ====================
+   bool isAutoBull = true;
+   if(uValid && dValid)
+   {
+      double midRange = (dP1 + uP1) * 0.5;
+      if(uB1 > dB1)
+      {
+         double postLowHigh = uP1;
+         for(int i = uB1; i < n; i++)
+            if(srcH[i] > postLowHigh) postLowHigh = srcH[i];
+         int bounceSpan = (n - 1) - uB1;
+         isAutoBull = (bounceSpan >= 15 && postLowHigh > uP1 + (dP1 - uP1) * 0.15);
+      }
+      else
+      {
+         isAutoBull = (close_now >= midRange);
+      }
+   }
+   else if(dValid && !uValid)
+   {
+      isAutoBull = false;
+   }
+   bool drawBull = false, drawBear = false;
+   if(inp_gann_dir_mode == GANN_DIR_BOTH_GRID)      { drawBull = true; drawBear = true; }
+   else if(inp_gann_dir_mode == GANN_DIR_BULL_ONLY) { drawBull = true; drawBear = false; }
+   else if(inp_gann_dir_mode == GANN_DIR_BEAR_ONLY) { drawBull = false; drawBear = true; }
+   else                                              { drawBull = isAutoBull; drawBear = !isAutoBull; }
+   res.u_valid = uValid; res.u_b1 = uB1; res.u_b2 = uB2; res.u_p1 = uP1; res.u_p2 = uP2;
+   res.d_valid = dValid; res.d_b1 = dB1; res.d_b2 = dB2; res.d_p1 = dP1; res.d_p2 = dP2;
+   res.draw_bull = (drawBull && uValid);
+   res.draw_bear = (drawBear && dValid);
+   res.valid = (res.draw_bull || res.draw_bear);
+   if(!res.valid) return;
+   if(res.draw_bull && res.draw_bear)      res.wave_lbl = "DUAL GANN GRID";
+   else if(res.draw_bull)                  res.wave_lbl = "BULL FAN (UP)";
+   else                                    res.wave_lbl = "BEAR FAN (DOWN)";
+   // Primary active fan diagnostics (exact 1x1 price & active ratio band)
+   res.primary_is_bull = res.draw_bull ? (res.draw_bear ? isAutoBull : true) : false;
+   int    pb1 = res.primary_is_bull ? uB1 : dB1;
+   int    pb2 = res.primary_is_bull ? uB2 : dB2;
+   double pp1 = res.primary_is_bull ? uP1 : dP1;
+   double pp2 = res.primary_is_bull ? uP2 : dP2;
+   if(pb2 > pb1)
+   {
+      double s0 = (pp2 - pp1) / (double)(pb2 - pb1);
+      double dx_now = (double)((n - 1) - pb1);
+      res.main_1x1_now = pp1 + s0 * dx_now;
+      res.has_1x1 = true;
+      res.above_1x1 = (close_now >= res.main_1x1_now);
+      res.wave_bars = (n - 1) - pb1;
+      // Compute active fan zone at current signal bar
+      double lv[]; uchar lr[], lg[], lb_c[]; string stags[];
+      int nLv = GannBuildPresetLevels(lv, lr, lg, lb_c, stags);
+      double rel_slope = (dx_now > 0.0 && MathAbs(s0) > 1e-12) ? ((close_now - pp1) / (s0 * dx_now)) : 1.0;
+      if(rel_slope >= 1.0)
+      {
+         // Steeper (Time-Division / Upper fan side: multiplier = 1 / (1 - r))
+         string z = "0.." + stags[0] + "U";
+         for(int i = 0; i < nLv; i++)
+         {
+            double mult = 1.0 / (1.0 - lv[i]);
+            if(rel_slope >= mult)
+               z = (i + 1 < nLv) ? (stags[i] + ".." + stags[i + 1] + "U") : (">" + stags[i] + "U");
+         }
+         res.zone_lbl = z;
+      }
+      else
+      {
+         // Shallower (Price-Division / Lower fan side: multiplier = 1 - r)
+         string z = "0.." + stags[0] + "L";
+         for(int i = 0; i < nLv; i++)
+         {
+            double mult = 1.0 - lv[i];
+            if(rel_slope <= mult)
+               z = (i + 1 < nLv) ? (stags[i] + ".." + stags[i + 1] + "L") : ("<" + stags[i] + "L");
+         }
+         res.zone_lbl = z;
+      }
+   }
+}
+// Exact Liang-Barsky clipped line segment inside [cx0, cy0] .. [cx1, cy1]
+bool SS_DrawClippedLine(uchar &raw[], const int W, const int H, const int stride,
+                        const double x0, const double y0, const double x1, const double y1,
+                        const int cx0, const int cy0, const int cx1, const int cy1,
+                        const int thickness, const uchar r, const uchar g, const uchar b,
+                        int &out_ex, int &out_ey)
+{
+   out_ex = -1; out_ey = -1;
+   double dx = x1 - x0, dy = y1 - y0;
+   double t0 = 0.0, t1 = 1.0;
+   double p[4], q[4];
+   p[0] = -dx; q[0] = x0 - (double)cx0;
+   p[1] =  dx; q[1] = (double)cx1 - x0;
+   p[2] = -dy; q[2] = y0 - (double)cy0;
+   p[3] =  dy; q[3] = (double)cy1 - y0;
+   for(int i = 0; i < 4; i++)
+   {
+      if(MathAbs(p[i]) < 1e-12)
+      {
+         if(q[i] < 0.0) return false;
+      }
+      else
+      {
+         double t = q[i] / p[i];
+         if(p[i] < 0.0) { if(t > t1) return false; if(t > t0) t0 = t; }
+         else           { if(t < t0) return false; if(t < t1) t1 = t; }
+      }
+   }
+   int ix0 = (int)MathRound(x0 + t0 * dx);
+   int iy0 = (int)MathRound(y0 + t0 * dy);
+   int ix1 = (int)MathRound(x0 + t1 * dx);
+   int iy1 = (int)MathRound(y0 + t1 * dy);
+   SS_DrawLine(raw, W, H, stride, ix0, iy0, ix1, iy1, thickness, r, g, b);
+   out_ex = ix1;
+   out_ey = iy1;
+   return true;
+}
+void SS_DrawGannFanRaysOnPanel(uchar &raw[], const int W, const int H, const int stride,
+                               const int b1, const double p1, const int b2, const double p2,
+                               const int vis_start, const int vis_bars,
+                               const int px0, const int py0, const int px1, const int py1,
+                               const double bar_step, const double pmin, const double pmax,
+                               const bool draw_tags)
+{
+   if(b2 <= b1 || MathAbs(p2 - p1) <= 1e-12) return;
+   const double pspan = MathMax(pmax - pmin, _Point);
+   const int ph = py1 - py0;
+   const double s0 = (p2 - p1) / (double)(b2 - b1);
+   const int last_bar = vis_start + vis_bars - 1;
+   double x_b1  = (double)px0 + 6.0 + ((double)(b1 - vis_start) + 0.5) * bar_step;
+   double x_b2  = (double)px0 + 6.0 + ((double)(b2 - vis_start) + 0.5) * bar_step;
+   double x_end = (double)px1 - 1.0;
+   double y_p1  = (double)py0 + (pmax - p1) / pspan * (double)ph;
+   double y_p2  = (double)py0 + (pmax - p2) / pspan * (double)ph;
+   double end_bar_f = (double)vis_start + ((x_end - ((double)px0 + 6.0)) / MathMax(1e-9, bar_step) - 0.5);
+   double dx_end = end_bar_f - (double)b1;
+   int ex = -1, ey = -1;
+   // 1. Optional horizontal & vertical reference axes from Anchor 1 (1,1)
+   if(inp_gann_show_grid)
+   {
+      if(y_p1 >= py0 && y_p1 <= py1)
+         SS_DrawClippedLine(raw, W, H, stride, x_b1, y_p1, x_end, y_p1, px0, py0, px1, py1, 1, 96, 108, 124, ex, ey);
+      if(x_b1 >= px0 && x_b1 <= px1)
+         SS_DrawVLine(raw, W, H, stride, (int)MathRound(x_b1), py0, py1, true, 96, 108, 124);
+   }
+   double lv[]; uchar lr[], lg[], lb_c[]; string stags[];
+   int nLv = GannBuildPresetLevels(lv, lr, lg, lb_c, stags);
+   // 2. Steeper Upper Half Rays (Time Division: slope = s0 / (1 - r))
+   if(inp_gann_show_upper)
+   {
+      for(int i = 0; i < nLv; i++)
+      {
+         double r = lv[i];
+         if(r <= 0.0 || r >= 1.0) continue;
+         double y_end_px = p1 + (s0 / (1.0 - r)) * dx_end;
+         double y_end_py = (double)py0 + (pmax - y_end_px) / pspan * (double)ph;
+         if(SS_DrawClippedLine(raw, W, H, stride, x_b1, y_p1, x_end, y_end_py,
+                               px0, py0, px1, py1, 1, lr[i], lg[i], lb_c[i], ex, ey) && draw_tags)
+         {
+            int tx = MathMax(px0 + 2, MathMin(px1 - StringLen(stags[i]) * 6 - 3, ex - (ex >= px1 - 4 ? StringLen(stags[i]) * 6 + 3 : 6)));
+            int ty = MathMax(py0 + 2, MathMin(py1 - 10, (ey <= py0 + 4 ? py0 + 3 : (ey >= py1 - 4 ? py1 - 11 : ey - 4))));
+            SS_DrawText(raw, W, H, stride, tx, ty, stags[i], 1, lr[i], lg[i], lb_c[i]);
+         }
+      }
+   }
+   // 3. Shallower Lower Half Rays (Price Division: slope = s0 * (1 - r))
+   if(inp_gann_show_lower)
+   {
+      for(int i = 0; i < nLv; i++)
+      {
+         double r = lv[i];
+         if(r <= 0.0 || r >= 1.0) continue;
+         double y_end_px = p1 + s0 * (1.0 - r) * dx_end;
+         double y_end_py = (double)py0 + (pmax - y_end_px) / pspan * (double)ph;
+         if(SS_DrawClippedLine(raw, W, H, stride, x_b1, y_p1, x_end, y_end_py,
+                               px0, py0, px1, py1, 1, lr[i], lg[i], lb_c[i], ex, ey) && draw_tags)
+         {
+            int tx = MathMax(px0 + 2, MathMin(px1 - StringLen(stags[i]) * 6 - 3, ex - (ex >= px1 - 4 ? StringLen(stags[i]) * 6 + 3 : 6)));
+            int ty = MathMax(py0 + 2, MathMin(py1 - 10, (ey <= py0 + 4 ? py0 + 3 : (ey >= py1 - 4 ? py1 - 11 : ey - 4))));
+            SS_DrawText(raw, W, H, stride, tx, ty, stags[i], 1, lr[i], lg[i], lb_c[i]);
+         }
+      }
+   }
+   // 4. Central 0 / 1x1 Main Balance Line (2px crisp silver on top)
+   double y0_end_px = p1 + s0 * dx_end;
+   double y0_end_py = (double)py0 + (pmax - y0_end_px) / pspan * (double)ph;
+   if(SS_DrawClippedLine(raw, W, H, stride, x_b1, y_p1, x_end, y0_end_py,
+                         px0, py0, px1, py1, 2, 186, 194, 208, ex, ey) && draw_tags)
+   {
+      int tx = MathMax(px0 + 2, MathMin(px1 - 24, ex - 22));
+      int ty = MathMax(py0 + 2, MathMin(py1 - 10, ey - 4));
+      SS_DrawText(raw, W, H, stride, tx, ty, "1x1", 1, 224, 232, 244);
+   }
+   // 5. Blue TradingView Anchor Dots P1 (1) & P2 (0)
+   if(inp_gann_show_grid)
+   {
+      if(x_b1 >= px0 && x_b1 <= px1 && y_p1 >= py0 && y_p1 <= py1)
+      {
+         int ax = (int)MathRound(x_b1), ay = (int)MathRound(y_p1);
+         SS_DrawDot(raw, W, H, stride, ax, ay, 4, 41, 98, 255, 220, 236, 255);
+         SS_DrawText(raw, W, H, stride, MathMax(px0 + 2, ax - 10), MathMax(py0 + 2, MathMin(py1 - 10, ay - 3)), "1", 1, 130, 176, 255);
+      }
+      if(x_b2 >= px0 && x_b2 <= px1 && y_p2 >= py0 && y_p2 <= py1 && b2 <= last_bar)
+      {
+         int ax = (int)MathRound(x_b2), ay = (int)MathRound(y_p2);
+         SS_DrawDot(raw, W, H, stride, ax, ay, 4, 41, 98, 255, 220, 236, 255);
+         SS_DrawText(raw, W, H, stride, MathMin(px1 - 10, ax + 6), MathMax(py0 + 2, MathMin(py1 - 10, ay - 3)), "0", 1, 130, 176, 255);
+      }
+   }
+}
+bool SS_DrawGannFanTfPanel(uchar &raw[], const int W, const int H, const int stride,
+                           const ENUM_TIMEFRAMES tf, const string tf_name,
+                           const int bx, const int by, const int bw, const int bh,
+                           const bool has_dir, const bool is_bull,
+                           const double s1_px, const datetime sig_time,
+                           const bool is_signal_snap, const double sig_close,
+                           SGannFanResult &out_res)
+{
+   out_res.Reset();
+   // Card frame + dual header strip
+   SS_FillRect(raw, W, H, stride, bx, by, bw, bh, 19, 24, 32);
+   SS_DrawRectBorder(raw, W, H, stride, bx, by, bw, bh, 46, 58, 72);
+   SS_FillRect(raw, W, H, stride, bx + 1, by + 1, bw - 2, 28, 24, 31, 42);
+   SS_DrawHLine(raw, W, H, stride, bx + 1, bx + bw - 2, by + 29, false, 40, 52, 66);
+   SS_FillRect(raw, W, H, stride, bx + 1, by + 30, bw - 2, 18, 21, 27, 36);
+   SS_DrawHLine(raw, W, H, stride, bx + 1, bx + bw - 2, by + 48, false, 36, 46, 60);
+   // Rewind timeframe history to exact sig_time (zero look-ahead)
+   int start_sh = 0;
+   if(is_signal_snap && sig_time > 0)
+   {
+      int sh = iBarShift(_Symbol, tf, sig_time, false);
+      if(sh >= 0) start_sh = sh;
+   }
+   int req = MathMin(4800, MathMax(60, inp_gann_lookback_bars) + 60);
+   MqlRates all_rates[];
+   ArraySetAsSeries(all_rates, false);
+   int copied = CopyRates(_Symbol, tf, start_sh, req, all_rates);
+   if(copied < 25 && start_sh > 0)
+      copied = CopyRates(_Symbol, tf, 0, req, all_rates);
+   if(copied < 25)
+   {
+      SS_DrawText(raw, W, H, stride, bx + 10, by + 10, tf_name + " GANN FAN  |  INSUFFICIENT HISTORY", 1, 255, 160, 120);
+      return false;
+   }
+   // Zero-look-ahead forming bar reconstruction for higher TFs at exact sig_time
+   if(is_signal_snap && sig_time > 0)
+   {
+      int li = copied - 1;
+      int tf_sec  = PeriodSeconds(tf);
+      int cur_sec = PeriodSeconds(PERIOD_CURRENT);
+      datetime bar_open = all_rates[li].time;
+      if(tf_sec > cur_sec && bar_open <= sig_time && (sig_time + cur_sec) < (bar_open + tf_sec))
+      {
+         bool rebuilt = false;
+         int m1_end   = iBarShift(_Symbol, PERIOD_CURRENT, sig_time, false);
+         int m1_start = iBarShift(_Symbol, PERIOD_CURRENT, bar_open, false);
+         if(m1_end >= 0 && m1_start >= m1_end)
+         {
+            int m1_cnt = MathMin(300, m1_start - m1_end + 1);
+            MqlRates m1r[];
+            ArraySetAsSeries(m1r, false);
+            int got = CopyRates(_Symbol, PERIOD_CURRENT, m1_end, m1_cnt, m1r);
+            double f_open = 0.0, f_high = -1e18, f_low = 1e18, f_close = 0.0;
+            bool any_m1 = false;
+            for(int j = 0; j < got; j++)
+            {
+               if(m1r[j].time < bar_open || m1r[j].time > sig_time) continue;
+               if(!any_m1) { f_open = m1r[j].open; any_m1 = true; }
+               if(m1r[j].high > f_high) f_high = m1r[j].high;
+               if(m1r[j].low  < f_low)  f_low  = m1r[j].low;
+               f_close = m1r[j].close;
+            }
+            if(any_m1 && f_close > 0.0)
+            {
+               all_rates[li].open = f_open; all_rates[li].high = f_high;
+               all_rates[li].low  = f_low;  all_rates[li].close = f_close;
+               rebuilt = true;
+            }
+         }
+         if(!rebuilt && sig_close > 0.0)
+         {
+            all_rates[li].close = sig_close;
+            all_rates[li].high  = MathMax(all_rates[li].open, sig_close);
+            all_rates[li].low   = MathMin(all_rates[li].open, sig_close);
+         }
+      }
+   }
+   // Compute exact Pine-parity Auto Gann / Fib Speed Resistance Fan
+   GannComputeFanForRates(all_rates, copied, out_res);
+   double last_close = all_rates[copied - 1].close;
+   // Panel Header: TF pill + Close + Wave Label + 1x1 Status Badge
+   SS_FillRect(raw, W, H, stride, bx + 8, by + 5, 40, 19, 36, 54, 76);
+   SS_DrawRectBorder(raw, W, H, stride, bx + 8, by + 5, 40, 19, 76, 134, 192);
+   SS_DrawText(raw, W, H, stride, bx + 14, by + 11, tf_name, 1, 224, 240, 255);
+   SS_DrawText(raw, W, H, stride, bx + 56, by + 11, "C:" + DoubleToString(last_close, _Digits), 1, 214, 224, 236);
+   uchar wr = (uchar)(out_res.draw_bull && out_res.draw_bear ? 168 : (out_res.draw_bull ? 76 : 255));
+   uchar wg = (uchar)(out_res.draw_bull && out_res.draw_bear ? 186 : (out_res.draw_bull ? 214 : 112));
+   uchar wb = (uchar)(out_res.draw_bull && out_res.draw_bear ? 255 : (out_res.draw_bull ? 154 : 122));
+   SS_DrawText(raw, W, H, stride, bx + 162, by + 11, out_res.wave_lbl, 1, wr, wg, wb);
+   string st_txt = !out_res.has_1x1 ? "NO FAN" : (out_res.above_1x1 ? "ABV 1x1" : "BLW 1x1");
+   bool st_ag = out_res.has_1x1 && has_dir && ((is_bull && !out_res.above_1x1) || (!is_bull && out_res.above_1x1));
+   bool st_wi = out_res.has_1x1 && has_dir && ((is_bull &&  out_res.above_1x1) || (!is_bull && !out_res.above_1x1));
+   int pw_pill = StringLen(st_txt) * 6 + 10;
+   int px_pill = bx + bw - pw_pill - 8;
+   SS_FillRect(raw, W, H, stride, px_pill, by + 6, pw_pill, 17,
+               (uchar)(st_ag ? 64 : (st_wi ? 22 : 42)),
+               (uchar)(st_ag ? 24 : (st_wi ? 58 : 48)),
+               (uchar)(st_ag ? 30 : (st_wi ? 48 : 58)));
+   SS_DrawRectBorder(raw, W, H, stride, px_pill, by + 6, pw_pill, 17,
+                     (uchar)(st_ag ? 235 : (st_wi ? 46 : 120)),
+                     (uchar)(st_ag ? 82  : (st_wi ? 196 : 140)),
+                     (uchar)(st_ag ? 96  : (st_wi ? 148 : 160)));
+   SS_DrawText(raw, W, H, stride, px_pill + 5, by + 11, st_txt, 1,
+               (uchar)(st_ag ? 255 : (st_wi ? 106 : 210)),
+               (uchar)(st_ag ? 132 : (st_wi ? 236 : 220)),
+               (uchar)(st_ag ? 142 : (st_wi ? 196 : 230)));
+   // Sub-header strip: exact 1x1 price + active Fan Zone + wave length
+   string sub_l = out_res.has_1x1
+                  ? StringFormat("1x1: %.*f   |   ZONE: %s   |   WAVE: %d BARS",
+                                 _Digits, out_res.main_1x1_now, out_res.zone_lbl, out_res.wave_bars)
+                  : "NO VALID GANN WAVE IN LOOKBACK";
+   SS_DrawText(raw, W, H, stride, bx + 10, by + 35, sub_l, 1, 168, 194, 222);
+   // Plot geometry
+   const int AXIS_W = 64;
+   const int TIME_H = 18;
+   int px0 = bx + 6;
+   int py0 = by + 52;
+   int pw  = bw - AXIS_W - 10;
+   int ph  = bh - 52 - TIME_H - 4;
+   int px1 = px0 + pw;
+   int py1 = py0 + ph;
+   // Frame visible wave cleanly from just before earliest active anchor P1 through SIG bar
+   int anchor_min_b = MathMax(0, copied - 120);
+   if(out_res.valid)
+   {
+      anchor_min_b = copied - 1;
+      if(out_res.draw_bull && out_res.u_b1 < anchor_min_b) anchor_min_b = out_res.u_b1;
+      if(out_res.draw_bear && out_res.d_b1 < anchor_min_b) anchor_min_b = out_res.d_b1;
+   }
+   int wave_span = MathMax(24, (copied - 1) - anchor_min_b);
+   int left_pad  = MathMax(6, wave_span / 14);
+   int vis_start = MathMax(0, anchor_min_b - left_pad);
+   int vis_bars  = copied - vis_start;
+   if(vis_bars < 10) { vis_start = MathMax(0, copied - 40); vis_bars = copied - vis_start; }
+   // Compute Y scale across visible bars + Anchor P1/P2
+   double pmin = 1e18, pmax = -1e18;
+   for(int i = vis_start; i < copied; i++)
+   {
+      if(all_rates[i].low  < pmin) pmin = all_rates[i].low;
+      if(all_rates[i].high > pmax) pmax = all_rates[i].high;
+   }
+   if(out_res.draw_bull)
+   {
+      if(out_res.u_p1 < pmin) pmin = out_res.u_p1;
+      if(out_res.u_p2 > pmax) pmax = out_res.u_p2;
+   }
+   if(out_res.draw_bear)
+   {
+      if(out_res.d_p1 > pmax) pmax = out_res.d_p1;
+      if(out_res.d_p2 < pmin) pmin = out_res.d_p2;
+   }
+   double pad = MathMax((pmax - pmin) * 0.10, _Point * 6.0);
+   pmin -= pad; pmax += pad;
+   double pspan = MathMax(pmax - pmin, _Point);
+   double bar_step = (double)(pw - 14) / (double)vis_bars;
+   // Horizontal price grid + right-axis labels
+   for(int g = 0; g <= 4; g++)
+   {
+      int gy = py0 + (int)((double)g * ph / 4.0);
+      double gp = pmax - (double)g * pspan / 4.0;
+      if(g > 0 && g < 4)
+         SS_DrawHLine(raw, W, H, stride, px0, px1, gy, true, 30, 39, 50);
+      SS_DrawText(raw, W, H, stride, px1 + 4, gy - 3, DoubleToString(gp, _Digits), 1, 134, 150, 168);
+   }
+   SS_DrawVLine(raw, W, H, stride, px1, py0, py1, false, 38, 49, 62);
+   // Vertical time grid + labels
+   for(int m = 0; m < 4; m++)
+   {
+      int bi = (m == 3) ? (vis_bars - 1) : (int)((double)m * (vis_bars - 1) / 3.0);
+      int vx = px0 + 6 + (int)((bi + 0.5) * bar_step);
+      if(m > 0 && m < 3)
+         SS_DrawVLine(raw, W, H, stride, vx, py0, py1, true, 26, 34, 44);
+      MqlDateTime bdt;
+      TimeToStruct(all_rates[vis_start + bi].time, bdt);
+      string tl = StringFormat("%02d.%02d %02d:%02d", bdt.mon, bdt.day, bdt.hour, bdt.min);
+      int tx = (m == 0) ? px0 : ((m == 3) ? (px1 - 66) : MathMax(px0, MathMin(px1 - 66, vx - 33)));
+      SS_DrawText(raw, W, H, stride, tx, py1 + 5, tl, 1, 122, 138, 156);
+   }
+   // Draw OHLC candlesticks (full candles <= 180 bars; crisp TradingView pixel-column OHLC bins > 180 bars!)
+   if(vis_bars <= 180)
+   {
+      int body_w = MathMax(1, MathMin(4, (int)(bar_step * 0.60)));
+      for(int i = 0; i < vis_bars; i++)
+      {
+         MqlRates rr = all_rates[vis_start + i];
+         int cx = px0 + 6 + (int)((i + 0.5) * bar_step);
+         int yh = MathMax(py0, MathMin(py1, py0 + (int)((pmax - rr.high)  / pspan * ph)));
+         int yl = MathMax(py0, MathMin(py1, py0 + (int)((pmax - rr.low)   / pspan * ph)));
+         int yo = MathMax(py0, MathMin(py1, py0 + (int)((pmax - rr.open)  / pspan * ph)));
+         int yc = MathMax(py0, MathMin(py1, py0 + (int)((pmax - rr.close) / pspan * ph)));
+         bool up = (rr.close >= rr.open);
+         uchar cr = (uchar)(up ? 34  : 215);
+         uchar cg = (uchar)(up ? 152 : 76);
+         uchar cb = (uchar)(up ? 140 : 84);
+         SS_DrawVLine(raw, W, H, stride, cx, yh, yl, false, cr, cg, cb);
+         int bt = MathMin(yo, yc), bb_y = MathMax(yo, yc);
+         SS_FillRect(raw, W, H, stride, cx - body_w / 2, bt, body_w, MathMax(1, bb_y - bt + 1), cr, cg, cb);
+      }
+   }
+   else
+   {
+      int n_cols = MathMax(1, pw - 14);
+      for(int col = 0; col < n_cols; col++)
+      {
+         int b_lo = vis_start + (int)((long)col * vis_bars / n_cols);
+         int b_hi = vis_start + (int)((long)(col + 1) * vis_bars / n_cols) - 1;
+         if(b_hi < b_lo) b_hi = b_lo;
+         if(b_hi >= copied) b_hi = copied - 1;
+         double ch = -1e18, cl = 1e18;
+         double co = all_rates[b_lo].open, cc = all_rates[b_hi].close;
+         for(int j = b_lo; j <= b_hi; j++)
+         {
+            if(all_rates[j].high > ch) ch = all_rates[j].high;
+            if(all_rates[j].low  < cl) cl = all_rates[j].low;
+         }
+         int cx = px0 + 6 + col;
+         int yh = MathMax(py0, MathMin(py1, py0 + (int)((pmax - ch) / pspan * ph)));
+         int yl = MathMax(py0, MathMin(py1, py0 + (int)((pmax - cl) / pspan * ph)));
+         bool up = (cc >= co);
+         SS_DrawVLine(raw, W, H, stride, cx, yh, yl, false,
+                      (uchar)(up ? 34 : 210), (uchar)(up ? 148 : 74), (uchar)(up ? 136 : 82));
+      }
+   }
+   // Draw Auto Gann / Fib Speed Resistance Fan Rays (on top of candles so angles pop clearly!)
+   if(out_res.draw_bull)
+      SS_DrawGannFanRaysOnPanel(raw, W, H, stride,
+                                out_res.u_b1, out_res.u_p1, out_res.u_b2, out_res.u_p2,
+                                vis_start, vis_bars, px0, py0, px1, py1, bar_step, pmin, pmax, true);
+   if(out_res.draw_bear)
+      SS_DrawGannFanRaysOnPanel(raw, W, H, stride,
+                                out_res.d_b1, out_res.d_p1, out_res.d_b2, out_res.d_p2,
+                                vis_start, vis_bars, px0, py0, px1, py1, bar_step, pmin, pmax, !out_res.draw_bull);
+   // Highlight right-edge SIGNAL bar + S1 entry price pill
+   int end_x = px0 + 6 + (int)((vis_bars - 0.5) * bar_step);
+   SS_DrawVLine(raw, W, H, stride, end_x, py0, py1, true, 78, 156, 238);
+   double entry_ref = (s1_px > 0.0 ? s1_px : last_close);
+   if(entry_ref > pmin && entry_ref < pmax)
+   {
+      int y_s1 = py0 + (int)((pmax - entry_ref) / pspan * ph);
+      uchar sr1 = (uchar)(has_dir ? (is_bull ? 0   : 238) : 88);
+      uchar sg1 = (uchar)(has_dir ? (is_bull ? 210 : 88)  : 156);
+      uchar sb1 = (uchar)(has_dir ? (is_bull ? 146 : 104) : 228);
+      SS_DrawHLine(raw, W, H, stride, px0, px1, y_s1, true, sr1, sg1, sb1);
+      string s1_lbl = DoubleToString(entry_ref, _Digits);
+      int t_bh = 15;
+      int t_bw = MathMin(AXIS_W - 2, StringLen(s1_lbl) * 6 + 8);
+      int t_top = MathMax(py0, MathMin(py1 - t_bh, y_s1 - t_bh / 2));
+      SS_FillRect(raw, W, H, stride, px1 + 1, t_top, t_bw, t_bh, sr1, sg1, sb1);
+      SS_DrawText(raw, W, H, stride, px1 + 4, t_top + 4, s1_lbl, 1, 14, 18, 24);
+   }
+   return out_res.valid;
+}
+void GannFanDeleteChartObjects()
+{
+   if(g_testing && !g_visual) return;
+   ObjectsDeleteAll(0, "GFAN_");
+}
+color GannRgbToColor(const uchar r, const uchar g, const uchar b)
+{
+   return (color)(((int)r) | (((int)g) << 8) | (((int)b) << 16));
+}
+void GannFanDrawSingleChartFan(const string prefix, const MqlRates &rates[], const int n,
+                               const int b1, const double p1, const int b2, const double p2)
+{
+   if(b2 <= b1 || b1 < 0 || b2 >= n || MathAbs(p2 - p1) <= 1e-12) return;
+   datetime t1 = rates[b1].time;
+   datetime t2 = rates[b2].time;
+   if(t2 <= t1) return;
+   double dy = p2 - p1;
+   color cMain = C'128,128,128';
+   color cDot  = C'41,98,255';
+   if(inp_gann_show_grid)
+   {
+      string h_nm = prefix + "AX_H";
+      if(ObjectCreate(0, h_nm, OBJ_TREND, 0, t1, p1, t2, p1))
+      {
+         ObjectSetInteger(0, h_nm, OBJPROP_COLOR, cMain);
+         ObjectSetInteger(0, h_nm, OBJPROP_WIDTH, 1);
+         ObjectSetInteger(0, h_nm, OBJPROP_RAY_RIGHT, true);
+         ObjectSetInteger(0, h_nm, OBJPROP_SELECTABLE, false);
+         ObjectSetInteger(0, h_nm, OBJPROP_BACK, true);
+      }
+      string v_nm = prefix + "AX_V";
+      if(ObjectCreate(0, v_nm, OBJ_VLINE, 0, t1, 0))
+      {
+         ObjectSetInteger(0, v_nm, OBJPROP_COLOR, cMain);
+         ObjectSetInteger(0, v_nm, OBJPROP_STYLE, STYLE_DOT);
+         ObjectSetInteger(0, v_nm, OBJPROP_WIDTH, 1);
+         ObjectSetInteger(0, v_nm, OBJPROP_SELECTABLE, false);
+         ObjectSetInteger(0, v_nm, OBJPROP_BACK, true);
+      }
+      string d1 = prefix + "P1", d2 = prefix + "P2";
+      if(ObjectCreate(0, d1, OBJ_TEXT, 0, t1, p1))
+      {
+         ObjectSetString(0, d1, OBJPROP_TEXT, "1");
+         ObjectSetInteger(0, d1, OBJPROP_COLOR, cDot);
+         ObjectSetInteger(0, d1, OBJPROP_FONTSIZE, 9);
+         ObjectSetInteger(0, d1, OBJPROP_SELECTABLE, false);
+      }
+      if(ObjectCreate(0, d2, OBJ_TEXT, 0, t2, p2))
+      {
+         ObjectSetString(0, d2, OBJPROP_TEXT, "0 (1x1)");
+         ObjectSetInteger(0, d2, OBJPROP_COLOR, cDot);
+         ObjectSetInteger(0, d2, OBJPROP_FONTSIZE, 9);
+         ObjectSetInteger(0, d2, OBJPROP_SELECTABLE, false);
+      }
+   }
+   // Central 0 / 1x1 Main Balance Line
+   string m_nm = prefix + "MAIN_1X1";
+   if(ObjectCreate(0, m_nm, OBJ_TREND, 0, t1, p1, t2, p2))
+   {
+      ObjectSetInteger(0, m_nm, OBJPROP_COLOR, cMain);
+      ObjectSetInteger(0, m_nm, OBJPROP_WIDTH, 2);
+      ObjectSetInteger(0, m_nm, OBJPROP_RAY_RIGHT, true);
+      ObjectSetInteger(0, m_nm, OBJPROP_SELECTABLE, false);
+      ObjectSetInteger(0, m_nm, OBJPROP_BACK, true);
+   }
+   double lv[]; uchar lr[], lg[], lb_c[]; string stags[];
+   int nLv = GannBuildPresetLevels(lv, lr, lg, lb_c, stags);
+   for(int i = 0; i < nLv; i++)
+   {
+      double r = lv[i];
+      if(r <= 0.0 || r >= 1.0) continue;
+      color col = GannRgbToColor(lr[i], lg[i], lb_c[i]);
+      if(inp_gann_show_upper)
+      {
+         string unm = prefix + "U_" + IntegerToString(i);
+         double yU = p1 + dy / (1.0 - r);
+         if(ObjectCreate(0, unm, OBJ_TREND, 0, t1, p1, t2, yU))
+         {
+            ObjectSetInteger(0, unm, OBJPROP_COLOR, col);
+            ObjectSetInteger(0, unm, OBJPROP_WIDTH, 1);
+            ObjectSetInteger(0, unm, OBJPROP_RAY_RIGHT, true);
+            ObjectSetInteger(0, unm, OBJPROP_SELECTABLE, false);
+            ObjectSetInteger(0, unm, OBJPROP_BACK, true);
+         }
+         string ul = prefix + "UL_" + IntegerToString(i);
+         datetime tTop = t1 + (datetime)MathRound((1.0 - r) * (double)(t2 - t1));
+         if(ObjectCreate(0, ul, OBJ_TEXT, 0, tTop, p2))
+         {
+            ObjectSetString(0, ul, OBJPROP_TEXT, GannAngleLabel(r, true));
+            ObjectSetInteger(0, ul, OBJPROP_COLOR, col);
+            ObjectSetInteger(0, ul, OBJPROP_FONTSIZE, 8);
+            ObjectSetInteger(0, ul, OBJPROP_SELECTABLE, false);
+         }
+      }
+      if(inp_gann_show_lower)
+      {
+         string lnm = prefix + "L_" + IntegerToString(i);
+         double yL = p2 - r * dy;
+         if(ObjectCreate(0, lnm, OBJ_TREND, 0, t1, p1, t2, yL))
+         {
+            ObjectSetInteger(0, lnm, OBJPROP_COLOR, col);
+            ObjectSetInteger(0, lnm, OBJPROP_WIDTH, 1);
+            ObjectSetInteger(0, lnm, OBJPROP_RAY_RIGHT, true);
+            ObjectSetInteger(0, lnm, OBJPROP_SELECTABLE, false);
+            ObjectSetInteger(0, lnm, OBJPROP_BACK, true);
+         }
+         string ll = prefix + "LL_" + IntegerToString(i);
+         if(ObjectCreate(0, ll, OBJ_TEXT, 0, t2, yL))
+         {
+            ObjectSetString(0, ll, OBJPROP_TEXT, GannAngleLabel(r, false));
+            ObjectSetInteger(0, ll, OBJPROP_COLOR, col);
+            ObjectSetInteger(0, ll, OBJPROP_FONTSIZE, 8);
+            ObjectSetInteger(0, ll, OBJPROP_SELECTABLE, false);
+         }
+      }
+   }
+}
+void GannFanUpdateChartOverlay()
+{
+   if(!inp_gann_enable || !inp_gann_draw_on_chart) return;
+   if(!TVVisualShouldDraw()) return;
+   int req = MathMin(4800, MathMax(60, inp_gann_lookback_bars) + 60);
+   MqlRates rates[];
+   ArraySetAsSeries(rates, false);
+   int n = CopyRates(_Symbol, PERIOD_CURRENT, 0, req, rates);
+   if(n < 25) return;
+   SGannFanResult res;
+   GannComputeFanForRates(rates, n, res);
+   GannFanDeleteChartObjects();
+   if(!res.valid) return;
+   if(res.draw_bull)
+      GannFanDrawSingleChartFan("GFAN_B_", rates, n, res.u_b1, res.u_p1, res.u_b2, res.u_p2);
+   if(res.draw_bear)
+      GannFanDrawSingleChartFan("GFAN_S_", rates, n, res.d_b1, res.d_p1, res.d_b2, res.d_p2);
+}
 bool SS_RenderStopMtfEmaPng(const string rel_path, const bool copy_common,
                             const int setup_id, const bool has_dir,
                             const bool is_bull, const int step,
@@ -51183,7 +52239,7 @@ bool SS_RenderStopMtfEmaPng(const string rel_path, const bool copy_common,
    out_w = 0; out_h = 0; out_bytes = 0;
    saved_local = false; saved_common = false;
    const int W = 1600;
-   const int H = 2770;
+   const int H = (inp_gann_enable ? 3690 : 2770);
    const int stride = 1 + W * 3;
    uchar raw[];
    if(ArrayResize(raw, stride * H) != stride * H) return false;
@@ -51588,6 +52644,75 @@ bool SS_RenderStopMtfEmaPng(const string rel_path, const bool copy_common,
                               (h4_comp  > 0.0 ? DoubleToString(h4_comp,  2) : "--"),
                               m1_bbw_pct);
    SS_DrawText(raw, W, H, stride, MARGIN + 14, MAC_Y + 28, mac2, 1, 172, 194, 216);
+   // =========================================================================
+   // SECTION 7: AUTO GANN / FIB SPEED RESISTANCE FAN AT SIGNAL (M1..H4)
+   // =========================================================================
+   if(inp_gann_enable && H >= 3690)
+   {
+      const int GANN_BAR_Y  = 2766;
+      const int GANN_GRID_Y = 2796;
+      const int GANN_CARD_H = 400;
+      SS_FillRect(raw, W, H, stride, MARGIN, GANN_BAR_Y, TBL_W, BAR_H, 23, 31, 42);
+      SS_DrawRectBorder(raw, W, H, stride, MARGIN, GANN_BAR_Y, TBL_W, BAR_H, 48, 62, 78);
+      SS_FillRect(raw, W, H, stride, MARGIN, GANN_BAR_Y, 4, BAR_H, 41, 98, 255);
+      string g_hdr = StringFormat("AUTO GANN / FIB SPEED RESISTANCE FAN AT SIGNAL (%s):  %s  |  %s  |  %s  |  LB=%d",
+                                  (has_sig_snap ? TimeToString(sig_time, TIME_DATE | TIME_SECONDS) : TimeToString(stop_time, TIME_DATE | TIME_SECONDS)),
+                                  GannShortMethodName(), GannShortPresetName(), GannShortDirName(), inp_gann_lookback_bars);
+      SS_DrawText(raw, W, H, stride, MARGIN + 12, GANN_BAR_Y + 7, g_hdr, 1, 224, 236, 248);
+      SGannFanResult gres[6];
+      int abv_cnt = 0, agn_cnt = 0, vld_cnt = 0;
+      for(int k = 0; k < 6; k++)
+      {
+         int row = k / 3;
+         int col = k % 3;
+         int gx = MARGIN + col * (CARD_W + GAP);
+         int gy = GANN_GRID_Y + row * (GANN_CARD_H + GAP);
+         SS_DrawGannFanTfPanel(raw, W, H, stride, tfs[k], tf_names[k],
+                               gx, gy, CARD_W, GANN_CARD_H,
+                               has_dir, is_bull, s1_px, sig_time, has_sig_snap, sig_close,
+                               gres[k]);
+         if(gres[k].has_1x1)
+         {
+            vld_cnt++;
+            if(gres[k].above_1x1) abv_cnt++;
+            if(has_dir && ((is_bull && !gres[k].above_1x1) || (!is_bull && gres[k].above_1x1))) agn_cnt++;
+         }
+      }
+      // Gann Fan MTF Summary Bar (Y = 3616..3672)
+      const int GSUM_Y = 3616;
+      const int GSUM_H = 56;
+      SS_FillRect(raw, W, H, stride, MARGIN, GSUM_Y, TBL_W, GSUM_H, 21, 28, 38);
+      SS_DrawRectBorder(raw, W, H, stride, MARGIN, GSUM_Y, TBL_W, GSUM_H, 52, 66, 82);
+      SS_FillRect(raw, W, H, stride, MARGIN, GSUM_Y, 4, GSUM_H, 41, 98, 255);
+      string gs1 = "GANN FAN SUMMARY (M1-M15):  ";
+      string gs2 = "GANN FAN SUMMARY (M30-H4):  ";
+      for(int k = 0; k < 3; k++)
+      {
+         string tok = gres[k].has_1x1
+                      ? StringFormat("%s: %s %s (%s) =%.*f", tf_names[k],
+                                     (gres[k].primary_is_bull ? "BULL" : "BEAR"),
+                                     (gres[k].above_1x1 ? "ABV-1x1" : "BLW-1x1"),
+                                     gres[k].zone_lbl, _Digits, gres[k].main_1x1_now)
+                      : StringFormat("%s: N/A", tf_names[k]);
+         gs1 += tok + (k < 2 ? "   |   " : "");
+      }
+      for(int k = 3; k < 6; k++)
+      {
+         string tok = gres[k].has_1x1
+                      ? StringFormat("%s: %s %s (%s) =%.*f", tf_names[k],
+                                     (gres[k].primary_is_bull ? "BULL" : "BEAR"),
+                                     (gres[k].above_1x1 ? "ABV-1x1" : "BLW-1x1"),
+                                     gres[k].zone_lbl, _Digits, gres[k].main_1x1_now)
+                      : StringFormat("%s: N/A", tf_names[k]);
+         gs2 += tok + (k < 5 ? "   |   " : "");
+      }
+      gs2 += StringFormat("   ||   ABV 1x1: %d/%d  |  AGAINST: %d/%d", abv_cnt, vld_cnt, agn_cnt, vld_cnt);
+      SS_DrawText(raw, W, H, stride, MARGIN + 14, GSUM_Y + 10, gs1, 1, 196, 218, 240);
+      SS_DrawText(raw, W, H, stride, MARGIN + 14, GSUM_Y + 32, gs2, 1,
+                  (uchar)(agn_cnt >= 4 ? 255 : 196),
+                  (uchar)(agn_cnt >= 4 ? 132 : 218),
+                  (uchar)(agn_cnt >= 4 ? 120 : 240));
+   }
    uchar png_bytes[];
    if(!SS_BuildPngBytes(W, H, raw, png_bytes)) return false;
    if(!SS_SavePngBytesToFiles(rel_path, png_bytes, copy_common, saved_local, saved_common, out_bytes))
