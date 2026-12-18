@@ -12934,6 +12934,8 @@ int                  g_stop_shot_seq = 0;
 bool                 g_setup_win_shot_taken[MAX_SETUPS];
 int                  g_win_shot_seq = 0;
 int                  g_win_shot_elig_cnt = 0;
+int                  g_win_shot_elig_long = 0;
+int                  g_win_shot_elig_short = 0;
 struct SPendingStopShot
 {
    string src_rel_path;   // Local/Agent MQL5\Files\ path passed to ChartScreenShot
@@ -44828,18 +44830,19 @@ int OnInit()
    ArrayInitialize(g_setup_win_shot_taken, false);
    g_win_shot_seq = 0;
    g_win_shot_elig_cnt = 0;
+   g_win_shot_elig_long = 0;
+   g_win_shot_elig_short = 0;
    if(inp_screenshot_on_stop && !MQLInfoInteger(MQL_OPTIMIZATION))
    {
       string ss_folder_disp = (inp_stop_screenshot_folder == "" ? "<root>" : inp_stop_screenshot_folder);
-      Print("STOP_SCREENSHOT|Enabled=YES|Mode=PURE_MQL5_SIGNAL_DIAG_PNG(ZERO_DLL)|Target=SIGNAL+DIV+BB+MTF_RSI+ATR+ADX|StopEmaMtf=",
-            (inp_stop_ema_mtf_screenshot ? "YES(30/50/100/200)" : "NO"),
-            "|Folder=", ss_folder_disp, "|CopyToCommon=", (inp_stop_screenshot_copy_common ? "YES" : "NO"));
+      Print("STOP_SCREENSHOT|Enabled=YES|Mode=PURE_MQL5_UNIFIED_SIGNAL_DIAG(ZERO_DLL)|Subfolders=LONG+SHORT|Folder=",
+            ss_folder_disp, "|CopyToCommon=", (inp_stop_screenshot_copy_common ? "YES" : "NO"));
    }
    if(inp_win_screenshot_enable && !MQLInfoInteger(MQL_OPTIMIZATION))
    {
       string ws_folder_disp = (inp_win_screenshot_folder == "" ? "<root>" : inp_win_screenshot_folder);
-      Print("WIN_SCREENSHOT|Enabled=YES|EveryN=", MathMax(1, inp_win_screenshot_every_n),
-            "|MaxStep=", inp_win_screenshot_max_step, "|Folder=", ws_folder_disp,
+      Print("WIN_SCREENSHOT|Enabled=YES|EveryNPerSide=", MathMax(1, inp_win_screenshot_every_n),
+            "|MaxStep=", inp_win_screenshot_max_step, "|Subfolders=LONG+SHORT|Folder=", ws_folder_disp,
             "|CopyToCommon=", (inp_stop_screenshot_copy_common ? "YES" : "NO"));
    }
    for(int p=0;p<4;p++) g_profile_stats[p].Reset();
@@ -51697,12 +51700,17 @@ bool CaptureStopScreenshotInternal(const int setup_id, const bool has_dir,
    StringTrimLeft(raw_folder);
    StringTrimRight(raw_folder);
    string folder = (raw_folder == "") ? "" : SanitizeFileToken(raw_folder);
+   string dir_sub = has_dir ? (is_bull ? "LONG" : "SHORT") : "ALL";
+   string target_dir = (folder != "") ? (folder + "\\" + dir_sub) : dir_sub;
    if(folder != "")
    {
       FolderCreate(folder);
       if(inp_stop_screenshot_copy_common)
          FolderCreate(folder, FILE_COMMON);
    }
+   FolderCreate(target_dir);
+   if(inp_stop_screenshot_copy_common)
+      FolderCreate(target_dir, FILE_COMMON);
    // Resolve setup signal timestamp & divergence scale for filename & Signal-moment snapshot
    datetime snap_sig_time = 0;
    string   scale_tok = "";
@@ -51737,7 +51745,7 @@ bool CaptureStopScreenshotInternal(const int setup_id, const bool has_dir,
                                  sym_tok, tf_tok,
                                  dt.year, dt.mon, dt.day, dt.hour, dt.min, dt.sec,
                                  setup_id, side_tok, rsn_tok, g_stop_shot_seq);
-   string rel_path = (folder != "") ? (folder + "\\" + fname) : fname;
+   string rel_path = target_dir + "\\" + fname;
    if(!g_testing || g_visual)
    {
       if(inp_show_stats_table)
@@ -51898,19 +51906,27 @@ void CaptureWinScreenshotForSetup(const int idx, const string reason,
    if(inp_win_screenshot_max_step > 0 && max_st > inp_win_screenshot_max_step) return;
    g_setup_win_shot_taken[idx] = true;
    g_win_shot_elig_cnt++;
+   int side_elig = 0;
+   if(g_setups[idx].is_bullish) { g_win_shot_elig_long++;  side_elig = g_win_shot_elig_long; }
+   else                         { g_win_shot_elig_short++; side_elig = g_win_shot_elig_short; }
    int every_n = MathMax(1, inp_win_screenshot_every_n);
-   // Always capture the 1st clean win immediately, then every Nth eligible win
-   if(g_win_shot_elig_cnt != 1 && (g_win_shot_elig_cnt % every_n) != 0) return;
+   // Always capture the 1st clean win per side (LONG and SHORT), then every Nth eligible win per side
+   if(side_elig != 1 && (side_elig % every_n) != 0) return;
    string raw_folder = inp_win_screenshot_folder;
    StringTrimLeft(raw_folder);
    StringTrimRight(raw_folder);
    string folder = (raw_folder == "") ? "" : SanitizeFileToken(raw_folder);
+   string dir_sub = g_setups[idx].is_bullish ? "LONG" : "SHORT";
+   string target_dir = (folder != "") ? (folder + "\\" + dir_sub) : dir_sub;
    if(folder != "")
    {
       FolderCreate(folder);
       if(inp_stop_screenshot_copy_common)
          FolderCreate(folder, FILE_COMMON);
    }
+   FolderCreate(target_dir);
+   if(inp_stop_screenshot_copy_common)
+      FolderCreate(target_dir, FILE_COMMON);
    int setup_id = g_setups[idx].setup_id;
    datetime snap_sig_time = (g_setups[idx].signal_time > 0) ? g_setups[idx].signal_time : g_setups[idx].step_times[0];
    string scale_tok = (g_setups[idx].div_valid && g_setups[idx].div_scale >= 0)
@@ -51926,7 +51942,7 @@ void CaptureWinScreenshotForSetup(const int idx, const string reason,
                                sym_tok, tf_tok,
                                dt.year, dt.mon, dt.day, dt.hour, dt.min, dt.sec,
                                setup_id, side_tok, scale_tok, rsn_tok, g_win_shot_seq);
-   string rel_path = (folder != "") ? (folder + "\\" + fname) : fname;
+   string rel_path = target_dir + "\\" + fname;
    int rw = 0, rh = 0;
    ulong rbytes = 0;
    bool rloc = false, rcom = false;
@@ -51937,8 +51953,8 @@ void CaptureWinScreenshotForSetup(const int idx, const string reason,
                              rw, rh, rbytes, rloc, rcom, true))
    {
       Print("WIN_SCREENSHOT_SAVED|Mode=PURE_MQL5_UNIFIED_SIGNAL_DIAG|Setup=", setup_id,
-            "|Side=", side_tok, "|Scale=", scale_tok,
-            "|Step=", g_setups[idx].current_step, "|WinSample=#", g_win_shot_elig_cnt,
+            "|Side=", side_tok, "|Dir=", dir_sub, "|Scale=", scale_tok,
+            "|Step=", g_setups[idx].current_step, "|SideWinSample=#", side_elig,
             "|PnL=+", DoubleToString(pnl, 2),
             "|File=", rel_path,
             "|Local=", (rloc ? "OK" : "NO"), "|Common=", (rcom ? "OK" : "NO"),
