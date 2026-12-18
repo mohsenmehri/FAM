@@ -17868,11 +17868,24 @@ double NormalizeBrokerLot(double lot)
    if(max_lot > 0.0) lot = MathMin(max_lot, lot);
    return NormalizeDouble(lot, 8);
 }
-// Account-currency value of a 1.0 price move on 1.0 standard lot (prefer loss tick value).
+// Account-currency value of a 1.0 price move on 1.0 standard lot.
+// Uses MT5's native OrderCalcProfit() first so broker SYMBOL_TRADE_TICK_VALUE
+// mismatches (e.g. 10x discrepancy on 2/3-digit XAUUSD) can never mis-size lots or stops.
 double ReferenceValuePerPriceUnit()
 {
+   double ref_px = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+   if(ref_px <= 0.0) ref_px = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+   if(ref_px <= 0.0) ref_px = iClose(_Symbol, PERIOD_CURRENT, 1);
+   double pt = SymbolInfoDouble(_Symbol, SYMBOL_POINT);
+   double delta = MathMax(pt * 100.0, ref_px * 0.001);
+   if(delta <= 0.0) delta = 1.0;
+   double calc_profit = 0.0;
+   if(ref_px > 0.0 &&
+      OrderCalcProfit(ORDER_TYPE_BUY, _Symbol, 1.0, ref_px, ref_px + delta, calc_profit) &&
+      ReferenceValid(calc_profit) && calc_profit > 0.0)
+      return calc_profit / delta;
    double tick_size = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
-   if(tick_size <= 0.0) tick_size = SymbolInfoDouble(_Symbol, SYMBOL_POINT);
+   if(tick_size <= 0.0) tick_size = pt;
    double tick_val = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_VALUE_LOSS);
    if(tick_val <= 0.0) tick_val = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_VALUE);
    if(tick_size <= 0.0 || tick_val <= 0.0) return 0.0;
@@ -17967,7 +17980,7 @@ double ReferenceGetEffectiveAccountStopDollars()
       if(s > 0.0) active_stop_sum += s;
    }
    if(active_stop_sum <= 0.0) return inp_account_stop_dollars;
-   return MathMax(inp_account_stop_dollars, active_stop_sum * 1.05);
+   return MathMax(inp_account_stop_dollars, active_stop_sum * 1.20);
 }
 void PO_GetSessionNameAndId(datetime t, string &session_name, int &session_id)
 {
@@ -43494,37 +43507,96 @@ void ManageReferenceSetup(const int idx)
       return;
    }
    UpdateDrawdown(idx);
-   // Basket stop for reference setups: when inp_use_atr_basket_stop is true, use
-   // this setup's structural ATR stop (K*D beyond Step 5); otherwise fall back to
-   // inp_reference_emergency_stop_dollars (>0) or inp_max_loss_dollars (default 300).
-   double ref_dollar_stop = ReferenceGetSetupDollarStop(idx);
-   if(ref_dollar_stop > 0.0)
+   // Basket stop for reference setups:
+   // - When inp_use_atr_basket_stop is true: trigger structurally at price
+   //   L5 - sign * inp_atr_stop_beyond_step5_mult * ATRDistance so Steps 1..5 ALWAYS
+   //   complete without premature mid-ladder cutoffs (optional inp_atr_stop_max_dollars
+   //   still enforces an explicit dollar ceiling when > 0).
+   // - Otherwise: classic fixed dollar stop (inp_reference_emergency_stop_dollars or inp_max_loss_dollars).
+   if(inp_use_atr_basket_stop)
    {
-      double floating_net = 0.0;
-      string stop_comment = BuildComment(g_setups[idx].setup_id);
-      for(int i = 0; i < PositionsTotal(); i++)
+      double stop_px = g_setups[idx].setup_atr_stop_price;
+      if(stop_px <= 0.0 && g_setups[idx].stop_levels[4] > 0.0 && g_setups[idx].atr_distance > 0.0)
       {
-         ulong ticket = PositionGetTicket(i);
-         if(ticket == 0 || !PositionSelectByTicket(ticket)) continue;
-         if(PositionGetString(POSITION_SYMBOL) != _Symbol ||
-            PositionGetInteger(POSITION_MAGIC) != (long)inp_magic_number ||
-            PositionGetString(POSITION_COMMENT) != stop_comment) continue;
-         floating_net += PositionGetDouble(POSITION_PROFIT) + PositionGetDouble(POSITION_SWAP);
+         double sgn = g_setups[idx].is_bullish ? 1.0 : -1.0;
+         stop_px = ReferenceRoundToTick(
+            g_setups[idx].stop_levels[4] - sgn * MathMax(0.0, inp_atr_stop_beyond_step5_mult) * g_setups[idx].atr_distance);
+         g_setups[idx].setup_atr_stop_price = stop_px;
       }
-      double stop_open_costs = 0.0, stop_close_cost = 0.0, stop_swap = 0.0, stop_volume = 0.0;
-      int stop_positions = 0;
-      if(GetNetBasketCostData(idx, stop_open_costs, stop_close_cost, stop_swap,
-                              stop_volume, stop_positions))
-         floating_net += stop_open_costs;
-      if(floating_net <= -ref_dollar_stop)
+      double cur_bid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+      double cur_ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+      bool atr_price_hit = (stop_px > 0.0) &&
+                           (g_setups[idx].is_bullish ? (cur_bid > 0.0 && cur_bid <= stop_px)
+                                                     : (cur_ask > 0.0 && cur_ask >= stop_px));
+      if(atr_price_hit)
       {
          Print("DIVERGENCE_TXT_DOLLAR_STOP|Setup=",g_setups[idx].setup_id,
-               "|Mode=",(inp_use_atr_basket_stop ? "ATR_STEP5" : "FIXED_USD"),
-               "|Step=",g_setups[idx].current_step,
-               "|Net=",DoubleToString(floating_net,2),
-               "|Limit=",DoubleToString(ref_dollar_stop,2));
+               "|Mode=ATR_STEP5_PRICE|Step=",g_setups[idx].current_step,
+               "|Price=",DoubleToString(g_setups[idx].is_bullish ? cur_bid : cur_ask, _Digits),
+               "|StopPrice=",DoubleToString(stop_px, _Digits),
+               "|EstLimitUSD=",DoubleToString(ReferenceGetSetupDollarStop(idx), 2));
          CloseSetupWithReason(idx, "SL_DOLLAR");
          return;
+      }
+      if(inp_atr_stop_max_dollars > 0.0)
+      {
+         double floating_net = 0.0;
+         string stop_comment = BuildComment(g_setups[idx].setup_id);
+         for(int i = 0; i < PositionsTotal(); i++)
+         {
+            ulong ticket = PositionGetTicket(i);
+            if(ticket == 0 || !PositionSelectByTicket(ticket)) continue;
+            if(PositionGetString(POSITION_SYMBOL) != _Symbol ||
+               PositionGetInteger(POSITION_MAGIC) != (long)inp_magic_number ||
+               PositionGetString(POSITION_COMMENT) != stop_comment) continue;
+            floating_net += PositionGetDouble(POSITION_PROFIT) + PositionGetDouble(POSITION_SWAP);
+         }
+         double stop_open_costs = 0.0, stop_close_cost = 0.0, stop_swap = 0.0, stop_volume = 0.0;
+         int stop_positions = 0;
+         if(GetNetBasketCostData(idx, stop_open_costs, stop_close_cost, stop_swap,
+                                 stop_volume, stop_positions))
+            floating_net += stop_open_costs;
+         if(floating_net <= -inp_atr_stop_max_dollars)
+         {
+            Print("DIVERGENCE_TXT_DOLLAR_STOP|Setup=",g_setups[idx].setup_id,
+                  "|Mode=ATR_MAX_CAP_USD|Step=",g_setups[idx].current_step,
+                  "|Net=",DoubleToString(floating_net,2),
+                  "|Limit=",DoubleToString(inp_atr_stop_max_dollars,2));
+            CloseSetupWithReason(idx, "SL_DOLLAR");
+            return;
+         }
+      }
+   }
+   else
+   {
+      double ref_dollar_stop = ReferenceGetSetupDollarStop(idx);
+      if(ref_dollar_stop > 0.0)
+      {
+         double floating_net = 0.0;
+         string stop_comment = BuildComment(g_setups[idx].setup_id);
+         for(int i = 0; i < PositionsTotal(); i++)
+         {
+            ulong ticket = PositionGetTicket(i);
+            if(ticket == 0 || !PositionSelectByTicket(ticket)) continue;
+            if(PositionGetString(POSITION_SYMBOL) != _Symbol ||
+               PositionGetInteger(POSITION_MAGIC) != (long)inp_magic_number ||
+               PositionGetString(POSITION_COMMENT) != stop_comment) continue;
+            floating_net += PositionGetDouble(POSITION_PROFIT) + PositionGetDouble(POSITION_SWAP);
+         }
+         double stop_open_costs = 0.0, stop_close_cost = 0.0, stop_swap = 0.0, stop_volume = 0.0;
+         int stop_positions = 0;
+         if(GetNetBasketCostData(idx, stop_open_costs, stop_close_cost, stop_swap,
+                                 stop_volume, stop_positions))
+            floating_net += stop_open_costs;
+         if(floating_net <= -ref_dollar_stop)
+         {
+            Print("DIVERGENCE_TXT_DOLLAR_STOP|Setup=",g_setups[idx].setup_id,
+                  "|Mode=FIXED_USD|Step=",g_setups[idx].current_step,
+                  "|Net=",DoubleToString(floating_net,2),
+                  "|Limit=",DoubleToString(ref_dollar_stop,2));
+            CloseSetupWithReason(idx, "SL_DOLLAR");
+            return;
+         }
       }
    }
    int step = g_setups[idx].current_step;
@@ -45148,8 +45220,9 @@ int OnInit()
       Print("DIVERGENCE_TXT_BROKER_SL|AtrMult=",DoubleToString(inp_broker_protection_sl_atr,2));
    if(inp_account_stop_dollars > 0.0)
       Print("ACCOUNT_STOP|Limit=",DoubleToString(inp_account_stop_dollars,2),"|Basis=ACCOUNT_EQUITY_MINUS_BALANCE");
-   Print("FIVE_STEP_UPGRADE|AtrStop=",(inp_use_atr_basket_stop ? "ON" : "OFF"),
+   Print("FIVE_STEP_UPGRADE|AtrStop=",(inp_use_atr_basket_stop ? "ON(PRICE_BEYOND_S5)" : "OFF"),
          "|BeyondS5=",DoubleToString(inp_atr_stop_beyond_step5_mult,2),"D",
+         "|ValPerUnit=",DoubleToString(ReferenceValuePerPriceUnit(),2),
          "|AtrLotSizing=",(inp_use_atr_risk_lot_sizing ? "ON" : "OFF"),
          "|RiskUSD=",DoubleToString(inp_atr_risk_per_setup_usd,2),
          "|MaxBaseLot=",DoubleToString(inp_atr_max_base_lot,2),
