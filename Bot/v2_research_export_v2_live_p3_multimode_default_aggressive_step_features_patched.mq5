@@ -50291,7 +50291,8 @@ bool SS_DrawStopEmaTfPanel(uchar &raw[], const int W, const int H, const int str
                            const int bx, const int by, const int bw, const int bh,
                            const bool has_dir, const bool is_bull,
                            const double s1_px, const double avg_px, const double sl_px,
-                           const datetime sig_time, SStopEmaTfSummary &summary,
+                           const datetime sig_time, const bool is_signal_snap, const double sig_close,
+                           SStopEmaTfSummary &summary,
                            const bool draw_bb, double &out_bbw_pct)
 {
    summary.Reset();
@@ -50305,16 +50306,71 @@ bool SS_DrawStopEmaTfPanel(uchar &raw[], const int W, const int H, const int str
    SS_DrawHLine(raw, W, H, stride, bx + 1, bx + bw - 2, by + 31, false, 40, 52, 66);
    SS_FillRect(raw, W, H, stride, bx + 1, by + 32, bw - 2, 18, 21, 27, 36);
    SS_DrawHLine(raw, W, H, stride, bx + 1, bx + bw - 2, by + 50, false, 36, 46, 60);
-   // Fetch up to 470 chronological bars ending at STOP moment (shift 0)
+   // Fetch up to 470 chronological bars rewound to exact SIGNAL moment (zero look-ahead!)
    const int VIS_BARS = 70;
    const int REQ_BARS = 470;
+   int start_sh = 0;
+   if(is_signal_snap && sig_time > 0)
+   {
+      int sh = iBarShift(_Symbol, tf, sig_time, false);
+      if(sh >= 0) start_sh = sh;
+   }
    MqlRates all_rates[];
    ArraySetAsSeries(all_rates, false);
-   int copied = CopyRates(_Symbol, tf, 0, REQ_BARS, all_rates);
+   int copied = CopyRates(_Symbol, tf, start_sh, REQ_BARS, all_rates);
+   if(copied < 10 && start_sh > 0)
+      copied = CopyRates(_Symbol, tf, 0, REQ_BARS, all_rates);
    if(copied < 10)
    {
       SS_DrawText(raw, W, H, stride, bx + 10, by + 10, tf_name + "  |  INSUFFICIENT HISTORY", 1, 255, 160, 120);
       return false;
+   }
+   // Zero-look-ahead forming bar reconstruction for higher TFs at exact sig_time:
+   // Replaces the rightmost bar's future post-signal OHLC with exact M1 OHLC up to sig_time
+   // so every TF (M1..H4) closes at the EXACT same signal price with zero future leakage!
+   if(is_signal_snap && sig_time > 0)
+   {
+      int li = copied - 1;
+      int tf_sec  = PeriodSeconds(tf);
+      int cur_sec = PeriodSeconds(PERIOD_CURRENT);
+      datetime bar_open = all_rates[li].time;
+      if(tf_sec > cur_sec && bar_open <= sig_time && (sig_time + cur_sec) < (bar_open + tf_sec))
+      {
+         bool rebuilt = false;
+         int m1_end   = iBarShift(_Symbol, PERIOD_CURRENT, sig_time, false);
+         int m1_start = iBarShift(_Symbol, PERIOD_CURRENT, bar_open, false);
+         if(m1_end >= 0 && m1_start >= m1_end)
+         {
+            int m1_cnt = MathMin(300, m1_start - m1_end + 1);
+            MqlRates m1r[];
+            ArraySetAsSeries(m1r, false);
+            int got = CopyRates(_Symbol, PERIOD_CURRENT, m1_end, m1_cnt, m1r);
+            double f_open = 0.0, f_high = -1e18, f_low = 1e18, f_close = 0.0;
+            bool any_m1 = false;
+            for(int j = 0; j < got; j++)
+            {
+               if(m1r[j].time < bar_open || m1r[j].time > sig_time) continue;
+               if(!any_m1) { f_open = m1r[j].open; any_m1 = true; }
+               if(m1r[j].high > f_high) f_high = m1r[j].high;
+               if(m1r[j].low  < f_low)  f_low  = m1r[j].low;
+               f_close = m1r[j].close;
+            }
+            if(any_m1 && f_close > 0.0)
+            {
+               all_rates[li].open  = f_open;
+               all_rates[li].high  = f_high;
+               all_rates[li].low   = f_low;
+               all_rates[li].close = f_close;
+               rebuilt = true;
+            }
+         }
+         if(!rebuilt && sig_close > 0.0)
+         {
+            all_rates[li].close = sig_close;
+            all_rates[li].high  = MathMax(all_rates[li].open, sig_close);
+            all_rates[li].low   = MathMin(all_rates[li].open, sig_close);
+         }
+      }
    }
    int nbars = MathMin(VIS_BARS, copied);
    int start_idx = copied - nbars;
@@ -50474,10 +50530,10 @@ bool SS_DrawStopEmaTfPanel(uchar &raw[], const int W, const int H, const int str
          }
       }
    }
-   if(sl_px > 0.0 && sl_px >= c_min - c_span * 0.8 && sl_px <= c_max + c_span * 0.8)
+   if(s1_px > 0.0 && s1_px >= c_min - c_span * 0.6 && s1_px <= c_max + c_span * 0.6)
    {
-      if(sl_px < pmin) pmin = sl_px;
-      if(sl_px > pmax) pmax = sl_px;
+      if(s1_px < pmin) pmin = s1_px;
+      if(s1_px > pmax) pmax = s1_px;
    }
    double pad = MathMax((pmax - pmin) * 0.09, _Point * 5.0);
    pmin -= pad;
@@ -50505,48 +50561,37 @@ bool SS_DrawStopEmaTfPanel(uchar &raw[], const int W, const int H, const int str
       string tl = StringFormat("%02d.%02d %02d:%02d", bdt.mon, bdt.day, bdt.hour, bdt.min);
       SS_DrawText(raw, W, H, stride, MathMax(px0, MathMin(px1 - 66, vx - 30)), py1 + 5, tl, 1, 122, 138, 156);
    }
-   // Highlight original Signal time (blue dashed) if inside this TF window
-   if(sig_time > 0 && sig_time >= all_rates[start_idx].time)
+   // Highlight right-edge SIGNAL bar (bright blue-cyan dashed vertical line)
+   int end_x = px0 + 6 + (int)((nbars - 0.5) * bar_step);
+   SS_DrawVLine(raw, W, H, stride, end_x, py0, py1, true, 78, 156, 238);
+   SS_DrawText(raw, W, H, stride, MathMax(px0 + 2, end_x - 21), py0 + 3, "SIG", 1, 96, 178, 250);
+   // Draw trade horizontal reference lines (S1 entry highlight pill, plus AVG/SL if naturally inside visible range)
+   double entry_ref = (s1_px > 0.0 ? s1_px : last_close);
+   if(entry_ref > pmin && entry_ref < pmax)
    {
-      int sig_i = -1;
-      for(int i = nbars - 1; i >= 0; i--)
-      {
-         if(all_rates[start_idx + i].time <= sig_time) { sig_i = i; break; }
-      }
-      if(sig_i >= 0 && sig_i < nbars - 1)
-      {
-         int sx = px0 + 6 + (int)((sig_i + 0.5) * bar_step);
-         SS_DrawVLine(raw, W, H, stride, sx, py0, py1, true, 76, 148, 224);
-         int slx = (sx > px1 - 28) ? MathMax(px0 + 2, sx - 21) : MathMin(px1 - 22, sx + 3);
-         SS_DrawText(raw, W, H, stride, slx, py0 + 3, "SIG", 1, 96, 168, 240);
-      }
+      int y_s1 = py0 + (int)((pmax - entry_ref) / pspan * ph);
+      uchar sr1 = (uchar)(has_dir ? (is_bull ? 0   : 238) : 88);
+      uchar sg1 = (uchar)(has_dir ? (is_bull ? 210 : 88)  : 156);
+      uchar sb1 = (uchar)(has_dir ? (is_bull ? 146 : 104) : 228);
+      SS_DrawHLine(raw, W, H, stride, px0, px1, y_s1, true, sr1, sg1, sb1);
+      string s1_lbl = DoubleToString(entry_ref, _Digits);
+      int t_bh = 15;
+      int t_bw = MathMin(AXIS_W - 2, StringLen(s1_lbl) * 6 + 8);
+      int t_top = MathMax(py0, MathMin(py1 - t_bh, y_s1 - t_bh / 2));
+      SS_FillRect(raw, W, H, stride, px1 + 1, t_top, t_bw, t_bh, sr1, sg1, sb1);
+      SS_DrawText(raw, W, H, stride, px1 + 4, t_top + 4, s1_lbl, 1, 14, 18, 24);
    }
-   // Highlight right-edge STOP bar (bright red dashed)
-   int stop_x = px0 + 6 + (int)((nbars - 0.5) * bar_step);
-   SS_DrawVLine(raw, W, H, stride, stop_x, py0, py1, true, 235, 76, 92);
-   // Draw trade horizontal reference lines (S1, AVG, SL) if in visible range
-   if(s1_px > pmin && s1_px < pmax)
-   {
-      int y_s1 = py0 + (int)((pmax - s1_px) / pspan * ph);
-      SS_DrawHLine(raw, W, H, stride, px0, px1, y_s1, true, 88, 156, 228);
-      SS_DrawText(raw, W, H, stride, px0 + 4, MathMax(py0 + 2, y_s1 - 9), "S1", 1, 112, 180, 248);
-   }
-   if(avg_px > pmin && avg_px < pmax)
+   if(avg_px > pmin && avg_px < pmax && MathAbs(avg_px - entry_ref) > _Point * 3.0)
    {
       int y_av = py0 + (int)((pmax - avg_px) / pspan * ph);
       SS_DrawHLine(raw, W, H, stride, px0, px1, y_av, true, 224, 184, 72);
-      SS_DrawText(raw, W, H, stride, px0 + 24, MathMax(py0 + 2, y_av - 9), "AVG", 1, 236, 198, 92);
+      SS_DrawText(raw, W, H, stride, px0 + 4, MathMax(py0 + 2, y_av - 9), "AVG", 1, 236, 198, 92);
    }
    if(sl_px > pmin && sl_px < pmax)
    {
       int y_sl = py0 + (int)((pmax - sl_px) / pspan * ph);
-      SS_DrawHLine(raw, W, H, stride, px0, px1, y_sl, false, 240, 72, 90);
-      string sl_lbl = DoubleToString(sl_px, _Digits);
-      int t_bh = 15;
-      int t_bw = MathMin(AXIS_W - 2, StringLen(sl_lbl) * 6 + 8);
-      int t_top = MathMax(py0, MathMin(py1 - t_bh, y_sl - t_bh / 2));
-      SS_FillRect(raw, W, H, stride, px1 + 1, t_top, t_bw, t_bh, 215, 52, 70);
-      SS_DrawText(raw, W, H, stride, px1 + 4, t_top + 4, sl_lbl, 1, 255, 255, 255);
+      SS_DrawHLine(raw, W, H, stride, px0, px1, y_sl, true, 220, 74, 92);
+      SS_DrawText(raw, W, H, stride, px0 + 28, MathMax(py0 + 2, y_sl - 9), "SL", 1, 248, 108, 120);
    }
    // Draw Bollinger Bands (20, 2.0) on M1 panel (subtle dashed cyan-blue volatility envelope)
    if(has_bb_panel)
@@ -51135,6 +51180,19 @@ bool SS_RenderStopMtfEmaPng(const string rel_path, const bool copy_common,
    if(SymbolInfoTick(_Symbol, cur_tk))
       sl_px = has_dir ? (is_bull ? cur_tk.bid : cur_tk.ask) : cur_tk.bid;
    if(sl_px <= 0.0) sl_px = iClose(_Symbol, PERIOD_M1, 0);
+   // Resolve exact signal-moment close price & flag so EVERY section (0..6) aligns to exact sig_time!
+   bool has_sig_snap = (sig_time > 0);
+   double sig_close = s1_px;
+   if(has_sig_snap)
+   {
+      int m1_sig_sh = iBarShift(_Symbol, PERIOD_CURRENT, sig_time, false);
+      if(m1_sig_sh >= 0)
+      {
+         double c_sig = iClose(_Symbol, PERIOD_CURRENT, m1_sig_sh);
+         if(c_sig > 0.0) sig_close = c_sig;
+      }
+   }
+   if(sig_close <= 0.0) sig_close = sl_px;
    // Top Header Bar (0..64)
    SS_FillRect(raw, W, H, stride, 0, 0, W, 64, 22, 28, 38);
    SS_DrawHLine(raw, W, H, stride, 0, W - 1, 64, false, 48, 62, 78);
@@ -51144,8 +51202,8 @@ bool SS_RenderStopMtfEmaPng(const string rel_path, const bool copy_common,
                (uchar)(is_win_shot ? 154 : 92));
    string side_s  = has_dir ? (is_bull ? "BUY" : "SELL") : "ALL";
    string pnl_s   = (pnl >= 0.0 ? "+$" : "-$") + DoubleToString(MathAbs(pnl), 2);
-   string title   = StringFormat("%s EMA 30/50/100/200 | %s | #%d %s%s S%d | %s | PNL: %s",
-                                 (is_win_shot ? "MTF WIN" : "MTF STOP"),
+   string title   = StringFormat("%s (ALL PANELS AT SIGNAL) | %s | #%d %s%s S%d | %s | PNL: %s",
+                                 (is_win_shot ? "SIGNAL AT WIN" : "SIGNAL AT STOP"),
                                  _Symbol, setup_id, side_s,
                                  (scale_lbl != "" ? (" (" + scale_lbl + ")") : ""),
                                  step, reason, pnl_s);
@@ -51153,10 +51211,10 @@ bool SS_RenderStopMtfEmaPng(const string rel_path, const bool copy_common,
                (uchar)(is_win_shot ? 116 : 255),
                (uchar)(is_win_shot ? 238 : 226),
                (uchar)(is_win_shot ? 202 : 228));
-   string sub_s = StringFormat("%s TIME: %s  |  SIG: %s  |  S1: %.*f  |  AVG: %.*f  |  %s: %.*f",
+   string sub_s = StringFormat("SIGNAL TIME: %s  |  %s TIME: %s  |  S1: %.*f  |  AVG: %.*f  |  %s: %.*f",
+                               (has_sig_snap ? TimeToString(sig_time, TIME_DATE | TIME_SECONDS) : TimeToString(stop_time, TIME_DATE | TIME_SECONDS)),
                                (is_win_shot ? "CLOSE" : "STOP"),
                                TimeToString(stop_time, TIME_DATE | TIME_SECONDS),
-                               (sig_time > 0 ? TimeToString(sig_time, TIME_DATE | TIME_SECONDS) : "--"),
                                _Digits, s1_px, _Digits, avg_px,
                                (is_win_shot ? "EXIT" : "SL"), _Digits, sl_px);
    SS_DrawText(raw, W, H, stride, 18, 42, sub_s, 1, 162, 182, 204);
@@ -51182,16 +51240,15 @@ bool SS_RenderStopMtfEmaPng(const string rel_path, const bool copy_common,
                                       has_dir, is_bull, step, reason, pnl,
                                       avg_px, sl_px, sig_time, is_win_shot,
                                       MARGIN, 74, FULL_W);
-   // SECTION 1: AT STOP MOMENT — 2 x 3 Multi-Timeframe Chart Grid (M1+BB, M5, M15 top; M30, H1, H4 bottom)
+   // SECTION 1: AT SIGNAL MOMENT — 2 x 3 Multi-Timeframe Chart Grid (M1+BB, M5, M15 top; M30, H1, H4 bottom)
    const int BAR_H = 22;
    const int EMA_BAR_Y = 764;
    SS_FillRect(raw, W, H, stride, MARGIN, EMA_BAR_Y, FULL_W, BAR_H, 23, 31, 42);
    SS_DrawRectBorder(raw, W, H, stride, MARGIN, EMA_BAR_Y, FULL_W, BAR_H, 48, 62, 78);
    SS_FillRect(raw, W, H, stride, MARGIN, EMA_BAR_Y, 4, BAR_H, 0, 212, 255);
    SS_DrawText(raw, W, H, stride, MARGIN + 12, EMA_BAR_Y + 7,
-               StringFormat("AT %s MOMENT (%s):  MULTI-TIMEFRAME EMA 30 / 50 / 100 / 200 (M1 + BB(20,2), M5, M15, M30, H1, H4)",
-                            (is_win_shot ? "CLOSE" : "STOP"),
-                            TimeToString(stop_time, TIME_DATE | TIME_SECONDS)),
+               StringFormat("AT SIGNAL MOMENT (%s):  MULTI-TIMEFRAME EMA 30 / 50 / 100 / 200 (M1 + BB(20,2), M5, M15, M30, H1, H4)",
+                            (has_sig_snap ? TimeToString(sig_time, TIME_DATE | TIME_SECONDS) : TimeToString(stop_time, TIME_DATE | TIME_SECONDS))),
                1, 224, 236, 248);
    const ENUM_TIMEFRAMES tfs[6] = {PERIOD_M1, PERIOD_M5, PERIOD_M15, PERIOD_M30, PERIOD_H1, PERIOD_H4};
    const string tf_names[6]     = {"M1", "M5", "M15", "M30", "H1", "H4"};
@@ -51207,7 +51264,8 @@ bool SS_RenderStopMtfEmaPng(const string rel_path, const bool copy_common,
       double tmp_bbw = 0.0;
       SS_DrawStopEmaTfPanel(raw, W, H, stride, tfs[k], tf_names[k],
                             cx, cy, CARD_W, CARD_H,
-                            has_dir, is_bull, s1_px, avg_px, sl_px, sig_time,
+                            has_dir, is_bull, s1_px, avg_px, sl_px,
+                            sig_time, has_sig_snap, sig_close,
                             summaries[k], (k == 0), tmp_bbw);
       if(k == 0) m1_bbw_pct = tmp_bbw;
    }
@@ -51231,7 +51289,7 @@ bool SS_RenderStopMtfEmaPng(const string rel_path, const bool copy_common,
    const int c_slp   = TBL_X + 1290;
    const int c_ver   = TBL_X + 1410;
    SS_DrawText(raw, W, H, stride, c_tf,   TBL_Y + 9, "TF",                    1, 178, 198, 218);
-   SS_DrawText(raw, W, H, stride, c_cls,  TBL_Y + 9, "STOP CLOSE",            1, 178, 198, 218);
+   SS_DrawText(raw, W, H, stride, c_cls,  TBL_Y + 9, "SIG CLOSE",             1, 178, 198, 218);
    SS_DrawText(raw, W, H, stride, c_e30,  TBL_Y + 9, "EMA 30 (CLOSE-E30)",    1,   0, 212, 255);
    SS_DrawText(raw, W, H, stride, c_e50,  TBL_Y + 9, "EMA 50 (CLOSE-E50)",    1, 255, 196,   0);
    SS_DrawText(raw, W, H, stride, c_e100, TBL_Y + 9, "EMA 100 (CLOSE-E100)",  1, 255, 118,  48);
@@ -51310,15 +51368,14 @@ bool SS_RenderStopMtfEmaPng(const string rel_path, const bool copy_common,
    // Table Summary Footer
    int fy = TBL_Y + TBL_H - 24;
    SS_FillRect(raw, W, H, stride, TBL_X + 1, fy - 4, TBL_W - 2, 27, 24, 32, 44);
-   string foot = StringFormat("AT %s SUMMARY:   BULL STACKS (30>50>100>200) = %d/6   |   BEAR STACKS (30<50<100<200) = %d/6   |   PRICE > EMA200 = %d/6   |   EMAs AGAINST TRADE = %d/%d",
-                              (is_win_shot ? "CLOSE" : "STOP"),
+   string foot = StringFormat("AT SIGNAL SUMMARY:   BULL STACKS (30>50>100>200) = %d/6   |   BEAR STACKS (30<50<100<200) = %d/6   |   PRICE > EMA200 = %d/6   |   EMAs AGAINST TRADE = %d/%d",
                               bull_stacks, bear_stacks, above_200, total_against, total_valid);
    SS_DrawText(raw, W, H, stride, TBL_X + 14, fy + 4, foot, 1,
                (uchar)(total_against >= 16 ? 255 : 196),
                (uchar)(total_against >= 16 ? 142 : 220),
                (uchar)(total_against >= 16 ? 132 : 242));
    // =========================================================================
-   // SECTION 3: MTF RSI(14) SUB-CHARTS AT STOP MOMENT (M1, M5, M15 | M30, H1, H4)
+   // SECTION 3: MTF RSI(14) SUB-CHARTS AT SIGNAL MOMENT (M1, M5, M15 | M30, H1, H4)
    // =========================================================================
    const int RSI_BAR_Y  = 1978;
    const int RSI_R1_Y   = 2008;
@@ -51333,13 +51390,13 @@ bool SS_RenderStopMtfEmaPng(const string rel_path, const bool copy_common,
       int rx = MARGIN + col * (CARD_W + GAP);
       int ry = (row == 0) ? RSI_R1_Y : RSI_R2_Y;
       stop_rsi[k] = SS_DrawMtfRsiMiniChart(raw, W, H, stride, k, sidx,
-                                           0, false, sl_px,
+                                           sig_time, has_sig_snap, sig_close,
                                            rx, ry, CARD_W, RSI_CARD_H);
    }
    SS_FillRect(raw, W, H, stride, MARGIN, RSI_BAR_Y, TBL_W, BAR_H, 23, 31, 42);
    SS_DrawRectBorder(raw, W, H, stride, MARGIN, RSI_BAR_Y, TBL_W, BAR_H, 48, 62, 78);
    SS_FillRect(raw, W, H, stride, MARGIN, RSI_BAR_Y, 4, BAR_H, 168, 125, 255);
-   string rsi_hdr = StringFormat("MTF RSI(%d) AT %s MOMENT:", inp_rsi_period, (is_win_shot ? "CLOSE" : "STOP"));
+   string rsi_hdr = StringFormat("MTF RSI(%d) AT SIGNAL MOMENT:", inp_rsi_period);
    SS_DrawText(raw, W, H, stride, MARGIN + 12, RSI_BAR_Y + 7, rsi_hdr, 1, 214, 226, 240);
    int rsx = MARGIN + 12 + StringLen(rsi_hdr) * 6 + 18;
    for(int k = 0; k < 6 && k < TF_COUNT; k++)
@@ -51357,7 +51414,7 @@ bool SS_RenderStopMtfEmaPng(const string rel_path, const bool copy_common,
       if(k < 5) SS_DrawText(raw, W, H, stride, rsx - 14, RSI_BAR_Y + 7, "|", 1, 68, 84, 102);
    }
    // =========================================================================
-   // SECTION 4: VOLATILITY / ATR REGIME (VS SMA20) AT STOP FOR M1, M5, M15
+   // SECTION 4: VOLATILITY / ATR REGIME (VS SMA20) AT SIGNAL FOR M1, M5, M15
    // =========================================================================
    const int ATR_BAR_Y = 2324;
    const int ATR_ROW_Y = 2354;
@@ -51373,15 +51430,14 @@ bool SS_RenderStopMtfEmaPng(const string rel_path, const bool copy_common,
       if(t_idx >= TF_COUNT) continue;
       int ax_card = MARGIN + c * (CARD_W + GAP);
       SS_DrawMtfAtrMiniChart(raw, W, H, stride, t_idx, sidx,
-                             0, false, sl_px,
+                             sig_time, has_sig_snap, sig_close,
                              ax_card, ATR_ROW_Y, CARD_W, ATR_ROW_H,
                              atr_pct_v[c], atr_reg_v[c], atr_raw_v[c]);
    }
    SS_FillRect(raw, W, H, stride, MARGIN, ATR_BAR_Y, TBL_W, BAR_H, 23, 31, 42);
    SS_DrawRectBorder(raw, W, H, stride, MARGIN, ATR_BAR_Y, TBL_W, BAR_H, 48, 62, 78);
    SS_FillRect(raw, W, H, stride, MARGIN, ATR_BAR_Y, 4, BAR_H, 255, 138, 68);
-   string atr_hdr = StringFormat("VOLATILITY / ATR(%d) REGIME (VS SMA20) AT %s:",
-                                 inp_atr_period, (is_win_shot ? "CLOSE" : "STOP"));
+   string atr_hdr = StringFormat("VOLATILITY / ATR(%d) REGIME (VS SMA20) AT SIGNAL:", inp_atr_period);
    SS_DrawText(raw, W, H, stride, MARGIN + 12, ATR_BAR_Y + 7, atr_hdr, 1, 214, 226, 240);
    int atx = MARGIN + 12 + StringLen(atr_hdr) * 6 + 18;
    for(int c = 0; c < 3; c++)
@@ -51406,7 +51462,7 @@ bool SS_RenderStopMtfEmaPng(const string rel_path, const bool copy_common,
                (uchar)(m1_bbw_pct >= 0.16 ? 132 : 196),
                (uchar)(m1_bbw_pct >= 0.16 ? 88  : 232));
    // =========================================================================
-   // SECTION 5: TREND ACCELERATION / ADX(14) +DI/-DI AT STOP FOR M15, M30, H1
+   // SECTION 5: TREND ACCELERATION / ADX(14) +DI/-DI AT SIGNAL FOR M15, M30, H1
    // =========================================================================
    const int ADX_BAR_Y = 2512;
    const int ADX_ROW_Y = 2542;
@@ -51423,15 +51479,14 @@ bool SS_RenderStopMtfEmaPng(const string rel_path, const bool copy_common,
       if(t_idx >= TF_COUNT) continue;
       int dx_card = MARGIN + c * (CARD_W + GAP);
       SS_DrawMtfAdxMiniChart(raw, W, H, stride, t_idx, sidx, has_dir, is_bull,
-                             0, false,
+                             sig_time, has_sig_snap,
                              dx_card, ADX_ROW_Y, CARD_W, ADX_ROW_H,
                              adx_val_v[c], adx_slp_v[c], adx_agn_v[c]);
    }
    SS_FillRect(raw, W, H, stride, MARGIN, ADX_BAR_Y, TBL_W, BAR_H, 23, 31, 42);
    SS_DrawRectBorder(raw, W, H, stride, MARGIN, ADX_BAR_Y, TBL_W, BAR_H, 48, 62, 78);
    SS_FillRect(raw, W, H, stride, MARGIN, ADX_BAR_Y, 4, BAR_H, 245, 196, 60);
-   string adx_hdr = StringFormat("TREND ACCELERATION / ADX(%d) +DI/-DI AT %s (GOLD=ADX, GRN=+DI, RED=-DI):",
-                                 inp_adx_period, (is_win_shot ? "CLOSE" : "STOP"));
+   string adx_hdr = StringFormat("TREND ACCELERATION / ADX(%d) +DI/-DI AT SIGNAL (GOLD=ADX, GRN=+DI, RED=-DI):", inp_adx_period);
    SS_DrawText(raw, W, H, stride, MARGIN + 12, ADX_BAR_Y + 7, adx_hdr, 1, 214, 226, 240);
    int adx_x = MARGIN + 12 + StringLen(adx_hdr) * 6 + 18;
    for(int c = 0; c < 3; c++)
@@ -51454,7 +51509,7 @@ bool SS_RenderStopMtfEmaPng(const string rel_path, const bool copy_common,
       if(c < 2) SS_DrawText(raw, W, H, stride, adx_x - 14, ADX_BAR_Y + 7, "|", 1, 68, 84, 102);
    }
    // =========================================================================
-   // SECTION 6: H4 MACRO & STRUCTURE BAR AT STOP MOMENT
+   // SECTION 6: H4 MACRO & STRUCTURE BAR AT SIGNAL MOMENT
    // =========================================================================
    const int MAC_Y = 2704;
    const int MAC_H = 48;
@@ -51464,17 +51519,16 @@ bool SS_RenderStopMtfEmaPng(const string rel_path, const bool copy_common,
    double h4_comp = -1.0, h4_dist = 0.0, h4_gap = 0.0, h4_macd_h = 0.0;
    string h4_ord = "--";
    if(TF_COUNT > 5)
-      SS_ReadTfMacroStats(5, 0, false, sl_px, has_dir, is_bull,
+      SS_ReadTfMacroStats(5, sig_time, has_sig_snap, sig_close, has_dir, is_bull,
                           h4_comp, h4_dist, h4_gap, h4_macd_h, h4_ord);
    double comp_m5 = -1.0, comp_m15 = -1.0, comp_m30 = -1.0;
    double dmy1 = 0.0, dmy2 = 0.0, dmy3 = 0.0;
    string dmy_o = "";
-   if(TF_COUNT > 1) SS_ReadTfMacroStats(1, 0, false, sl_px, has_dir, is_bull, comp_m5,  dmy1, dmy2, dmy3, dmy_o);
-   if(TF_COUNT > 2) SS_ReadTfMacroStats(2, 0, false, sl_px, has_dir, is_bull, comp_m15, dmy1, dmy2, dmy3, dmy_o);
-   if(TF_COUNT > 3) SS_ReadTfMacroStats(3, 0, false, sl_px, has_dir, is_bull, comp_m30, dmy1, dmy2, dmy3, dmy_o);
+   if(TF_COUNT > 1) SS_ReadTfMacroStats(1, sig_time, has_sig_snap, sig_close, has_dir, is_bull, comp_m5,  dmy1, dmy2, dmy3, dmy_o);
+   if(TF_COUNT > 2) SS_ReadTfMacroStats(2, sig_time, has_sig_snap, sig_close, has_dir, is_bull, comp_m15, dmy1, dmy2, dmy3, dmy_o);
+   if(TF_COUNT > 3) SS_ReadTfMacroStats(3, sig_time, has_sig_snap, sig_close, has_dir, is_bull, comp_m30, dmy1, dmy2, dmy3, dmy_o);
    bool h4_hot = (h4_dist >= 1.8 || h4_gap >= 1.5);
-   string mac1 = StringFormat("H4 MACRO AT %s:  EMA200 DIST = %s%.2f ATR (%s)  |  EMA20-200 GAP = %s%.2f ATR  |  H4 MACD HIST = %s%.2f  |  H4 EMA ORDER = %s",
-                              (is_win_shot ? "CLOSE" : "STOP"),
+   string mac1 = StringFormat("H4 MACRO AT SIGNAL:  EMA200 DIST = %s%.2f ATR (%s)  |  EMA20-200 GAP = %s%.2f ATR  |  H4 MACD HIST = %s%.2f  |  H4 EMA ORDER = %s",
                               (h4_dist >= 0.0 ? "+" : ""), h4_dist, (h4_dist > 0.0 ? "AGAINST" : "WITH"),
                               (h4_gap >= 0.0 ? "+" : ""), h4_gap,
                               (h4_macd_h >= 0.0 ? "+" : ""), h4_macd_h, h4_ord);
@@ -51482,8 +51536,7 @@ bool SS_RenderStopMtfEmaPng(const string rel_path, const bool copy_common,
                (uchar)(h4_hot ? 255 : 196),
                (uchar)(h4_hot ? 124 : 220),
                (uchar)(h4_hot ? 98  : 240));
-   string mac2 = StringFormat("STRUCTURE AT %s:  EMA COMP(ATR) M5 = %s  |  M15 = %s  |  M30 = %s  |  H4 = %s   |   M1 BB(20,2) = %.3f%%",
-                              (is_win_shot ? "CLOSE" : "STOP"),
+   string mac2 = StringFormat("STRUCTURE AT SIGNAL:  EMA COMP(ATR) M5 = %s  |  M15 = %s  |  M30 = %s  |  H4 = %s   |   M1 BB(20,2) = %.3f%%",
                               (comp_m5  > 0.0 ? DoubleToString(comp_m5,  2) : "--"),
                               (comp_m15 > 0.0 ? DoubleToString(comp_m15, 2) : "--"),
                               (comp_m30 > 0.0 ? DoubleToString(comp_m30, 2) : "--"),
@@ -51685,19 +51738,6 @@ bool CaptureStopScreenshotInternal(const int setup_id, const bool has_dir,
                                  dt.year, dt.mon, dt.day, dt.hour, dt.min, dt.sec,
                                  setup_id, side_tok, rsn_tok, g_stop_shot_seq);
    string rel_path = (folder != "") ? (folder + "\\" + fname) : fname;
-   // Also build dedicated STOP-moment MTF EMA 30/50/100/200 filename (timestamped at exact STOP time!)
-   string ema_rel_path = "";
-   if(inp_stop_ema_mtf_screenshot)
-   {
-      MqlDateTime sdt;
-      TimeToStruct(TimeCurrent(), sdt);
-      string ema_fname = StringFormat("STOP_EMA_%s_%s_STOP%04d%02d%02d_%02d%02d%02d_S%d_%s_%s_%s_%04d.png",
-                                      sym_tok, tf_tok,
-                                      sdt.year, sdt.mon, sdt.day, sdt.hour, sdt.min, sdt.sec,
-                                      setup_id, side_tok, (scale_tok != "" ? scale_tok : "DIV"),
-                                      rsn_tok, g_stop_shot_seq);
-      ema_rel_path = (folder != "") ? (folder + "\\" + ema_fname) : ema_fname;
-   }
    if(!g_testing || g_visual)
    {
       if(inp_show_stats_table)
@@ -51717,12 +51757,16 @@ bool CaptureStopScreenshotInternal(const int setup_id, const bool has_dir,
       ChartRedraw(0);
    }
    // =========================================================================
-   // SIGNAL-MOMENT + DIVERGENCE + BB + MTF RSI/ATR/ADX PNG PATH (Tester & Live):
-   // Rewinds M1 history to the EXACT bar where the setup's entry signal fired
-   // and renders a crisp 1440x1560 TradingView-style dark diagnostic PNG:
-   // Main M1 candles + EMA20/50/100/200 + BB(20,2) + Triple Divergence (1->2->3),
-   // M1 RSI(14), 5 MTF RSI panels (M5/M15/M30/H1/H4), 3 ATR Regime panels
-   // (M1/M5/M15), 3 ADX/+DI/-DI panels (M15/M30/H1), and H4 Macro/Geometry bar.
+   // UNIFIED SIGNAL-MOMENT MASTER PNG (1600x2770, Tester & Live):
+   // Rewinds ALL 6 timeframes (M1..H4) to the EXACT candle where the setup's
+   // entry signal fired (with zero-look-ahead forming bar reconstruction):
+   // Section 0: M1 Price + BB(20,2) + EMA 30/50/100/200 + Triple Div (1->2->3) + Trigger M1 RSI
+   // Section 1: 6-TF EMA 30/50/100/200 (M1+BB, M5, M15, M30, H1, H4) at Signal
+   // Section 2: 6-TF EMA Status Matrix at Signal
+   // Section 3: 6-TF MTF RSI(14) at Signal
+   // Section 4: M1/M5/M15 ATR Regime at Signal
+   // Section 5: M15/M30/H1 ADX +DI/-DI at Signal
+   // Section 6: H4 Macro & Structure bar at Signal
    // 100% pure MQL5 — ZERO DLL imports!
    // =========================================================================
    if(g_testing || has_sig_snap)
@@ -51730,12 +51774,12 @@ bool CaptureStopScreenshotInternal(const int setup_id, const bool has_dir,
       int rw = 0, rh = 0;
       ulong rbytes = 0;
       bool rloc = false, rcom = false;
-      if(SS_RenderPureMql5StopChartPng(rel_path, inp_stop_screenshot_copy_common,
-                                       setup_id, has_dir, is_bull, step, reason, pnl,
-                                       rw, rh, rbytes, rloc, rcom))
+      if(SS_RenderStopMtfEmaPng(rel_path, inp_stop_screenshot_copy_common,
+                                setup_id, has_dir, is_bull, step, reason, pnl,
+                                rw, rh, rbytes, rloc, rcom, false))
       {
          Comment("");
-         Print("STOP_SCREENSHOT_SAVED|Mode=PURE_MQL5_SIGNAL_DIV|Setup=", setup_id,
+         Print("STOP_SCREENSHOT_SAVED|Mode=PURE_MQL5_UNIFIED_SIGNAL_DIAG|Setup=", setup_id,
                "|Side=", side_tok, "|Scale=", (scale_tok != "" ? scale_tok : "NONE"),
                "|SigTime=", (has_sig_snap ? TimeToString(snap_sig_time, TIME_DATE | TIME_SECONDS) : "NOW"),
                "|Step=", step, "|Reason=", reason,
@@ -51743,24 +51787,10 @@ bool CaptureStopScreenshotInternal(const int setup_id, const bool has_dir,
                "|File=", rel_path,
                "|Local=", (rloc ? "OK" : "NO"), "|Common=", (rcom ? "OK" : "NO"),
                "|Size=", rw, "x", rh, "|Bytes=", rbytes);
-         if(inp_stop_ema_mtf_screenshot && ema_rel_path != "")
-         {
-            int ew = 0, eh = 0; ulong ebytes = 0; bool eloc = false, ecom = false;
-            if(SS_RenderStopMtfEmaPng(ema_rel_path, inp_stop_screenshot_copy_common,
-                                      setup_id, has_dir, is_bull, step, reason, pnl,
-                                      ew, eh, ebytes, eloc, ecom, false))
-            {
-               Print("STOP_EMA_SCREENSHOT_SAVED|Mode=PURE_MQL5_MTF_EMA_30_50_100_200|Setup=", setup_id,
-                     "|Side=", side_tok, "|StopTime=", TimeToString(TimeCurrent(), TIME_DATE | TIME_SECONDS),
-                     "|Step=", step, "|Reason=", reason, "|PnL=", DoubleToString(pnl, 2),
-                     "|File=", ema_rel_path, "|Local=", (eloc ? "OK" : "NO"), "|Common=", (ecom ? "OK" : "NO"),
-                     "|Size=", ew, "x", eh, "|Bytes=", ebytes);
-            }
-         }
          return true;
       }
       Comment("");
-      Print("STOP_SCREENSHOT_FAILED|Mode=SIGNAL_DIV|Setup=", setup_id, "|Reason=", reason,
+      Print("STOP_SCREENSHOT_FAILED|Mode=UNIFIED_SIGNAL_DIAG|Setup=", setup_id, "|Reason=", reason,
             "|File=", rel_path, "|CommonPath=", TerminalInfoString(TERMINAL_COMMONDATA_PATH));
       return false;
    }
@@ -51816,50 +51846,22 @@ bool CaptureStopScreenshotInternal(const int setup_id, const bool has_dir,
                "|PnL=", DoubleToString(pnl, 2),
                "|File=", used_src, "|Size=", used_w, "x", used_h, "|CommonCopy=OFF");
       }
-      if(inp_stop_ema_mtf_screenshot && ema_rel_path != "")
-      {
-         int ew = 0, eh = 0; ulong ebytes = 0; bool eloc = false, ecom = false;
-         if(SS_RenderStopMtfEmaPng(ema_rel_path, inp_stop_screenshot_copy_common,
-                                   setup_id, has_dir, is_bull, step, reason, pnl,
-                                   ew, eh, ebytes, eloc, ecom, false))
-         {
-            Print("STOP_EMA_SCREENSHOT_SAVED|Mode=PURE_MQL5_MTF_EMA_30_50_100_200|Setup=", setup_id,
-                  "|Side=", side_tok, "|StopTime=", TimeToString(TimeCurrent(), TIME_DATE | TIME_SECONDS),
-                  "|Step=", step, "|Reason=", reason, "|PnL=", DoubleToString(pnl, 2),
-                  "|File=", ema_rel_path, "|Local=", (eloc ? "OK" : "NO"), "|Common=", (ecom ? "OK" : "NO"),
-                  "|Size=", ew, "x", eh, "|Bytes=", ebytes);
-         }
-      }
       return true;
    }
-   // Live/Demo fallback: render pure-MQL5 chart PNG if ChartScreenShot returned false
+   // Live/Demo fallback: render unified pure-MQL5 master PNG if ChartScreenShot returned false
    int fw = 0, fh = 0;
    ulong fbytes = 0;
    bool floc = false, fcom = false;
-   if(SS_RenderPureMql5StopChartPng(rel_path, inp_stop_screenshot_copy_common,
-                                    setup_id, has_dir, is_bull, step, reason, pnl,
-                                    fw, fh, fbytes, floc, fcom))
+   if(SS_RenderStopMtfEmaPng(rel_path, inp_stop_screenshot_copy_common,
+                             setup_id, has_dir, is_bull, step, reason, pnl,
+                             fw, fh, fbytes, floc, fcom, false))
    {
       Comment("");
-      Print("STOP_SCREENSHOT_SAVED|Mode=PURE_MQL5_LIVE_FALLBACK|Setup=", setup_id,
+      Print("STOP_SCREENSHOT_SAVED|Mode=PURE_MQL5_UNIFIED_LIVE_FALLBACK|Setup=", setup_id,
             "|Side=", side_tok, "|Step=", step, "|Reason=", reason,
             "|PnL=", DoubleToString(pnl, 2),
             "|File=", rel_path, "|Local=", (floc ? "OK" : "NO"), "|Common=", (fcom ? "OK" : "NO"),
             "|Size=", fw, "x", fh, "|Bytes=", fbytes, "|ChartErr=", err);
-      if(inp_stop_ema_mtf_screenshot && ema_rel_path != "")
-      {
-         int ew = 0, eh = 0; ulong ebytes = 0; bool eloc = false, ecom = false;
-         if(SS_RenderStopMtfEmaPng(ema_rel_path, inp_stop_screenshot_copy_common,
-                                   setup_id, has_dir, is_bull, step, reason, pnl,
-                                   ew, eh, ebytes, eloc, ecom, false))
-         {
-            Print("STOP_EMA_SCREENSHOT_SAVED|Mode=PURE_MQL5_MTF_EMA_30_50_100_200|Setup=", setup_id,
-                  "|Side=", side_tok, "|StopTime=", TimeToString(TimeCurrent(), TIME_DATE | TIME_SECONDS),
-                  "|Step=", step, "|Reason=", reason, "|PnL=", DoubleToString(pnl, 2),
-                  "|File=", ema_rel_path, "|Local=", (eloc ? "OK" : "NO"), "|Common=", (ecom ? "OK" : "NO"),
-                  "|Size=", ew, "x", eh, "|Bytes=", ebytes);
-         }
-      }
       return true;
    }
    Comment("");
@@ -51928,42 +51930,19 @@ void CaptureWinScreenshotForSetup(const int idx, const string reason,
    int rw = 0, rh = 0;
    ulong rbytes = 0;
    bool rloc = false, rcom = false;
-   if(SS_RenderPureMql5StopChartPng(rel_path, inp_stop_screenshot_copy_common,
-                                    setup_id, true, g_setups[idx].is_bullish,
-                                    g_setups[idx].current_step,
-                                    (reason != "" ? reason : "TP"), pnl,
-                                    rw, rh, rbytes, rloc, rcom, true))
+   if(SS_RenderStopMtfEmaPng(rel_path, inp_stop_screenshot_copy_common,
+                             setup_id, true, g_setups[idx].is_bullish,
+                             g_setups[idx].current_step,
+                             (reason != "" ? reason : "TP"), pnl,
+                             rw, rh, rbytes, rloc, rcom, true))
    {
-      Print("WIN_SCREENSHOT_SAVED|Mode=PURE_MQL5_SIGNAL_DIAG|Setup=", setup_id,
+      Print("WIN_SCREENSHOT_SAVED|Mode=PURE_MQL5_UNIFIED_SIGNAL_DIAG|Setup=", setup_id,
             "|Side=", side_tok, "|Scale=", scale_tok,
             "|Step=", g_setups[idx].current_step, "|WinSample=#", g_win_shot_elig_cnt,
             "|PnL=+", DoubleToString(pnl, 2),
             "|File=", rel_path,
             "|Local=", (rloc ? "OK" : "NO"), "|Common=", (rcom ? "OK" : "NO"),
             "|Size=", rw, "x", rh, "|Bytes=", rbytes);
-      if(inp_stop_ema_mtf_screenshot)
-      {
-         MqlDateTime cdt;
-         TimeToStruct(TimeCurrent(), cdt);
-         string wema_fname = StringFormat("WIN_EMA_%s_%s_CLOSE%04d%02d%02d_%02d%02d%02d_S%d_%s_%s_%s_%04d.png",
-                                          sym_tok, tf_tok,
-                                          cdt.year, cdt.mon, cdt.day, cdt.hour, cdt.min, cdt.sec,
-                                          setup_id, side_tok, scale_tok, rsn_tok, g_win_shot_seq);
-         string wema_rel = (folder != "") ? (folder + "\\" + wema_fname) : wema_fname;
-         int ew = 0, eh = 0; ulong ebytes = 0; bool eloc = false, ecom = false;
-         if(SS_RenderStopMtfEmaPng(wema_rel, inp_stop_screenshot_copy_common,
-                                   setup_id, true, g_setups[idx].is_bullish,
-                                   g_setups[idx].current_step,
-                                   (reason != "" ? reason : "TP"), pnl,
-                                   ew, eh, ebytes, eloc, ecom, true))
-         {
-            Print("WIN_EMA_SCREENSHOT_SAVED|Mode=PURE_MQL5_MTF_EMA_30_50_100_200|Setup=", setup_id,
-                  "|Side=", side_tok, "|Step=", g_setups[idx].current_step,
-                  "|PnL=+", DoubleToString(pnl, 2), "|File=", wema_rel,
-                  "|Local=", (eloc ? "OK" : "NO"), "|Common=", (ecom ? "OK" : "NO"),
-                  "|Size=", ew, "x", eh, "|Bytes=", ebytes);
-         }
-      }
    }
 }
 //|DRAWING FUNCTIONS|
