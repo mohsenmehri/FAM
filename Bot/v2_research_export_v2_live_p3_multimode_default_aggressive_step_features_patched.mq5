@@ -50383,15 +50383,17 @@ bool SS_DrawStopEmaTfPanel(uchar &raw[], const int W, const int H, const int str
    SS_ComputeEmaSeries(all_rates, copied, periods[1], e50);
    SS_ComputeEmaSeries(all_rates, copied, periods[2], e100);
    SS_ComputeEmaSeries(all_rates, copied, periods[3], e200);
-   // Optional Bollinger Bands (20, 2.0) on M1 panel for volatility breakout context
-   double bb_up[], bb_lo[];
+   // Bollinger Bands (20, 2.0) on MTF panel (Upper, Mid SMA20, Lower + shaded channel)
+   double bb_up[], bb_mid[], bb_lo[];
    bool has_bb_panel = false;
    if(draw_bb && copied >= 20)
    {
-      ArrayResize(bb_up, copied);
-      ArrayResize(bb_lo, copied);
-      ArrayInitialize(bb_up, 0.0);
-      ArrayInitialize(bb_lo, 0.0);
+      ArrayResize(bb_up,  copied);
+      ArrayResize(bb_mid, copied);
+      ArrayResize(bb_lo,  copied);
+      ArrayInitialize(bb_up,  0.0);
+      ArrayInitialize(bb_mid, 0.0);
+      ArrayInitialize(bb_lo,  0.0);
       for(int i = 19; i < copied; i++)
       {
          double sum = 0.0;
@@ -50404,8 +50406,9 @@ bool SS_DrawStopEmaTfPanel(uchar &raw[], const int W, const int H, const int str
             vsum += d * d;
          }
          double sd = MathSqrt(vsum / 20.0);
-         bb_up[i] = mean + 2.0 * sd;
-         bb_lo[i] = mean - 2.0 * sd;
+         bb_up[i]  = mean + 2.0 * sd;
+         bb_mid[i] = mean;
+         bb_lo[i]  = mean - 2.0 * sd;
       }
       has_bb_panel = true;
       int li = copied - 1;
@@ -50533,6 +50536,17 @@ bool SS_DrawStopEmaTfPanel(uchar &raw[], const int W, const int H, const int str
          }
       }
    }
+   if(has_bb_panel)
+   {
+      for(int i = 0; i < nbars; i++)
+      {
+         int ri = start_idx + i;
+         if(ri < ArraySize(bb_up) && bb_up[ri] > 0.0 && bb_up[ri] <= c_max + c_span * 1.0 && bb_up[ri] > pmax)
+            pmax = bb_up[ri];
+         if(ri < ArraySize(bb_lo) && bb_lo[ri] > 0.0 && bb_lo[ri] >= c_min - c_span * 1.0 && bb_lo[ri] < pmin)
+            pmin = bb_lo[ri];
+      }
+   }
    if(s1_px > 0.0 && s1_px >= c_min - c_span * 0.6 && s1_px <= c_max + c_span * 0.6)
    {
       if(s1_px < pmin) pmin = s1_px;
@@ -50542,6 +50556,24 @@ bool SS_DrawStopEmaTfPanel(uchar &raw[], const int W, const int H, const int str
    pmin -= pad;
    pmax += pad;
    double pspan = MathMax(pmax - pmin, _Point);
+   double bar_step = (double)(pw - 14) / (double)nbars;
+   // Draw subtle TradingView-style shaded Bollinger Band channel BEFORE grid, candles, and EMAs
+   if(has_bb_panel)
+   {
+      int col_w = MathMax(1, (int)MathCeil(bar_step));
+      for(int i = 0; i < nbars; i++)
+      {
+         int ri = start_idx + i;
+         if(ri >= ArraySize(bb_up) || ri >= ArraySize(bb_lo)) continue;
+         if(bb_up[ri] <= 0.0 || bb_lo[ri] <= 0.0 || bb_up[ri] <= bb_lo[ri]) continue;
+         int cx = px0 + 6 + (int)((i + 0.5) * bar_step);
+         int yu = MathMax(py0, MathMin(py1, py0 + (int)((pmax - bb_up[ri]) / pspan * ph)));
+         int yl = MathMax(py0, MathMin(py1, py0 + (int)((pmax - bb_lo[ri]) / pspan * ph)));
+         if(yl > yu)
+            SS_FillRect(raw, W, H, stride, MathMax(px0, cx - col_w / 2), yu,
+                        MathMin(col_w, px1 - MathMax(px0, cx - col_w / 2)), yl - yu, 25, 34, 50);
+      }
+   }
    // Horizontal grid & price axis
    for(int g = 0; g <= 4; g++)
    {
@@ -50553,7 +50585,6 @@ bool SS_DrawStopEmaTfPanel(uchar &raw[], const int W, const int H, const int str
    }
    SS_DrawVLine(raw, W, H, stride, px1, py0, py1, false, 38, 49, 62);
    // Vertical time grid + labels
-   double bar_step = (double)(pw - 14) / (double)nbars;
    int vstep = MathMax(1, nbars / 4);
    for(int i = 0; i < nbars; i += vstep)
    {
@@ -50596,10 +50627,10 @@ bool SS_DrawStopEmaTfPanel(uchar &raw[], const int W, const int H, const int str
       SS_DrawHLine(raw, W, H, stride, px0, px1, y_sl, true, 220, 74, 92);
       SS_DrawText(raw, W, H, stride, px0 + 28, MathMax(py0 + 2, y_sl - 9), "SL", 1, 248, 108, 120);
    }
-   // Draw Bollinger Bands (20, 2.0) on M1 panel (subtle dashed cyan-blue volatility envelope)
+   // Draw Bollinger Bands (20, 2.0): crisp continuous Upper/Lower envelope + dotted SMA20 midline
    if(has_bb_panel)
    {
-      int bu_x = -1, bu_y = -1, bl_x = -1, bl_y = -1;
+      int bu_x = -1, bu_y = -1, bm_x = -1, bm_y = -1, bl_x = -1, bl_y = -1;
       for(int i = 0; i < nbars; i++)
       {
          int ri = start_idx + i;
@@ -50607,22 +50638,31 @@ bool SS_DrawStopEmaTfPanel(uchar &raw[], const int W, const int H, const int str
          if(ri < ArraySize(bb_up) && bb_up[ri] > pmin && bb_up[ri] < pmax)
          {
             int cy = MathMax(py0, MathMin(py1, py0 + (int)((pmax - bb_up[ri]) / pspan * ph)));
-            if(bu_x >= 0 && (i % 2 == 0))
-               SS_DrawLine(raw, W, H, stride, bu_x, bu_y, cx, cy, 1, 82, 174, 218);
+            if(bu_x >= 0)
+               SS_DrawLine(raw, W, H, stride, bu_x, bu_y, cx, cy, 1, 130, 168, 255);
             bu_x = cx; bu_y = cy;
          }
          else bu_x = -1;
+         if(ri < ArraySize(bb_mid) && bb_mid[ri] > pmin && bb_mid[ri] < pmax)
+         {
+            int cy = MathMax(py0, MathMin(py1, py0 + (int)((pmax - bb_mid[ri]) / pspan * ph)));
+            if(bm_x >= 0 && (i % 2 == 0))
+               SS_DrawLine(raw, W, H, stride, bm_x, bm_y, cx, cy, 1, 96, 128, 196);
+            bm_x = cx; bm_y = cy;
+         }
+         else bm_x = -1;
          if(ri < ArraySize(bb_lo) && bb_lo[ri] > pmin && bb_lo[ri] < pmax)
          {
             int cy = MathMax(py0, MathMin(py1, py0 + (int)((pmax - bb_lo[ri]) / pspan * ph)));
-            if(bl_x >= 0 && (i % 2 == 0))
-               SS_DrawLine(raw, W, H, stride, bl_x, bl_y, cx, cy, 1, 82, 174, 218);
+            if(bl_x >= 0)
+               SS_DrawLine(raw, W, H, stride, bl_x, bl_y, cx, cy, 1, 130, 168, 255);
             bl_x = cx; bl_y = cy;
          }
          else bl_x = -1;
       }
-      SS_DrawText(raw, W, H, stride, px0 + 4, py0 + 3,
-                  StringFormat("BB(20,2) %.3f%%", out_bbw_pct), 1, 96, 186, 228);
+      string bb_lbl = StringFormat("BB(20,2) %.3f%%", out_bbw_pct);
+      SS_FillRect(raw, W, H, stride, px0 + 3, py0 + 2, StringLen(bb_lbl) * 6 + 6, 12, 18, 24, 34);
+      SS_DrawText(raw, W, H, stride, px0 + 6, py0 + 4, bb_lbl, 1, 146, 182, 255);
    }
    // Draw Candlesticks
    int body_w = MathMax(1, MathMin(5, (int)(bar_step * 0.62)));
@@ -51221,18 +51261,20 @@ bool SS_RenderStopMtfEmaPng(const string rel_path, const bool copy_common,
                                _Digits, s1_px, _Digits, avg_px,
                                (is_win_shot ? "EXIT" : "SL"), _Digits, sl_px);
    SS_DrawText(raw, W, H, stride, 18, 42, sub_s, 1, 162, 182, 204);
-   // Right-side Legend Pill for EMA 30 / 50 / 100 / 200
-   int leg_x = W - 360;
-   SS_FillRect(raw, W, H, stride, leg_x, 34, 344, 22, 17, 22, 30);
-   SS_DrawRectBorder(raw, W, H, stride, leg_x, 34, 344, 22, 48, 62, 78);
+   // Right-side Legend Pill for EMA 30 / 50 / 100 / 200 + BB(20,2)
+   int leg_x = W - 446;
+   SS_FillRect(raw, W, H, stride, leg_x, 34, 430, 22, 17, 22, 30);
+   SS_DrawRectBorder(raw, W, H, stride, leg_x, 34, 430, 22, 48, 62, 78);
    SS_FillRect(raw, W, H, stride, leg_x + 10,  44, 14, 3,   0, 212, 255);
-   SS_DrawText(raw, W, H, stride, leg_x + 28,  41, "EMA30",  1,   0, 212, 255);
-   SS_FillRect(raw, W, H, stride, leg_x + 92,  44, 14, 3, 255, 196,   0);
-   SS_DrawText(raw, W, H, stride, leg_x + 110, 41, "EMA50",  1, 255, 196,   0);
-   SS_FillRect(raw, W, H, stride, leg_x + 174, 44, 14, 3, 255, 118,  48);
-   SS_DrawText(raw, W, H, stride, leg_x + 192, 41, "EMA100", 1, 255, 118,  48);
-   SS_FillRect(raw, W, H, stride, leg_x + 262, 44, 14, 3, 242, 246, 252);
-   SS_DrawText(raw, W, H, stride, leg_x + 280, 41, "EMA200", 1, 242, 246, 252);
+   SS_DrawText(raw, W, H, stride, leg_x + 28,  41, "EMA30",   1,   0, 212, 255);
+   SS_FillRect(raw, W, H, stride, leg_x + 88,  44, 14, 3, 255, 196,   0);
+   SS_DrawText(raw, W, H, stride, leg_x + 106, 41, "EMA50",   1, 255, 196,   0);
+   SS_FillRect(raw, W, H, stride, leg_x + 166, 44, 14, 3, 255, 118,  48);
+   SS_DrawText(raw, W, H, stride, leg_x + 184, 41, "EMA100",  1, 255, 118,  48);
+   SS_FillRect(raw, W, H, stride, leg_x + 250, 44, 14, 3, 242, 246, 252);
+   SS_DrawText(raw, W, H, stride, leg_x + 268, 41, "EMA200",  1, 242, 246, 252);
+   SS_FillRect(raw, W, H, stride, leg_x + 334, 44, 14, 3, 130, 168, 255);
+   SS_DrawText(raw, W, H, stride, leg_x + 352, 41, "BB(20,2)", 1, 146, 182, 255);
    // SECTION 0: SIGNAL MOMENT — M1 PRICE + TRIPLE DIVERGENCE (1->2->3) + TRIGGER RSI(14) (Y = 74..750)
    const int MARGIN = 16;
    const int GAP    = 10;
@@ -51243,14 +51285,14 @@ bool SS_RenderStopMtfEmaPng(const string rel_path, const bool copy_common,
                                       has_dir, is_bull, step, reason, pnl,
                                       avg_px, sl_px, sig_time, is_win_shot,
                                       MARGIN, 74, FULL_W);
-   // SECTION 1: AT SIGNAL MOMENT — 2 x 3 Multi-Timeframe Chart Grid (M1+BB, M5, M15 top; M30, H1, H4 bottom)
+   // SECTION 1: AT SIGNAL MOMENT — 2 x 3 Multi-Timeframe Chart Grid (M1, M5, M15 | M30, H1, H4) ALL with EMA 30/50/100/200 + BB(20,2)
    const int BAR_H = 22;
    const int EMA_BAR_Y = 764;
    SS_FillRect(raw, W, H, stride, MARGIN, EMA_BAR_Y, FULL_W, BAR_H, 23, 31, 42);
    SS_DrawRectBorder(raw, W, H, stride, MARGIN, EMA_BAR_Y, FULL_W, BAR_H, 48, 62, 78);
    SS_FillRect(raw, W, H, stride, MARGIN, EMA_BAR_Y, 4, BAR_H, 0, 212, 255);
    SS_DrawText(raw, W, H, stride, MARGIN + 12, EMA_BAR_Y + 7,
-               StringFormat("AT SIGNAL MOMENT (%s):  MULTI-TIMEFRAME EMA 30 / 50 / 100 / 200 (M1 + BB(20,2), M5, M15, M30, H1, H4)",
+               StringFormat("AT SIGNAL MOMENT (%s):  MULTI-TIMEFRAME EMA 30 / 50 / 100 / 200 + BB(20,2)  (M1, M5, M15, M30, H1, H4)",
                             (has_sig_snap ? TimeToString(sig_time, TIME_DATE | TIME_SECONDS) : TimeToString(stop_time, TIME_DATE | TIME_SECONDS))),
                1, 224, 236, 248);
    const ENUM_TIMEFRAMES tfs[6] = {PERIOD_M1, PERIOD_M5, PERIOD_M15, PERIOD_M30, PERIOD_H1, PERIOD_H4};
@@ -51269,7 +51311,7 @@ bool SS_RenderStopMtfEmaPng(const string rel_path, const bool copy_common,
                             cx, cy, CARD_W, CARD_H,
                             has_dir, is_bull, s1_px, avg_px, sl_px,
                             sig_time, has_sig_snap, sig_close,
-                            summaries[k], (k == 0), tmp_bbw);
+                            summaries[k], true, tmp_bbw);
       if(k == 0) m1_bbw_pct = tmp_bbw;
    }
    // SECTION 2: Full-Width EMA 30/50/100/200 Summary Matrix (Y = 1752..1964)
