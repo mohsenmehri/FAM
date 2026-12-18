@@ -867,23 +867,6 @@ input int    inp_reference_extra_ticks = 1;
 input bool   inp_reference_pause_entries_without_target = true;
 input double inp_reference_emergency_stop_dollars = 0.0; // 0 = use inp_max_loss_dollars (legacy basket $ stop, default 300); >0 = custom basket $ stop for reference setups; set BOTH to 0 for exact Divergence.txt NO-STOP parity.
 input bool   inp_reference_tester_replay = true; // Tester: also log isolated TV_REPLAY close/OHLC fills (not orders)
-input group "=============== 5-Step ATR Risk, Step4/5 TP & Entry Filters ==============="
-input bool   inp_use_atr_basket_stop        = true;  // Replace fixed $300 stop with structural ATR stop beyond Step 5 (keeps all 5 steps intact)
-input double inp_atr_stop_beyond_step5_mult = 3.0;   // Extra ATRDistance (D) beyond Step 5 before basket stop (3.0 => 120D total; 5.0 => 150D)
-input bool   inp_use_atr_risk_lot_sizing    = true;  // Auto-size Step-1 base lot from ATR so full 5-step stop risks ~inp_atr_risk_per_setup_usd
-input double inp_atr_risk_per_setup_usd     = 300.0; // Target $ risk per 5-step setup at the ATR stop (constant across low & high Gold ATR!)
-input double inp_atr_max_base_lot           = 0.10;  // Safety ceiling on auto-sized Step-1 base lot (Step 5 = 5x base lot; 0 = broker limit)
-input double inp_atr_stop_min_dollars       = 0.0;   // Optional minimum floor ($) for ATR basket stop (0 = off)
-input double inp_atr_stop_max_dollars       = 0.0;   // Optional maximum ceiling ($) for ATR basket stop (0 = off; lets Step 5 finish in high ATR)
-input double inp_step4_tp_offset_d          = 0.25;  // Step 4 TP offset beyond net BE in ATRDistance units (0.0 = classic Pine BE; 0.25 = positive profit)
-input double inp_step5_tp_offset_d          = 0.25;  // Step 5 TP offset beyond net BE in ATRDistance units (0.0 = classic Pine BE; 0.25 = positive profit)
-input bool   inp_block_bad_asia_hours       = true;  // Block worst Asia server hours (default 03:00..05:59)
-input int    inp_bad_hours_start            = 3;     // First blocked server hour (inclusive, 0..23)
-input int    inp_bad_hours_end              = 5;     // Last blocked server hour (inclusive, 0..23)
-input bool   inp_use_h4_room_filter         = true;  // Block counter-breakout entries too close to H4 50-bar high/low
-input double inp_min_room_against_atr_h4    = 3.0;   // Minimum H4 RoomAgainstATR (walk-forward verified >= 3.0)
-input bool   inp_use_h1_di_filter           = false; // Optional: require H1 DI alignment >= inp_min_h1_di_aligned
-input double inp_min_h1_di_aligned          = -5.0;  // Minimum H1 (+DI - -DI) aligned with trade direction
 input group "=============== General Settings ==============="
 input ulong    inp_magic_number     = 123456;
 input int      inp_slippage_points  = 10;
@@ -972,6 +955,7 @@ input int      inp_level_line_width       = 1;                // Pine levelWidth
 input int      inp_divergence_line_width  = 2;                // Divergence.txt lineWidth default
 input group "=============== Stop Screenshot Options ==============="
 input bool     inp_screenshot_on_stop          = true;              // Auto-capture chart PNG when a position/setup hits Stop (SL / SL_DOLLAR / ACCOUNT_STOP / STOP_OUT)
+input bool     inp_stop_ema_mtf_screenshot     = true;              // Also save STOP-moment 6-TF (M1/M5/M15/M30/H1/H4) EMA 30/50/100/200 chart PNG
 input string   inp_stop_screenshot_folder      = "StopScreenshots"; // Subfolder under MQL5\Files\ (and Terminal\Common\Files\ when copy enabled)
 input int      inp_stop_screenshot_width       = 1920;              // Screenshot width in pixels (0 = current chart width)
 input int      inp_stop_screenshot_height      = 1080;              // Screenshot height in pixels (0 = current chart height)
@@ -12776,10 +12760,6 @@ public:
    bool is_bullish, is_active, is_above_ema200, use_ema200_as_target, external_close_handled;
    double stop_levels[5], break_even_levels[4], target_levels[5];
    double atr_distance, ema200_at_entry;
-   // Per-setup ATR-normalized 5-step sizing & structural basket stop (0 = legacy fixed mode)
-   double setup_base_lot;
-   double setup_atr_stop_dollars;
-   double setup_atr_stop_price;
    datetime created_time;
    datetime signal_time;
    double max_drawdown_money, max_drawdown_percent, peak_profit, lowest_profit, entry_balance, entry_equity;
@@ -12840,7 +12820,6 @@ public:
       ArrayInitialize(break_even_levels, 0);
       ArrayInitialize(target_levels, 0);
       atr_distance = ema200_at_entry = 0;
-      setup_base_lot = setup_atr_stop_dollars = setup_atr_stop_price = 0.0;
       signal_time = created_time = 0;
       max_drawdown_money = max_drawdown_percent = peak_profit = lowest_profit = entry_balance = entry_equity = 0;
       pending_step_entry = 0;
@@ -14397,15 +14376,6 @@ bool ReferenceInputsValid()
    if(inp_reference_pivot_name_offset < 0.0 || inp_reference_pivot_name_offset > 5.0 ||
       inp_reference_keep_patterns < 1 || inp_reference_keep_patterns > 30)
       { LogError("Invalid reference display settings (pivot name offset 0..5 ATR, keep patterns 1..30)"); return false; }
-   if(inp_atr_stop_beyond_step5_mult < 0.0 || inp_atr_risk_per_setup_usd < 0.0 ||
-      inp_atr_max_base_lot < 0.0 || inp_atr_stop_min_dollars < 0.0 || inp_atr_stop_max_dollars < 0.0 ||
-      (inp_atr_stop_min_dollars > 0.0 && inp_atr_stop_max_dollars > 0.0 &&
-       inp_atr_stop_min_dollars > inp_atr_stop_max_dollars) ||
-      inp_step4_tp_offset_d < 0.0 || inp_step5_tp_offset_d < 0.0 ||
-      inp_bad_hours_start < 0 || inp_bad_hours_start > 23 ||
-      inp_bad_hours_end < 0 || inp_bad_hours_end > 23 ||
-      inp_min_room_against_atr_h4 < 0.0)
-      { LogError("Invalid 5-step ATR risk / Step4-5 TP / walk-forward filter settings"); return false; }
    return true;
 }
 bool ValidateInputs()
@@ -15498,9 +15468,6 @@ void SaveSetupBackup(int idx)
    FileWriteString(h, "CurrentStep="       + IntegerToString(g_setups[idx].current_step)              + "\n");
    FileWriteString(h, "MaxStepReached="    + IntegerToString(g_setups[idx].max_step_reached)          + "\n");
    FileWriteString(h, "ATRDistance="       + DoubleToString(g_setups[idx].atr_distance, _Digits)      + "\n");
-   FileWriteString(h, "SetupBaseLot="      + DoubleToString(g_setups[idx].setup_base_lot, 8)          + "\n");
-   FileWriteString(h, "SetupAtrStopUSD="   + DoubleToString(g_setups[idx].setup_atr_stop_dollars, 2)  + "\n");
-   FileWriteString(h, "SetupAtrStopPrice=" + DoubleToString(g_setups[idx].setup_atr_stop_price, _Digits) + "\n");
    FileWriteString(h, "EntryBalance="      + DoubleToString(g_setups[idx].entry_balance, 2)           + "\n");
    FileWriteString(h, "EntryEquity="       + DoubleToString(g_setups[idx].entry_equity, 2)            + "\n");
    FileWriteString(h, "EMA200AtEntry="     + DoubleToString(g_setups[idx].ema200_at_entry, _Digits)   + "\n");
@@ -15778,12 +15745,6 @@ bool LoadSetupBackup(string fn, int &idx)
          temp.mae_money = StringToDouble(val);
       else if(key == "Magic")
          file_magic = StringToInteger(val);
-      else if(key == "SetupBaseLot")
-         temp.setup_base_lot = StringToDouble(val);
-      else if(key == "SetupAtrStopUSD")
-         temp.setup_atr_stop_dollars = StringToDouble(val);
-      else if(key == "SetupAtrStopPrice")
-         temp.setup_atr_stop_price = StringToDouble(val);
       else if(key == "DivValid")
          temp.div_valid = (StringToInteger(val) == 1);
       else if(key == "DivScale")
@@ -16346,12 +16307,7 @@ void ReferenceBuildLadder(const bool bullish, const double first_fill, const dou
    double d = MathAbs(ladder.levels[1] - ladder.levels[0]);
    ladder.targets[0] = ReferenceRoundToTick(ladder.levels[0] + sign * d);
    for(int leg = 1; leg < 5; leg++)
-   {
-      double off_mult = (leg < 3 ? 0.5
-                         : (leg == 3 ? MathMax(0.0, inp_step4_tp_offset_d)
-                                     : MathMax(0.0, inp_step5_tp_offset_d)));
-      ladder.targets[leg] = ReferenceRoundToTick(ladder.break_evens[leg-1] + sign * d * off_mult);
-   }
+      ladder.targets[leg] = ReferenceRoundToTick(ladder.break_evens[leg-1] + (leg < 3 ? sign * d / 2.0 : 0.0));
 }
 bool ReferenceNetBreakEven(const bool bullish, const double average, double &result)
 {
@@ -16373,8 +16329,7 @@ bool ReferenceNetBreakEven(const bool bullish, const double average, double &res
 }
 bool ReferenceActiveTarget(const bool bullish, const int step, const double planned,
                            const double average, double &target,
-                           const double ema200_counter_fixed_target = 0.0,
-                           const double atr_distance = 0.0)
+                           const double ema200_counter_fixed_target = 0.0)
 {
    target = 0.0;
    double net_be = 0.0;
@@ -16391,20 +16346,7 @@ bool ReferenceActiveTarget(const bool bullish, const int step, const double plan
       if(!bullish && target >= average) target = net_be;
       return target > 0.0;
    }
-   if(step >= 4)
-   {
-      double off_mult = (step == 4 ? MathMax(0.0, inp_step4_tp_offset_d)
-                                   : MathMax(0.0, inp_step5_tp_offset_d));
-      if(off_mult > 0.0 && ReferenceValid(atr_distance) && atr_distance > 0.0)
-      {
-         double raw_tp = net_be + (bullish ? 1.0 : -1.0) * off_mult * atr_distance;
-         target = ReferenceRoundToTick(raw_tp);
-         if(bullish && target < net_be) target = net_be;
-         if(!bullish && target > net_be) target = net_be;
-      }
-      else
-         target = net_be;
-   }
+   if(step >= 4) target = net_be;
    else if(ReferenceValid(planned) && planned > 0.0)
       target = bullish ? MathMax(planned, net_be) : MathMin(planned, net_be);
    return target > 0.0;
@@ -16418,7 +16360,7 @@ struct SReferenceReplay
 {
    bool bullish;
    int step;
-   double volume, notional, target, atr_distance;
+   double volume, notional, target;
    SReferenceLadder ladder;
 };
 SReferenceReplay g_ref_replay;
@@ -16437,8 +16379,7 @@ void ReferenceReplayFill(const datetime bar_time, const double price)
    g_ref_replay.volume += step; // units of the base quantity; cancels out of the average
    g_ref_replay.notional += step * price;
    ReferenceActiveTarget(g_ref_replay.bullish, step, g_ref_replay.ladder.targets[step-1],
-                         g_ref_replay.notional / g_ref_replay.volume, g_ref_replay.target,
-                         0.0, g_ref_replay.atr_distance);
+                         g_ref_replay.notional / g_ref_replay.volume, g_ref_replay.target);
    ReferenceReplayLog(step == 1 ? "CLOSE_ENTRY" : "LIMIT_ENTRY", bar_time, price);
 }
 void ReferenceReplayStart(const bool bullish, const MqlRates &bar)
@@ -16446,8 +16387,7 @@ void ReferenceReplayStart(const bool bullish, const MqlRates &bar)
    if(g_ref_replay.step != 0) return;
    g_ref_replay.bullish = bullish;
    g_ref_replay.volume = g_ref_replay.notional = 0.0;
-   g_ref_replay.atr_distance = ReferenceStepDistance();
-   ReferenceBuildLadder(bullish, bar.close, g_ref_replay.atr_distance, g_ref_replay.ladder);
+   ReferenceBuildLadder(bullish, bar.close, ReferenceStepDistance(), g_ref_replay.ladder);
    ReferenceReplayFill(bar.time, bar.close);
 }
 void ReferenceReplaySegment(const datetime bar_time, const double price, const bool at_open)
@@ -16789,86 +16729,6 @@ bool ReferenceCanOpenNewSetup(const bool bullish, string &reason)
    }
    return true;
 }
-bool ReferenceIsBlockedServerHour(const datetime bar_time, int &out_hour)
-{
-   out_hour = -1;
-   if(!inp_block_bad_asia_hours || bar_time <= 0) return false;
-   MqlDateTime dt;
-   TimeToStruct(bar_time, dt);
-   out_hour = dt.hour;
-   if(inp_bad_hours_start <= inp_bad_hours_end)
-      return (out_hour >= inp_bad_hours_start && out_hour <= inp_bad_hours_end);
-   return (out_hour >= inp_bad_hours_start || out_hour <= inp_bad_hours_end);
-}
-bool ReferencePassWalkForwardFilters(const bool bullish, const MqlRates &bar, string &block_reason)
-{
-   block_reason = "";
-   // 1) Bad Asia server-hour filter (default 03..05 where 58% of Asia stops occur)
-   int srv_hour = -1;
-   if(ReferenceIsBlockedServerHour(bar.time, srv_hour))
-   {
-      block_reason = "BAD_ASIA_HOUR_" + IntegerToString(srv_hour);
-      return false;
-   }
-   // 2) H4 RoomAgainstATR filter (exact 50-bar H4 high/low / H4 ATR shift-1 parity with RX_Features)
-   if(inp_use_h4_room_filter && inp_min_room_against_atr_h4 > 0.0)
-   {
-      int tf_h4 = -1;
-      for(int ti = 0; ti < TF_COUNT; ti++)
-         if(g_tf[ti].timeframe == PERIOD_H4) { tf_h4 = ti; break; }
-      if(tf_h4 >= 0 && g_tf[tf_h4].CopyIndicatorBuffers(5))
-      {
-         double atr_h4 = g_tf[tf_h4].GetBufferValue(g_tf[tf_h4].buffer_atr, 1);
-         int bars_h4 = iBars(_Symbol, PERIOD_H4);
-         int lookback = (bars_h4 < 52 ? MathMax(10, bars_h4 - 2) : 50);
-         if(ReferenceValid(atr_h4) && atr_h4 > 0.0 && bars_h4 >= 12 && lookback > 0)
-         {
-            double hi = -1e100, lo = 1e100;
-            for(int b = 1; b <= lookback; b++)
-            {
-               double h = iHigh(_Symbol, PERIOD_H4, b);
-               double l = iLow(_Symbol, PERIOD_H4, b);
-               if(h > hi) hi = h;
-               if(l < lo) lo = l;
-            }
-            if(hi > lo)
-            {
-               double room_against = bullish ? (bar.close - lo) / atr_h4
-                                             : (hi - bar.close) / atr_h4;
-               if(room_against < inp_min_room_against_atr_h4)
-               {
-                  block_reason = "H4_ROOM_ATR(" + DoubleToString(room_against, 2) + "<" +
-                                 DoubleToString(inp_min_room_against_atr_h4, 2) + ")";
-                  return false;
-               }
-            }
-         }
-      }
-   }
-   // 3) Optional H1 DI aligned filter (closed shift-1 +DI/-DI)
-   if(inp_use_h1_di_filter)
-   {
-      int tf_h1 = -1;
-      for(int ti = 0; ti < TF_COUNT; ti++)
-         if(g_tf[ti].timeframe == PERIOD_H1) { tf_h1 = ti; break; }
-      if(tf_h1 >= 0 && g_tf[tf_h1].CopyIndicatorBuffers(5))
-      {
-         double pdi = g_tf[tf_h1].GetBufferValue(g_tf[tf_h1].buffer_plus_di, 1);
-         double mdi = g_tf[tf_h1].GetBufferValue(g_tf[tf_h1].buffer_minus_di, 1);
-         if(ReferenceValid(pdi) && ReferenceValid(mdi) && (pdi > 0.0 || mdi > 0.0))
-         {
-            double di_aligned = bullish ? (pdi - mdi) : (mdi - pdi);
-            if(di_aligned < inp_min_h1_di_aligned)
-            {
-               block_reason = "H1_DI_ALIGNED(" + DoubleToString(di_aligned, 1) + "<" +
-                              DoubleToString(inp_min_h1_di_aligned, 1) + ")";
-               return false;
-            }
-         }
-      }
-   }
-   return true;
-}
 void ReferenceHandleSignal(const bool bullish, const SReferencePattern &pattern, const MqlRates &bar)
 {
    string source = "DIVERGENCE_TXT_" + ReferenceScaleName(pattern.scale);
@@ -16885,12 +16745,6 @@ void ReferenceHandleSignal(const bool bullish, const SReferencePattern &pattern,
    {
       Print("DIVERGENCE_TXT_SIGNAL_BLOCKED|Reason=SESSION_FILTER|Side=", bullish ? "BUY" : "SELL",
             "|Hint=inp_use_session_filter");
-      return;
-   }
-   string wf_reason = "";
-   if(!ReferencePassWalkForwardFilters(bullish, bar, wf_reason))
-   {
-      Print("DIVERGENCE_TXT_SIGNAL_BLOCKED|Reason=", wf_reason, "|Side=", bullish ? "BUY" : "SELL");
       return;
    }
    string gate_reason = "";
@@ -17868,120 +17722,6 @@ double NormalizeBrokerLot(double lot)
    if(max_lot > 0.0) lot = MathMin(max_lot, lot);
    return NormalizeDouble(lot, 8);
 }
-// Account-currency value of a 1.0 price move on 1.0 standard lot.
-// Uses MT5's native OrderCalcProfit() first so broker SYMBOL_TRADE_TICK_VALUE
-// mismatches (e.g. 10x discrepancy on 2/3-digit XAUUSD) can never mis-size lots or stops.
-double ReferenceValuePerPriceUnit()
-{
-   double ref_px = SymbolInfoDouble(_Symbol, SYMBOL_BID);
-   if(ref_px <= 0.0) ref_px = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
-   if(ref_px <= 0.0) ref_px = iClose(_Symbol, PERIOD_CURRENT, 1);
-   double pt = SymbolInfoDouble(_Symbol, SYMBOL_POINT);
-   double delta = MathMax(pt * 100.0, ref_px * 0.001);
-   if(delta <= 0.0) delta = 1.0;
-   double calc_profit = 0.0;
-   if(ref_px > 0.0 &&
-      OrderCalcProfit(ORDER_TYPE_BUY, _Symbol, 1.0, ref_px, ref_px + delta, calc_profit) &&
-      ReferenceValid(calc_profit) && calc_profit > 0.0)
-      return calc_profit / delta;
-   double tick_size = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
-   if(tick_size <= 0.0) tick_size = pt;
-   double tick_val = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_VALUE_LOSS);
-   if(tick_val <= 0.0) tick_val = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_VALUE);
-   if(tick_size <= 0.0 || tick_val <= 0.0) return 0.0;
-   return tick_val / tick_size;
-}
-// Compute Step-1 base lot from ATRDistance so a full 5-step ladder hitting the
-// structural ATR stop (K*D beyond Step 5) risks approximately inp_atr_risk_per_setup_usd.
-double ReferenceComputeSetupBaseLot(const double atr_distance)
-{
-   double fallback = NormalizeBrokerLot(inp_reference_base_lot);
-   if(!inp_use_atr_risk_lot_sizing || inp_use_custom_step_lots ||
-      inp_atr_risk_per_setup_usd <= 0.0 || !ReferenceValid(atr_distance) || atr_distance <= 0.0)
-      return fallback;
-   double v_per_price = ReferenceValuePerPriceUnit();
-   if(v_per_price <= 0.0) return fallback;
-   double k = MathMax(0.0, inp_atr_stop_beyond_step5_mult);
-   // Exact 1:2:3:4:5 loss at L5 - sign*K*D: (1*11 + 2*10 + 3*8 + 4*5 + 5*0 + 15*K) = 75 + 15*K
-   double unit_loss_at_stop = (75.0 + 15.0 * k) * atr_distance * v_per_price;
-   if(unit_loss_at_stop <= 0.0) return fallback;
-   double raw_lot = inp_atr_risk_per_setup_usd / unit_loss_at_stop;
-   if(inp_atr_max_base_lot > 0.0)
-      raw_lot = MathMin(raw_lot, inp_atr_max_base_lot);
-   double max_lot = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MAX);
-   if(max_lot > 0.0)
-      raw_lot = MathMin(raw_lot, max_lot / 5.0);
-   return NormalizeBrokerLot(raw_lot);
-}
-double ReferenceStepLotForSetup(const int setup_idx, const int step)
-{
-   int leg = MathMax(1, MathMin(5, step));
-   if(inp_use_custom_step_lots)
-      return NormalizeBrokerLot(GetCustomStepLot(leg));
-   double base = (setup_idx >= 0 && setup_idx < g_setup_cnt &&
-                  g_setups[setup_idx].setup_base_lot > 0.0)
-                 ? g_setups[setup_idx].setup_base_lot
-                 : inp_reference_base_lot;
-   return NormalizeBrokerLot(base * leg);
-}
-// Exact floating loss ($) when all 5 legs of this setup reach L5 - sign * K * D.
-// Uses actual normalized step lots so broker min_lot clamping still gives Step 5 full room.
-double ReferenceComputeAtrBasketStopDollars(const int setup_idx, const double atr_distance)
-{
-   if(!inp_use_atr_basket_stop || !ReferenceValid(atr_distance) || atr_distance <= 0.0)
-      return 0.0;
-   double v_per_price = ReferenceValuePerPriceUnit();
-   if(v_per_price <= 0.0) return 0.0;
-   double k = MathMax(0.0, inp_atr_stop_beyond_step5_mult);
-   const double step_off[5] = {0.0, 1.0, 3.0, 6.0, 11.0};
-   double total_stop_usd = 0.0;
-   for(int s = 0; s < 5; s++)
-   {
-      double leg_lot = ReferenceStepLotForSetup(setup_idx, s + 1);
-      double dist_to_stop = ((11.0 + k) - step_off[s]) * atr_distance;
-      total_stop_usd += leg_lot * dist_to_stop * v_per_price;
-   }
-   if(inp_atr_stop_min_dollars > 0.0)
-      total_stop_usd = MathMax(total_stop_usd, inp_atr_stop_min_dollars);
-   if(inp_atr_stop_max_dollars > 0.0)
-      total_stop_usd = MathMin(total_stop_usd, inp_atr_stop_max_dollars);
-   return NormalizeDouble(total_stop_usd, 2);
-}
-double ReferenceGetSetupDollarStop(const int setup_idx)
-{
-   if(inp_use_atr_basket_stop && setup_idx >= 0 && setup_idx < g_setup_cnt)
-   {
-      if(g_setups[setup_idx].setup_atr_stop_dollars > 0.0)
-         return g_setups[setup_idx].setup_atr_stop_dollars;
-      if(g_setups[setup_idx].atr_distance > 0.0)
-      {
-         double calc = ReferenceComputeAtrBasketStopDollars(setup_idx, g_setups[setup_idx].atr_distance);
-         if(calc > 0.0)
-         {
-            g_setups[setup_idx].setup_atr_stop_dollars = calc;
-            return calc;
-         }
-      }
-   }
-   return (inp_reference_emergency_stop_dollars > 0.0)
-          ? inp_reference_emergency_stop_dollars : inp_max_loss_dollars;
-}
-// When ATR basket stop is active, ensure the global account kill switch never
-// amputates an active 5-step setup mid-ladder below its structural ATR stop.
-double ReferenceGetEffectiveAccountStopDollars()
-{
-   if(inp_account_stop_dollars <= 0.0) return 0.0;
-   if(!inp_use_atr_basket_stop) return inp_account_stop_dollars;
-   double active_stop_sum = 0.0;
-   for(int i = 0; i < g_setup_cnt; i++)
-   {
-      if(!g_setups[i].is_active) continue;
-      double s = ReferenceGetSetupDollarStop(i);
-      if(s > 0.0) active_stop_sum += s;
-   }
-   if(active_stop_sum <= 0.0) return inp_account_stop_dollars;
-   return MathMax(inp_account_stop_dollars, active_stop_sum * 1.20);
-}
 void PO_GetSessionNameAndId(datetime t, string &session_name, int &session_id)
 {
    session_name = "Unknown";
@@ -18323,7 +18063,8 @@ void RecordPositionOpenBySetup(int setup_idx,
    rec.fill_price  = fill_price;
    rec.indicator_shift_used = 0;
    rec.planned_entry_level = g_setups[setup_idx].stop_levels[step_no - 1];
-   rec.dollar_stop_usd = ReferenceGetSetupDollarStop(setup_idx);
+   rec.dollar_stop_usd = (inp_reference_emergency_stop_dollars > 0.0)
+                         ? inp_reference_emergency_stop_dollars : inp_max_loss_dollars;
    rec.tp1 = g_setups[setup_idx].target_levels[0];
    rec.tp2 = g_setups[setup_idx].target_levels[1];
    rec.tp3 = g_setups[setup_idx].target_levels[2];
@@ -18377,8 +18118,7 @@ void RecordPositionOpenBySetup(int setup_idx,
          ema200_counter_fixed_target = (live_ema200 > 0.0) ? live_ema200 : g_setups[setup_idx].ema200_at_entry;
       }
    }
-   ReferenceActiveTarget(rec.is_buy, step_no, planned, rec.actual_basket_be, rec.current_target_price,
-                         ema200_counter_fixed_target, g_setups[setup_idx].atr_distance);
+   ReferenceActiveTarget(rec.is_buy, step_no, planned, rec.actual_basket_be, rec.current_target_price, ema200_counter_fixed_target);
    rec.recovery_to_current_target_points = PO_RecoveryPoints(rec.is_buy, fill_price, rec.current_target_price);
    rec.recovery_to_current_target_atr = PO_PointsToATR(rec.recovery_to_current_target_points, atr_main_live);
    if(step_no < 5)
@@ -19959,19 +19699,8 @@ bool ReferenceSyncFirstFill(const int idx)
    bool bullish = g_setups[idx].is_bullish;
    SReferenceLadder ladder;
    ReferenceBuildLadder(bullish, price, g_setups[idx].atr_distance, ladder);
-   if(g_setups[idx].setup_base_lot <= 0.0)
-      g_setups[idx].setup_base_lot = ReferenceComputeSetupBaseLot(g_setups[idx].atr_distance);
-   if(inp_use_atr_basket_stop)
-   {
-      double stop_sign = bullish ? 1.0 : -1.0;
-      g_setups[idx].setup_atr_stop_dollars = ReferenceComputeAtrBasketStopDollars(idx, g_setups[idx].atr_distance);
-      g_setups[idx].setup_atr_stop_price = ReferenceRoundToTick(
-         ladder.levels[4] - stop_sign * MathMax(0.0, inp_atr_stop_beyond_step5_mult) * g_setups[idx].atr_distance);
-   }
    Print("DIVERGENCE_TXT_STEP1|Setup=",id,"|SignalClose=",DoubleToString(g_setups[idx].stop_levels[0],_Digits),
-         "|BrokerFill=",DoubleToString(price,_Digits),"|FillTime=",TimeToString(fill_time,TIME_DATE|TIME_SECONDS),
-         "|BaseLot=",DoubleToString(ReferenceStepLotForSetup(idx,1),2),
-         "|StopUSD=",DoubleToString(ReferenceGetSetupDollarStop(idx),2));
+         "|BrokerFill=",DoubleToString(price,_Digits),"|FillTime=",TimeToString(fill_time,TIME_DATE|TIME_SECONDS));
    ArrayCopy(g_setups[idx].stop_levels, ladder.levels);
    ArrayCopy(g_setups[idx].break_even_levels, ladder.break_evens);
    ArrayCopy(g_setups[idx].target_levels, ladder.targets);
@@ -20020,16 +19749,8 @@ bool CreateSetupWithPrediction(bool is_bull, double &ent[], double &be[], double
    ArrayCopy(g_setups[idx].stop_levels, ent);
    ArrayCopy(g_setups[idx].break_even_levels, be);
    ArrayCopy(g_setups[idx].target_levels, tp);
-   // Reference steps 4/5 use the Pine fee-adjusted target (plus optional ATR offset).
+   // Reference steps 4/5 use the Pine fee-adjusted target.
    g_setups[idx].atr_distance = dist;
-   g_setups[idx].setup_base_lot = ReferenceComputeSetupBaseLot(dist);
-   if(inp_use_atr_basket_stop)
-   {
-      double stop_sign = is_bull ? 1.0 : -1.0;
-      g_setups[idx].setup_atr_stop_dollars = ReferenceComputeAtrBasketStopDollars(idx, dist);
-      g_setups[idx].setup_atr_stop_price = ReferenceRoundToTick(
-         ent[4] - stop_sign * MathMax(0.0, inp_atr_stop_beyond_step5_mult) * dist);
-   }
    g_setups[idx].signal_time = signal_time;
    g_setups[idx].created_time = TimeCurrent();
    if(g_live_div_geometry_ready)
@@ -20121,7 +19842,9 @@ void StoreSignal(datetime t, bool is_bull, double &ent[], double &be[], double &
 }
 double ReferenceStepLot(const int step)
 {
-   return ReferenceStepLotForSetup(-1, step);
+   int leg = MathMax(1, MathMin(5, step));
+   double lot = inp_use_custom_step_lots ? GetCustomStepLot(leg) : inp_reference_base_lot * leg;
+   return NormalizeBrokerLot(lot);
 }
 bool PlaceEntry(int id, bool is_long, int step)
 {
@@ -20132,17 +19855,16 @@ bool PlaceEntry(int id, bool is_long, int step)
       return false;
    // Account-level kill switch: while the account is at/below the stop, block
    // new entries from this EA (prevents open->immediate-close churn).
-   double eff_acct_stop = ReferenceGetEffectiveAccountStopDollars();
-   if(eff_acct_stop > 0.0 &&
-      AccountInfoDouble(ACCOUNT_EQUITY) - AccountInfoDouble(ACCOUNT_BALANCE) <= -eff_acct_stop)
+   if(inp_account_stop_dollars > 0.0 &&
+      AccountInfoDouble(ACCOUNT_EQUITY) - AccountInfoDouble(ACCOUNT_BALANCE) <= -inp_account_stop_dollars)
    {
-      Print("ACCOUNT_STOP|EntryBlocked|Setup=", id, "|Step=", step, "|Limit=", DoubleToString(eff_acct_stop, 2));
+      Print("ACCOUNT_STOP|EntryBlocked|Setup=", id, "|Step=", step);
       return false;
    }
    if(!IsMarketOpen() || !IsSpreadOK()) return false;
    int ref_idx = FindSetupIndexById(id);
    if(ref_idx < 0) return false;
-   double lot = ReferenceStepLotForSetup(ref_idx, step);
+   double lot = ReferenceStepLot(step);
    string comment = BuildComment(id);
    // Recheck the explicit symbol session and broker state immediately
    // before every execution request. A closed market is a skip, not a
@@ -21771,7 +21493,7 @@ void FinalizeSnapshot(int setup_idx, double profit, string close_evt)
    g_current_snapshot.mae_money = g_setups[setup_idx].mae_money;
    double tick_val  = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_VALUE);
    double tick_size = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
-   double base_lot = ReferenceStepLotForSetup(setup_idx, 1);
+   double base_lot = ReferenceStepLot(1);
    if(tick_val > 0.0 && tick_size > 0.0 && base_lot > 0.0)
    {
       double pips_per_dollar = (tick_val / tick_size) * base_lot;
@@ -42744,10 +42466,9 @@ void CalculateGroupStats()
 // exposure left. 0 = off.
 void AccountStopCheck()
 {
-   double eff_acct_stop = ReferenceGetEffectiveAccountStopDollars();
-   if(eff_acct_stop <= 0.0) return;
+   if(inp_account_stop_dollars <= 0.0) return;
    double floating = AccountInfoDouble(ACCOUNT_EQUITY) - AccountInfoDouble(ACCOUNT_BALANCE);
-   if(floating > -eff_acct_stop) return;
+   if(floating > -inp_account_stop_dollars) return;
    if(!IsMarketOpen()) return;
    bool any = CountActiveSetups() > 0;
    if(!any)
@@ -42775,7 +42496,7 @@ void AccountStopCheck()
    // No EA exposure: nothing to close (foreign losses must not spam the log).
    if(!any) return;
    Print("ACCOUNT_STOP|AccountFloating=", DoubleToString(floating, 2),
-         "|Limit=", DoubleToString(-eff_acct_stop, 2),
+         "|Limit=", DoubleToString(-inp_account_stop_dollars, 2),
          "|Action=CLOSE_ALL_EA_POSITIONS");
    bool had_active_setup = false;
    int active_setup_cnt = 0;
@@ -43412,7 +43133,7 @@ bool ReferencePlaceLimitEntry(const int idx, const int step, const double target
    if(g_setups[idx].reference_leg_filled[step-1] || g_setups[idx].reference_order_tickets[step-1] != 0) return false;
    bool bullish = g_setups[idx].is_bullish;
    double price = g_setups[idx].stop_levels[step-1];
-   double volume = ReferenceStepLotForSetup(idx, step);
+   double volume = ReferenceStepLot(step);
    if(price <= 0.0 || volume <= 0.0 || CountPositions(g_setups[idx].setup_id) == 0) return false;
    ENUM_ORDER_TYPE type = bullish ? ORDER_TYPE_BUY_LIMIT : ORDER_TYPE_SELL_LIMIT;
    double margin = 0.0;
@@ -43507,96 +43228,37 @@ void ManageReferenceSetup(const int idx)
       return;
    }
    UpdateDrawdown(idx);
-   // Basket stop for reference setups:
-   // - When inp_use_atr_basket_stop is true: trigger structurally at price
-   //   L5 - sign * inp_atr_stop_beyond_step5_mult * ATRDistance so Steps 1..5 ALWAYS
-   //   complete without premature mid-ladder cutoffs (optional inp_atr_stop_max_dollars
-   //   still enforces an explicit dollar ceiling when > 0).
-   // - Otherwise: classic fixed dollar stop (inp_reference_emergency_stop_dollars or inp_max_loss_dollars).
-   if(inp_use_atr_basket_stop)
+   // Basket $ stop for reference setups — same behavior as the legacy path: the
+   // effective limit is inp_reference_emergency_stop_dollars when > 0, otherwise the
+   // legacy inp_max_loss_dollars (default 300). Set both to 0 for exact Divergence.txt
+   // NO-STOP parity.
+   double ref_dollar_stop = (inp_reference_emergency_stop_dollars > 0.0)
+                            ? inp_reference_emergency_stop_dollars : inp_max_loss_dollars;
+   if(ref_dollar_stop > 0.0)
    {
-      double stop_px = g_setups[idx].setup_atr_stop_price;
-      if(stop_px <= 0.0 && g_setups[idx].stop_levels[4] > 0.0 && g_setups[idx].atr_distance > 0.0)
+      double floating_net = 0.0;
+      string stop_comment = BuildComment(g_setups[idx].setup_id);
+      for(int i = 0; i < PositionsTotal(); i++)
       {
-         double sgn = g_setups[idx].is_bullish ? 1.0 : -1.0;
-         stop_px = ReferenceRoundToTick(
-            g_setups[idx].stop_levels[4] - sgn * MathMax(0.0, inp_atr_stop_beyond_step5_mult) * g_setups[idx].atr_distance);
-         g_setups[idx].setup_atr_stop_price = stop_px;
+         ulong ticket = PositionGetTicket(i);
+         if(ticket == 0 || !PositionSelectByTicket(ticket)) continue;
+         if(PositionGetString(POSITION_SYMBOL) != _Symbol ||
+            PositionGetInteger(POSITION_MAGIC) != (long)inp_magic_number ||
+            PositionGetString(POSITION_COMMENT) != stop_comment) continue;
+         floating_net += PositionGetDouble(POSITION_PROFIT) + PositionGetDouble(POSITION_SWAP);
       }
-      double cur_bid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
-      double cur_ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
-      bool atr_price_hit = (stop_px > 0.0) &&
-                           (g_setups[idx].is_bullish ? (cur_bid > 0.0 && cur_bid <= stop_px)
-                                                     : (cur_ask > 0.0 && cur_ask >= stop_px));
-      if(atr_price_hit)
+      double stop_open_costs = 0.0, stop_close_cost = 0.0, stop_swap = 0.0, stop_volume = 0.0;
+      int stop_positions = 0;
+      if(GetNetBasketCostData(idx, stop_open_costs, stop_close_cost, stop_swap,
+                              stop_volume, stop_positions))
+         floating_net += stop_open_costs;
+      if(floating_net <= -ref_dollar_stop)
       {
          Print("DIVERGENCE_TXT_DOLLAR_STOP|Setup=",g_setups[idx].setup_id,
-               "|Mode=ATR_STEP5_PRICE|Step=",g_setups[idx].current_step,
-               "|Price=",DoubleToString(g_setups[idx].is_bullish ? cur_bid : cur_ask, _Digits),
-               "|StopPrice=",DoubleToString(stop_px, _Digits),
-               "|EstLimitUSD=",DoubleToString(ReferenceGetSetupDollarStop(idx), 2));
+               "|Net=",DoubleToString(floating_net,2),
+               "|Limit=",DoubleToString(ref_dollar_stop,2));
          CloseSetupWithReason(idx, "SL_DOLLAR");
          return;
-      }
-      if(inp_atr_stop_max_dollars > 0.0)
-      {
-         double floating_net = 0.0;
-         string stop_comment = BuildComment(g_setups[idx].setup_id);
-         for(int i = 0; i < PositionsTotal(); i++)
-         {
-            ulong ticket = PositionGetTicket(i);
-            if(ticket == 0 || !PositionSelectByTicket(ticket)) continue;
-            if(PositionGetString(POSITION_SYMBOL) != _Symbol ||
-               PositionGetInteger(POSITION_MAGIC) != (long)inp_magic_number ||
-               PositionGetString(POSITION_COMMENT) != stop_comment) continue;
-            floating_net += PositionGetDouble(POSITION_PROFIT) + PositionGetDouble(POSITION_SWAP);
-         }
-         double stop_open_costs = 0.0, stop_close_cost = 0.0, stop_swap = 0.0, stop_volume = 0.0;
-         int stop_positions = 0;
-         if(GetNetBasketCostData(idx, stop_open_costs, stop_close_cost, stop_swap,
-                                 stop_volume, stop_positions))
-            floating_net += stop_open_costs;
-         if(floating_net <= -inp_atr_stop_max_dollars)
-         {
-            Print("DIVERGENCE_TXT_DOLLAR_STOP|Setup=",g_setups[idx].setup_id,
-                  "|Mode=ATR_MAX_CAP_USD|Step=",g_setups[idx].current_step,
-                  "|Net=",DoubleToString(floating_net,2),
-                  "|Limit=",DoubleToString(inp_atr_stop_max_dollars,2));
-            CloseSetupWithReason(idx, "SL_DOLLAR");
-            return;
-         }
-      }
-   }
-   else
-   {
-      double ref_dollar_stop = ReferenceGetSetupDollarStop(idx);
-      if(ref_dollar_stop > 0.0)
-      {
-         double floating_net = 0.0;
-         string stop_comment = BuildComment(g_setups[idx].setup_id);
-         for(int i = 0; i < PositionsTotal(); i++)
-         {
-            ulong ticket = PositionGetTicket(i);
-            if(ticket == 0 || !PositionSelectByTicket(ticket)) continue;
-            if(PositionGetString(POSITION_SYMBOL) != _Symbol ||
-               PositionGetInteger(POSITION_MAGIC) != (long)inp_magic_number ||
-               PositionGetString(POSITION_COMMENT) != stop_comment) continue;
-            floating_net += PositionGetDouble(POSITION_PROFIT) + PositionGetDouble(POSITION_SWAP);
-         }
-         double stop_open_costs = 0.0, stop_close_cost = 0.0, stop_swap = 0.0, stop_volume = 0.0;
-         int stop_positions = 0;
-         if(GetNetBasketCostData(idx, stop_open_costs, stop_close_cost, stop_swap,
-                                 stop_volume, stop_positions))
-            floating_net += stop_open_costs;
-         if(floating_net <= -ref_dollar_stop)
-         {
-            Print("DIVERGENCE_TXT_DOLLAR_STOP|Setup=",g_setups[idx].setup_id,
-                  "|Mode=FIXED_USD|Step=",g_setups[idx].current_step,
-                  "|Net=",DoubleToString(floating_net,2),
-                  "|Limit=",DoubleToString(ref_dollar_stop,2));
-            CloseSetupWithReason(idx, "SL_DOLLAR");
-            return;
-         }
       }
    }
    int step = g_setups[idx].current_step;
@@ -43614,8 +43276,7 @@ void ManageReferenceSetup(const int idx)
       }
    }
    bool ready = ReferenceBasketAverage(idx, average) &&
-      ReferenceActiveTarget(g_setups[idx].is_bullish, step, g_setups[idx].target_levels[step-1],
-                            average, target, ema200_counter_target, g_setups[idx].atr_distance);
+      ReferenceActiveTarget(g_setups[idx].is_bullish, step, g_setups[idx].target_levels[step-1], average, target, ema200_counter_target);
    TVVisualUpdateLiveSetup(idx, average, target, ready);
    bool positions_ok = false, pending_ok = false;
    if(ready && ema200_counter_target > 0.0)
@@ -45170,8 +44831,9 @@ int OnInit()
    if(inp_screenshot_on_stop && !MQLInfoInteger(MQL_OPTIMIZATION))
    {
       string ss_folder_disp = (inp_stop_screenshot_folder == "" ? "<root>" : inp_stop_screenshot_folder);
-      Print("STOP_SCREENSHOT|Enabled=YES|Mode=PURE_MQL5_SIGNAL_DIAG_PNG(ZERO_DLL)|Target=SIGNAL+DIV+BB+MTF_RSI+ATR+ADX|Folder=",
-            ss_folder_disp, "|CopyToCommon=", (inp_stop_screenshot_copy_common ? "YES" : "NO"));
+      Print("STOP_SCREENSHOT|Enabled=YES|Mode=PURE_MQL5_SIGNAL_DIAG_PNG(ZERO_DLL)|Target=SIGNAL+DIV+BB+MTF_RSI+ATR+ADX|StopEmaMtf=",
+            (inp_stop_ema_mtf_screenshot ? "YES(30/50/100/200)" : "NO"),
+            "|Folder=", ss_folder_disp, "|CopyToCommon=", (inp_stop_screenshot_copy_common ? "YES" : "NO"));
    }
    if(inp_win_screenshot_enable && !MQLInfoInteger(MQL_OPTIMIZATION))
    {
@@ -45220,17 +44882,6 @@ int OnInit()
       Print("DIVERGENCE_TXT_BROKER_SL|AtrMult=",DoubleToString(inp_broker_protection_sl_atr,2));
    if(inp_account_stop_dollars > 0.0)
       Print("ACCOUNT_STOP|Limit=",DoubleToString(inp_account_stop_dollars,2),"|Basis=ACCOUNT_EQUITY_MINUS_BALANCE");
-   Print("FIVE_STEP_UPGRADE|AtrStop=",(inp_use_atr_basket_stop ? "ON(PRICE_BEYOND_S5)" : "OFF"),
-         "|BeyondS5=",DoubleToString(inp_atr_stop_beyond_step5_mult,2),"D",
-         "|ValPerUnit=",DoubleToString(ReferenceValuePerPriceUnit(),2),
-         "|AtrLotSizing=",(inp_use_atr_risk_lot_sizing ? "ON" : "OFF"),
-         "|RiskUSD=",DoubleToString(inp_atr_risk_per_setup_usd,2),
-         "|MaxBaseLot=",DoubleToString(inp_atr_max_base_lot,2),
-         "|S4TPOff=",DoubleToString(inp_step4_tp_offset_d,2),"D",
-         "|S5TPOff=",DoubleToString(inp_step5_tp_offset_d,2),"D",
-         "|BadHours=",(inp_block_bad_asia_hours ? (IntegerToString(inp_bad_hours_start)+".."+IntegerToString(inp_bad_hours_end)) : "OFF"),
-         "|H4RoomMin=",(inp_use_h4_room_filter ? DoubleToString(inp_min_room_against_atr_h4,2) : "OFF"),
-         "|H1DIMin=",(inp_use_h1_di_filter ? DoubleToString(inp_min_h1_di_aligned,1) : "OFF"));
    if(ref_stop_active <= 0.0 && inp_broker_protection_sl_atr <= 0.0)
       Print("DIVERGENCE_TXT_RISK_WARNING|Source=NO_STOP|PotentialLossIsNotCapped=YES|PeakFilledExposure=15xBaseLot");
    //Initialize MTF
@@ -47840,7 +47491,6 @@ void TVLeftDashboardUpdate(const bool force = false)
    int  disp_cur_st  = 0;
    if(focus_idx >= 0)
    {
-      lot = ReferenceStepLotForSetup(focus_idx, 1);
       disp_is_live = true;
       disp_is_bull = g_setups[focus_idx].is_bullish;
       disp_sid     = g_setups[focus_idx].setup_id;
@@ -50534,6 +50184,558 @@ bool SS_RenderPureMql5StopChartPng(const string rel_path, const bool copy_common
    out_h = H;
    return true;
 }
+// ============================================================================
+// STOP-MOMENT MULTI-TIMEFRAME EMA 30 / 50 / 100 / 200 PURE-MQL5 PNG RENDERER
+// Captures all 6 timeframes (M1, M5, M15, M30, H1, H4) at the EXACT moment of
+// STOP (bar 0 = stop_time) with candlestick action, EMA 30/50/100/200 curves,
+// S1/AVG/SL markers, stack order, slope, and full bottom numeric status matrix.
+// 100% pure MQL5 — ZERO DLL imports, ZERO extra indicator handles!
+// ============================================================================
+void SS_ComputeEmaSeries(const MqlRates &rates[], const int total, const int period, double &out_ema[])
+{
+   ArrayResize(out_ema, total);
+   ArrayInitialize(out_ema, 0.0);
+   if(total <= 0 || period < 1 || total < period) return;
+   double sum = 0.0;
+   for(int i = 0; i < period; i++)
+      sum += rates[i].close;
+   double ema = sum / (double)period;
+   out_ema[period - 1] = ema;
+   double alpha = 2.0 / ((double)period + 1.0);
+   for(int i = period; i < total; i++)
+   {
+      ema = alpha * rates[i].close + (1.0 - alpha) * ema;
+      out_ema[i] = ema;
+   }
+}
+struct SStopEmaTfSummary
+{
+   string tf_name;
+   bool   valid;
+   double close_px;
+   double ema[4];          // 0=EMA30, 1=EMA50, 2=EMA100, 3=EMA200
+   double ema30_prev5;
+   int    stack_code;      // +1 = 30>50>100>200 (BULL), -1 = 30<50<100<200 (BEAR), 0 = MIXED
+   int    above_cnt;       // count of valid EMAs that close_px is above (0..4)
+   int    valid_ema_cnt;   // count of valid EMAs (0..4)
+   int    against_cnt;     // count of valid EMAs pointing AGAINST trade direction (0..4)
+   int    slope30_dir;     // +1 = UP, -1 = DOWN, 0 = FLAT
+   void Reset()
+   {
+      tf_name = "";
+      valid = false;
+      close_px = 0.0;
+      ArrayInitialize(ema, 0.0);
+      ema30_prev5 = 0.0;
+      stack_code = 0;
+      above_cnt = 0;
+      valid_ema_cnt = 0;
+      against_cnt = 0;
+      slope30_dir = 0;
+   }
+};
+bool SS_DrawStopEmaTfPanel(uchar &raw[], const int W, const int H, const int stride,
+                           const ENUM_TIMEFRAMES tf, const string tf_name,
+                           const int bx, const int by, const int bw, const int bh,
+                           const bool has_dir, const bool is_bull,
+                           const double s1_px, const double avg_px, const double sl_px,
+                           const datetime sig_time, SStopEmaTfSummary &summary)
+{
+   summary.Reset();
+   summary.tf_name = tf_name;
+   // Card background & border
+   SS_FillRect(raw, W, H, stride, bx, by, bw, bh, 19, 24, 32);
+   SS_DrawRectBorder(raw, W, H, stride, bx, by, bw, bh, 46, 58, 72);
+   // Header strip (32px) + EMA numeric strip (18px)
+   SS_FillRect(raw, W, H, stride, bx + 1, by + 1, bw - 2, 30, 24, 31, 42);
+   SS_DrawHLine(raw, W, H, stride, bx + 1, bx + bw - 2, by + 31, false, 40, 52, 66);
+   SS_FillRect(raw, W, H, stride, bx + 1, by + 32, bw - 2, 18, 21, 27, 36);
+   SS_DrawHLine(raw, W, H, stride, bx + 1, bx + bw - 2, by + 50, false, 36, 46, 60);
+   // Fetch up to 470 chronological bars ending at STOP moment (shift 0)
+   const int VIS_BARS = 70;
+   const int REQ_BARS = 470;
+   MqlRates all_rates[];
+   ArraySetAsSeries(all_rates, false);
+   int copied = CopyRates(_Symbol, tf, 0, REQ_BARS, all_rates);
+   if(copied < 10)
+   {
+      SS_DrawText(raw, W, H, stride, bx + 10, by + 10, tf_name + "  |  INSUFFICIENT HISTORY", 1, 255, 160, 120);
+      return false;
+   }
+   int nbars = MathMin(VIS_BARS, copied);
+   int start_idx = copied - nbars;
+   const int periods[4] = {30, 50, 100, 200};
+   double e30[], e50[], e100[], e200[];
+   SS_ComputeEmaSeries(all_rates, copied, periods[0], e30);
+   SS_ComputeEmaSeries(all_rates, copied, periods[1], e50);
+   SS_ComputeEmaSeries(all_rates, copied, periods[2], e100);
+   SS_ComputeEmaSeries(all_rates, copied, periods[3], e200);
+   int last_i = copied - 1;
+   double last_close = all_rates[last_i].close;
+   summary.valid = true;
+   summary.close_px = last_close;
+   summary.ema[0] = (last_i < ArraySize(e30)  ? e30[last_i]  : 0.0);
+   summary.ema[1] = (last_i < ArraySize(e50)  ? e50[last_i]  : 0.0);
+   summary.ema[2] = (last_i < ArraySize(e100) ? e100[last_i] : 0.0);
+   summary.ema[3] = (last_i < ArraySize(e200) ? e200[last_i] : 0.0);
+   int prev5_i = MathMax(0, last_i - 5);
+   summary.ema30_prev5 = (prev5_i < ArraySize(e30) ? e30[prev5_i] : 0.0);
+   if(summary.ema[0] > 0.0 && summary.ema30_prev5 > 0.0)
+   {
+      double d30 = summary.ema[0] - summary.ema30_prev5;
+      double eps = MathMax(_Point * 2.0, last_close * 0.00003);
+      if(d30 > eps)       summary.slope30_dir = 1;
+      else if(d30 < -eps) summary.slope30_dir = -1;
+      else                summary.slope30_dir = 0;
+   }
+   for(int k = 0; k < 4; k++)
+   {
+      if(summary.ema[k] > 0.0)
+      {
+         summary.valid_ema_cnt++;
+         if(last_close > summary.ema[k]) summary.above_cnt++;
+         if(has_dir)
+         {
+            // For BUY stopped out: price below EMA is AGAINST; for SELL stopped out: price above EMA is AGAINST
+            bool is_ag = is_bull ? (last_close < summary.ema[k]) : (last_close > summary.ema[k]);
+            if(is_ag) summary.against_cnt++;
+         }
+      }
+   }
+   if(summary.ema[0] > 0.0 && summary.ema[1] > 0.0 && summary.ema[2] > 0.0 && summary.ema[3] > 0.0)
+   {
+      if(summary.ema[0] > summary.ema[1] && summary.ema[1] > summary.ema[2] && summary.ema[2] > summary.ema[3])
+         summary.stack_code = 1;
+      else if(summary.ema[0] < summary.ema[1] && summary.ema[1] < summary.ema[2] && summary.ema[2] < summary.ema[3])
+         summary.stack_code = -1;
+      else
+         summary.stack_code = 0;
+   }
+   // Panel Header: TF pill + Close + Stack Badge + Against/With Badge
+   SS_FillRect(raw, W, H, stride, bx + 8, by + 6, 40, 19, 36, 54, 76);
+   SS_DrawRectBorder(raw, W, H, stride, bx + 8, by + 6, 40, 19, 76, 134, 192);
+   SS_DrawText(raw, W, H, stride, bx + 14, by + 12, tf_name, 1, 224, 240, 255);
+   SS_DrawText(raw, W, H, stride, bx + 56, by + 12, "C:" + DoubleToString(last_close, _Digits), 1, 214, 224, 236);
+   string stk_txt = (summary.stack_code == 1 ? "BULL 30>50>100>200"
+                     : (summary.stack_code == -1 ? "BEAR 30<50<100<200" : "MIXED STACK"));
+   bool stk_against = has_dir && ((is_bull && summary.stack_code == -1) || (!is_bull && summary.stack_code == 1));
+   bool stk_with    = has_dir && ((is_bull && summary.stack_code == 1)  || (!is_bull && summary.stack_code == -1));
+   uchar sr = (uchar)(stk_against ? 255 : (stk_with ? 72 : 240));
+   uchar sg = (uchar)(stk_against ? 98  : (stk_with ? 216 : 196));
+   uchar sb = (uchar)(stk_against ? 112 : (stk_with ? 168 : 96));
+   SS_DrawText(raw, W, H, stride, bx + 168, by + 12, stk_txt, 1, sr, sg, sb);
+   string rel_txt = has_dir
+                    ? (summary.against_cnt >= 3 ? "AGAINST " + IntegerToString(summary.against_cnt) + "/4"
+                       : (summary.against_cnt <= 1 ? "WITH " + IntegerToString(summary.valid_ema_cnt - summary.against_cnt) + "/4"
+                          : "SPLIT " + IntegerToString(summary.against_cnt) + "/4"))
+                    : ("ABV " + IntegerToString(summary.above_cnt) + "/4");
+   bool rel_bad  = has_dir && (summary.against_cnt >= 3);
+   bool rel_good = has_dir && (summary.against_cnt <= 1);
+   int rw_pill = StringLen(rel_txt) * 6 + 10;
+   int rx_pill = bx + bw - rw_pill - 8;
+   SS_FillRect(raw, W, H, stride, rx_pill, by + 7, rw_pill, 17,
+               (uchar)(rel_bad ? 64 : (rel_good ? 22 : 48)),
+               (uchar)(rel_bad ? 24 : (rel_good ? 58 : 44)),
+               (uchar)(rel_bad ? 30 : (rel_good ? 48 : 26)));
+   SS_DrawRectBorder(raw, W, H, stride, rx_pill, by + 7, rw_pill, 17,
+                     (uchar)(rel_bad ? 235 : (rel_good ? 46 : 210)),
+                     (uchar)(rel_bad ? 82  : (rel_good ? 196 : 168)),
+                     (uchar)(rel_bad ? 96  : (rel_good ? 148 : 64)));
+   SS_DrawText(raw, W, H, stride, rx_pill + 5, by + 12, rel_txt, 1,
+               (uchar)(rel_bad ? 255 : (rel_good ? 106 : 250)),
+               (uchar)(rel_bad ? 132 : (rel_good ? 236 : 210)),
+               (uchar)(rel_bad ? 142 : (rel_good ? 196 : 120)));
+   // Sub-header: exact color-coded E30 / E50 / E100 / E200 values
+   string e30_s  = "E30:"  + (summary.ema[0] > 0.0 ? DoubleToString(summary.ema[0], _Digits) : "--");
+   string e50_s  = "E50:"  + (summary.ema[1] > 0.0 ? DoubleToString(summary.ema[1], _Digits) : "--");
+   string e100_s = "E100:" + (summary.ema[2] > 0.0 ? DoubleToString(summary.ema[2], _Digits) : "--");
+   string e200_s = "E200:" + (summary.ema[3] > 0.0 ? DoubleToString(summary.ema[3], _Digits) : "--");
+   SS_DrawText(raw, W, H, stride, bx + 10,  by + 37, e30_s,  1,   0, 212, 255); // Cyan
+   SS_DrawText(raw, W, H, stride, bx + 132, by + 37, e50_s,  1, 255, 196,   0); // Gold
+   SS_DrawText(raw, W, H, stride, bx + 252, by + 37, e100_s, 1, 255, 118,  48); // Orange
+   SS_DrawText(raw, W, H, stride, bx + 382, by + 37, e200_s, 1, 242, 246, 252); // White
+   // Plot geometry
+   const int AXIS_W = 64;
+   const int TIME_H = 18;
+   int px0 = bx + 6;
+   int py0 = by + 54;
+   int pw  = bw - AXIS_W - 10;
+   int ph  = bh - 54 - TIME_H - 4;
+   int px1 = px0 + pw;
+   int py1 = py0 + ph;
+   // Compute Y scale across visible candles + 4 EMAs + nearby SL/S1
+   double c_min = 1e18, c_max = -1e18;
+   for(int i = 0; i < nbars; i++)
+   {
+      int ri = start_idx + i;
+      if(all_rates[ri].low  < c_min) c_min = all_rates[ri].low;
+      if(all_rates[ri].high > c_max) c_max = all_rates[ri].high;
+   }
+   double c_span = MathMax(c_max - c_min, _Point * 20.0);
+   double pmin = c_min, pmax = c_max;
+   double ema_margin = c_span * 1.4;
+   for(int i = 0; i < nbars; i++)
+   {
+      int ri = start_idx + i;
+      double ev[4];
+      ev[0] = (ri < ArraySize(e30)  ? e30[ri]  : 0.0);
+      ev[1] = (ri < ArraySize(e50)  ? e50[ri]  : 0.0);
+      ev[2] = (ri < ArraySize(e100) ? e100[ri] : 0.0);
+      ev[3] = (ri < ArraySize(e200) ? e200[ri] : 0.0);
+      for(int k = 0; k < 4; k++)
+      {
+         if(ev[k] > 0.0 && ev[k] >= c_min - ema_margin && ev[k] <= c_max + ema_margin)
+         {
+            if(ev[k] < pmin) pmin = ev[k];
+            if(ev[k] > pmax) pmax = ev[k];
+         }
+      }
+   }
+   if(sl_px > 0.0 && sl_px >= c_min - c_span * 0.8 && sl_px <= c_max + c_span * 0.8)
+   {
+      if(sl_px < pmin) pmin = sl_px;
+      if(sl_px > pmax) pmax = sl_px;
+   }
+   double pad = MathMax((pmax - pmin) * 0.09, _Point * 5.0);
+   pmin -= pad;
+   pmax += pad;
+   double pspan = MathMax(pmax - pmin, _Point);
+   // Horizontal grid & price axis
+   for(int g = 0; g <= 4; g++)
+   {
+      int gy = py0 + (int)((double)g * ph / 4.0);
+      double gp = pmax - (double)g * pspan / 4.0;
+      if(g > 0 && g < 4)
+         SS_DrawHLine(raw, W, H, stride, px0, px1, gy, true, 30, 39, 50);
+      SS_DrawText(raw, W, H, stride, px1 + 4, gy - 3, DoubleToString(gp, _Digits), 1, 134, 150, 168);
+   }
+   SS_DrawVLine(raw, W, H, stride, px1, py0, py1, false, 38, 49, 62);
+   // Vertical time grid + labels
+   double bar_step = (double)(pw - 14) / (double)nbars;
+   int vstep = MathMax(1, nbars / 4);
+   for(int i = 0; i < nbars; i += vstep)
+   {
+      int vx = px0 + 6 + (int)((i + 0.5) * bar_step);
+      SS_DrawVLine(raw, W, H, stride, vx, py0, py1, true, 26, 34, 44);
+      MqlDateTime bdt;
+      TimeToStruct(all_rates[start_idx + i].time, bdt);
+      string tl = StringFormat("%02d.%02d %02d:%02d", bdt.mon, bdt.day, bdt.hour, bdt.min);
+      SS_DrawText(raw, W, H, stride, MathMax(px0, MathMin(px1 - 66, vx - 30)), py1 + 5, tl, 1, 122, 138, 156);
+   }
+   // Highlight original Signal time (blue dashed) if inside this TF window
+   if(sig_time > 0 && sig_time >= all_rates[start_idx].time)
+   {
+      int sig_i = -1;
+      for(int i = nbars - 1; i >= 0; i--)
+      {
+         if(all_rates[start_idx + i].time <= sig_time) { sig_i = i; break; }
+      }
+      if(sig_i >= 0 && sig_i < nbars - 1)
+      {
+         int sx = px0 + 6 + (int)((sig_i + 0.5) * bar_step);
+         SS_DrawVLine(raw, W, H, stride, sx, py0, py1, true, 76, 148, 224);
+         int slx = (sx > px1 - 28) ? MathMax(px0 + 2, sx - 21) : MathMin(px1 - 22, sx + 3);
+         SS_DrawText(raw, W, H, stride, slx, py0 + 3, "SIG", 1, 96, 168, 240);
+      }
+   }
+   // Highlight right-edge STOP bar (bright red dashed)
+   int stop_x = px0 + 6 + (int)((nbars - 0.5) * bar_step);
+   SS_DrawVLine(raw, W, H, stride, stop_x, py0, py1, true, 235, 76, 92);
+   // Draw trade horizontal reference lines (S1, AVG, SL) if in visible range
+   if(s1_px > pmin && s1_px < pmax)
+   {
+      int y_s1 = py0 + (int)((pmax - s1_px) / pspan * ph);
+      SS_DrawHLine(raw, W, H, stride, px0, px1, y_s1, true, 88, 156, 228);
+      SS_DrawText(raw, W, H, stride, px0 + 4, MathMax(py0 + 2, y_s1 - 9), "S1", 1, 112, 180, 248);
+   }
+   if(avg_px > pmin && avg_px < pmax)
+   {
+      int y_av = py0 + (int)((pmax - avg_px) / pspan * ph);
+      SS_DrawHLine(raw, W, H, stride, px0, px1, y_av, true, 224, 184, 72);
+      SS_DrawText(raw, W, H, stride, px0 + 24, MathMax(py0 + 2, y_av - 9), "AVG", 1, 236, 198, 92);
+   }
+   if(sl_px > pmin && sl_px < pmax)
+   {
+      int y_sl = py0 + (int)((pmax - sl_px) / pspan * ph);
+      SS_DrawHLine(raw, W, H, stride, px0, px1, y_sl, false, 240, 72, 90);
+      string sl_lbl = DoubleToString(sl_px, _Digits);
+      int t_bh = 15;
+      int t_bw = MathMin(AXIS_W - 2, StringLen(sl_lbl) * 6 + 8);
+      int t_top = MathMax(py0, MathMin(py1 - t_bh, y_sl - t_bh / 2));
+      SS_FillRect(raw, W, H, stride, px1 + 1, t_top, t_bw, t_bh, 215, 52, 70);
+      SS_DrawText(raw, W, H, stride, px1 + 4, t_top + 4, sl_lbl, 1, 255, 255, 255);
+   }
+   // Draw Candlesticks
+   int body_w = MathMax(1, MathMin(5, (int)(bar_step * 0.62)));
+   for(int i = 0; i < nbars; i++)
+   {
+      MqlRates rr = all_rates[start_idx + i];
+      int cx = px0 + 6 + (int)((i + 0.5) * bar_step);
+      int yh = MathMax(py0, MathMin(py1, py0 + (int)((pmax - rr.high)  / pspan * ph)));
+      int yl = MathMax(py0, MathMin(py1, py0 + (int)((pmax - rr.low)   / pspan * ph)));
+      int yo = MathMax(py0, MathMin(py1, py0 + (int)((pmax - rr.open)  / pspan * ph)));
+      int yc = MathMax(py0, MathMin(py1, py0 + (int)((pmax - rr.close) / pspan * ph)));
+      bool up = (rr.close >= rr.open);
+      uchar cr = (uchar)(up ? 38  : 235);
+      uchar cg = (uchar)(up ? 166 : 82);
+      uchar cb = (uchar)(up ? 154 : 88);
+      SS_DrawVLine(raw, W, H, stride, cx, yh, yl, false, cr, cg, cb);
+      int bt = MathMin(yo, yc);
+      int bb = MathMax(yo, yc);
+      SS_FillRect(raw, W, H, stride, cx - body_w / 2, bt, body_w, MathMax(1, bb - bt + 1), cr, cg, cb);
+   }
+   // Draw the 4 EMA curves (EMA200 first so faster EMAs layer cleanly on top)
+   const uchar er[4] = {  0, 255, 255, 242};
+   const uchar eg[4] = {212, 196, 118, 246};
+   const uchar eb[4] = {255,   0,  48, 252};
+   for(int k = 3; k >= 0; k--)
+   {
+      int prev_x = -1, prev_y = -1;
+      for(int i = 0; i < nbars; i++)
+      {
+         int ri = start_idx + i;
+         double ev = (k == 0 ? (ri < ArraySize(e30)  ? e30[ri]  : 0.0)
+                    : k == 1 ? (ri < ArraySize(e50)  ? e50[ri]  : 0.0)
+                    : k == 2 ? (ri < ArraySize(e100) ? e100[ri] : 0.0)
+                             : (ri < ArraySize(e200) ? e200[ri] : 0.0));
+         if(ev <= 0.0 || ev < pmin || ev > pmax)
+         {
+            prev_x = -1;
+            continue;
+         }
+         int cx = px0 + 6 + (int)((i + 0.5) * bar_step);
+         int cy = MathMax(py0, MathMin(py1, py0 + (int)((pmax - ev) / pspan * ph)));
+         if(prev_x >= 0)
+            SS_DrawLine(raw, W, H, stride, prev_x, prev_y, cx, cy, 2, er[k], eg[k], eb[k]);
+         prev_x = cx;
+         prev_y = cy;
+      }
+      if(prev_x >= 0)
+         SS_DrawDot(raw, W, H, stride, prev_x, prev_y, 3, er[k], eg[k], eb[k], 16, 20, 27);
+   }
+   return true;
+}
+bool SS_RenderStopMtfEmaPng(const string rel_path, const bool copy_common,
+                            const int setup_id, const bool has_dir,
+                            const bool is_bull, const int step,
+                            const string reason, const double pnl,
+                            int &out_w, int &out_h, ulong &out_bytes,
+                            bool &saved_local, bool &saved_common,
+                            const bool is_win_shot = false)
+{
+   out_w = 0; out_h = 0; out_bytes = 0;
+   saved_local = false; saved_common = false;
+   const int W = 1600;
+   const int H = 1260;
+   const int stride = 1 + W * 3;
+   uchar raw[];
+   if(ArrayResize(raw, stride * H) != stride * H) return false;
+   for(int y = 0; y < H; y++)
+   {
+      int row = y * stride;
+      raw[row] = 0;
+      int p = row + 1;
+      for(int x = 0; x < W; x++)
+      {
+         raw[p++] = 16;
+         raw[p++] = 20;
+         raw[p++] = 27;
+      }
+   }
+   // Locate setup details
+   int sidx = -1;
+   for(int i = g_setup_cnt - 1; i >= 0; i--)
+      if(g_setups[i].setup_id == setup_id) { sidx = i; break; }
+   double s1_px = 0.0, avg_px = 0.0, sl_px = 0.0;
+   datetime sig_time = 0;
+   datetime stop_time = TimeCurrent();
+   string scale_lbl = "";
+   if(sidx >= 0)
+   {
+      s1_px = (g_setups[sidx].step_prices[0] > 0.0 ? g_setups[sidx].step_prices[0] : g_setups[sidx].stop_levels[0]);
+      if(g_setups[sidx].current_step >= 2 && g_setups[sidx].current_step <= 5 &&
+         g_setups[sidx].break_even_levels[g_setups[sidx].current_step - 2] > 0.0)
+         avg_px = g_setups[sidx].break_even_levels[g_setups[sidx].current_step - 2];
+      else
+         avg_px = s1_px;
+      sig_time = (g_setups[sidx].signal_time > 0 ? g_setups[sidx].signal_time : g_setups[sidx].step_times[0]);
+      if(g_setups[sidx].div_valid && g_setups[sidx].div_scale >= 0)
+         scale_lbl = ReferenceScaleName(g_setups[sidx].div_scale);
+   }
+   MqlTick cur_tk;
+   if(SymbolInfoTick(_Symbol, cur_tk))
+      sl_px = has_dir ? (is_bull ? cur_tk.bid : cur_tk.ask) : cur_tk.bid;
+   if(sl_px <= 0.0) sl_px = iClose(_Symbol, PERIOD_M1, 0);
+   // Top Header Bar (0..64)
+   SS_FillRect(raw, W, H, stride, 0, 0, W, 64, 22, 28, 38);
+   SS_DrawHLine(raw, W, H, stride, 0, W - 1, 64, false, 48, 62, 78);
+   SS_FillRect(raw, W, H, stride, 0, 0, 7, 64,
+               (uchar)(is_win_shot ? 38  : 240),
+               (uchar)(is_win_shot ? 196 : 74),
+               (uchar)(is_win_shot ? 154 : 92));
+   string side_s  = has_dir ? (is_bull ? "BUY" : "SELL") : "ALL";
+   string pnl_s   = (pnl >= 0.0 ? "+$" : "-$") + DoubleToString(MathAbs(pnl), 2);
+   string title   = StringFormat("%s EMA 30/50/100/200 | %s | #%d %s%s S%d | %s | PNL: %s",
+                                 (is_win_shot ? "MTF WIN" : "MTF STOP"),
+                                 _Symbol, setup_id, side_s,
+                                 (scale_lbl != "" ? (" (" + scale_lbl + ")") : ""),
+                                 step, reason, pnl_s);
+   SS_DrawText(raw, W, H, stride, 18, 10, title, 2,
+               (uchar)(is_win_shot ? 116 : 255),
+               (uchar)(is_win_shot ? 238 : 226),
+               (uchar)(is_win_shot ? 202 : 228));
+   string sub_s = StringFormat("%s TIME: %s  |  SIG: %s  |  S1: %.*f  |  AVG: %.*f  |  %s: %.*f",
+                               (is_win_shot ? "CLOSE" : "STOP"),
+                               TimeToString(stop_time, TIME_DATE | TIME_SECONDS),
+                               (sig_time > 0 ? TimeToString(sig_time, TIME_DATE | TIME_SECONDS) : "--"),
+                               _Digits, s1_px, _Digits, avg_px,
+                               (is_win_shot ? "EXIT" : "SL"), _Digits, sl_px);
+   SS_DrawText(raw, W, H, stride, 18, 42, sub_s, 1, 162, 182, 204);
+   // Right-side Legend Pill for EMA 30 / 50 / 100 / 200
+   int leg_x = W - 360;
+   SS_FillRect(raw, W, H, stride, leg_x, 34, 344, 22, 17, 22, 30);
+   SS_DrawRectBorder(raw, W, H, stride, leg_x, 34, 344, 22, 48, 62, 78);
+   SS_FillRect(raw, W, H, stride, leg_x + 10,  44, 14, 3,   0, 212, 255);
+   SS_DrawText(raw, W, H, stride, leg_x + 28,  41, "EMA30",  1,   0, 212, 255);
+   SS_FillRect(raw, W, H, stride, leg_x + 92,  44, 14, 3, 255, 196,   0);
+   SS_DrawText(raw, W, H, stride, leg_x + 110, 41, "EMA50",  1, 255, 196,   0);
+   SS_FillRect(raw, W, H, stride, leg_x + 174, 44, 14, 3, 255, 118,  48);
+   SS_DrawText(raw, W, H, stride, leg_x + 192, 41, "EMA100", 1, 255, 118,  48);
+   SS_FillRect(raw, W, H, stride, leg_x + 262, 44, 14, 3, 242, 246, 252);
+   SS_DrawText(raw, W, H, stride, leg_x + 280, 41, "EMA200", 1, 242, 246, 252);
+   // 2 x 3 Multi-Timeframe Chart Grid (M1, M5, M15 top; M30, H1, H4 bottom)
+   const ENUM_TIMEFRAMES tfs[6] = {PERIOD_M1, PERIOD_M5, PERIOD_M15, PERIOD_M30, PERIOD_H1, PERIOD_H4};
+   const string tf_names[6]     = {"M1", "M5", "M15", "M30", "H1", "H4"};
+   const int MARGIN = 16;
+   const int GAP    = 10;
+   const int CARD_W = (W - MARGIN * 2 - GAP * 2) / 3; // 516 px
+   const int CARD_H = 468;
+   const int GRID_Y = 74;
+   SStopEmaTfSummary summaries[6];
+   for(int k = 0; k < 6; k++)
+   {
+      int row = k / 3;
+      int col = k % 3;
+      int cx = MARGIN + col * (CARD_W + GAP);
+      int cy = GRID_Y + row * (CARD_H + GAP);
+      SS_DrawStopEmaTfPanel(raw, W, H, stride, tfs[k], tf_names[k],
+                            cx, cy, CARD_W, CARD_H,
+                            has_dir, is_bull, s1_px, avg_px, sl_px, sig_time, summaries[k]);
+   }
+   // Bottom Full-Width EMA 30/50/100/200 Summary Matrix (Y = 1028..1246)
+   const int TBL_X = MARGIN;
+   const int TBL_Y = GRID_Y + 2 * (CARD_H + GAP) + 4; // 1034
+   const int TBL_W = W - MARGIN * 2;
+   const int TBL_H = H - TBL_Y - 12;                 // 214
+   SS_FillRect(raw, W, H, stride, TBL_X, TBL_Y, TBL_W, TBL_H, 19, 24, 32);
+   SS_DrawRectBorder(raw, W, H, stride, TBL_X, TBL_Y, TBL_W, TBL_H, 48, 62, 78);
+   SS_FillRect(raw, W, H, stride, TBL_X + 1, TBL_Y + 1, TBL_W - 2, 24, 26, 34, 46);
+   SS_DrawHLine(raw, W, H, stride, TBL_X + 1, TBL_X + TBL_W - 2, TBL_Y + 25, false, 48, 62, 78);
+   // Table columns
+   const int c_tf    = TBL_X + 14;
+   const int c_cls   = TBL_X + 76;
+   const int c_e30   = TBL_X + 196;
+   const int c_e50   = TBL_X + 410;
+   const int c_e100  = TBL_X + 624;
+   const int c_e200  = TBL_X + 838;
+   const int c_stk   = TBL_X + 1068;
+   const int c_slp   = TBL_X + 1290;
+   const int c_ver   = TBL_X + 1410;
+   SS_DrawText(raw, W, H, stride, c_tf,   TBL_Y + 9, "TF",                    1, 178, 198, 218);
+   SS_DrawText(raw, W, H, stride, c_cls,  TBL_Y + 9, "STOP CLOSE",            1, 178, 198, 218);
+   SS_DrawText(raw, W, H, stride, c_e30,  TBL_Y + 9, "EMA 30 (CLOSE-E30)",    1,   0, 212, 255);
+   SS_DrawText(raw, W, H, stride, c_e50,  TBL_Y + 9, "EMA 50 (CLOSE-E50)",    1, 255, 196,   0);
+   SS_DrawText(raw, W, H, stride, c_e100, TBL_Y + 9, "EMA 100 (CLOSE-E100)",  1, 255, 118,  48);
+   SS_DrawText(raw, W, H, stride, c_e200, TBL_Y + 9, "EMA 200 (CLOSE-E200)",  1, 242, 246, 252);
+   SS_DrawText(raw, W, H, stride, c_stk,  TBL_Y + 9, "EMA STACK ORDER",       1, 178, 198, 218);
+   SS_DrawText(raw, W, H, stride, c_slp,  TBL_Y + 9, "E30 SLOPE5",            1, 178, 198, 218);
+   SS_DrawText(raw, W, H, stride, c_ver,  TBL_Y + 9, "VS TRADE",              1, 178, 198, 218);
+   int cols_e[4];
+   cols_e[0] = c_e30;
+   cols_e[1] = c_e50;
+   cols_e[2] = c_e100;
+   cols_e[3] = c_e200;
+   int bull_stacks = 0, bear_stacks = 0, above_200 = 0, total_against = 0, total_valid = 0;
+   for(int k = 0; k < 6; k++)
+   {
+      int ry = TBL_Y + 30 + k * 25;
+      if(k % 2 == 1)
+         SS_FillRect(raw, W, H, stride, TBL_X + 2, ry - 3, TBL_W - 4, 24, 22, 28, 37);
+      SS_DrawHLine(raw, W, H, stride, TBL_X + 2, TBL_X + TBL_W - 3, ry + 21, false, 30, 38, 49);
+      SS_DrawText(raw, W, H, stride, c_tf, ry + 5, summaries[k].tf_name, 1, 220, 236, 252);
+      if(!summaries[k].valid)
+      {
+         SS_DrawText(raw, W, H, stride, c_cls, ry + 5, "NO DATA", 1, 140, 150, 165);
+         continue;
+      }
+      if(summaries[k].stack_code == 1)  bull_stacks++;
+      if(summaries[k].stack_code == -1) bear_stacks++;
+      if(summaries[k].ema[3] > 0.0 && summaries[k].close_px > summaries[k].ema[3]) above_200++;
+      total_against += summaries[k].against_cnt;
+      total_valid   += summaries[k].valid_ema_cnt;
+      SS_DrawText(raw, W, H, stride, c_cls, ry + 5, DoubleToString(summaries[k].close_px, _Digits), 1, 224, 232, 242);
+      for(int e = 0; e < 4; e++)
+      {
+         if(summaries[k].ema[e] > 0.0)
+         {
+            double diff = summaries[k].close_px - summaries[k].ema[e];
+            string cell = StringFormat("%.*f (%s%.*f)", _Digits, summaries[k].ema[e],
+                                       (diff >= 0.0 ? "+" : ""), _Digits, diff);
+            bool ag = has_dir ? (is_bull ? (diff < 0.0) : (diff > 0.0)) : (diff < 0.0);
+            SS_DrawText(raw, W, H, stride, cols_e[e], ry + 5, cell, 1,
+                        (uchar)(ag ? 255 : 96),
+                        (uchar)(ag ? 120 : 226),
+                        (uchar)(ag ? 132 : 176));
+         }
+         else
+         {
+            SS_DrawText(raw, W, H, stride, cols_e[e], ry + 5, "--", 1, 110, 122, 136);
+         }
+      }
+      string stk_s = (summaries[k].stack_code == 1 ? "BULL 30>50>100>200"
+                      : (summaries[k].stack_code == -1 ? "BEAR 30<50<100<200" : "MIXED"));
+      bool stk_ag = has_dir && ((is_bull && summaries[k].stack_code == -1) || (!is_bull && summaries[k].stack_code == 1));
+      bool stk_wi = has_dir && ((is_bull && summaries[k].stack_code == 1)  || (!is_bull && summaries[k].stack_code == -1));
+      SS_DrawText(raw, W, H, stride, c_stk, ry + 5, stk_s, 1,
+                  (uchar)(stk_ag ? 255 : (stk_wi ? 82  : 235)),
+                  (uchar)(stk_ag ? 112 : (stk_wi ? 222 : 196)),
+                  (uchar)(stk_ag ? 122 : (stk_wi ? 174 : 96)));
+      string slp_s = (summaries[k].slope30_dir > 0 ? "UP (+)" : (summaries[k].slope30_dir < 0 ? "DOWN (-)" : "FLAT"));
+      bool slp_ag = has_dir && ((is_bull && summaries[k].slope30_dir < 0) || (!is_bull && summaries[k].slope30_dir > 0));
+      SS_DrawText(raw, W, H, stride, c_slp, ry + 5, slp_s, 1,
+                  (uchar)(slp_ag ? 255 : (summaries[k].slope30_dir == 0 ? 170 : 96)),
+                  (uchar)(slp_ag ? 126 : (summaries[k].slope30_dir == 0 ? 180 : 226)),
+                  (uchar)(slp_ag ? 132 : (summaries[k].slope30_dir == 0 ? 192 : 176)));
+      string ver_s = has_dir
+                     ? (summaries[k].against_cnt >= 3 ? ("AGAINST (" + IntegerToString(summaries[k].against_cnt) + "/4)")
+                        : (summaries[k].against_cnt <= 1 ? ("WITH (" + IntegerToString(summaries[k].valid_ema_cnt - summaries[k].against_cnt) + "/4)")
+                           : ("SPLIT (" + IntegerToString(summaries[k].against_cnt) + "/4)")))
+                     : ("ABOVE " + IntegerToString(summaries[k].above_cnt) + "/4");
+      bool v_bad  = has_dir && (summaries[k].against_cnt >= 3);
+      bool v_good = has_dir && (summaries[k].against_cnt <= 1);
+      SS_DrawText(raw, W, H, stride, c_ver, ry + 5, ver_s, 1,
+                  (uchar)(v_bad ? 255 : (v_good ? 86  : 240)),
+                  (uchar)(v_bad ? 104 : (v_good ? 228 : 196)),
+                  (uchar)(v_bad ? 116 : (v_good ? 178 : 96)));
+   }
+   // Table Summary Footer
+   int fy = TBL_Y + TBL_H - 24;
+   SS_FillRect(raw, W, H, stride, TBL_X + 1, fy - 4, TBL_W - 2, 27, 24, 32, 44);
+   string foot = StringFormat("AT %s SUMMARY:   BULL STACKS (30>50>100>200) = %d/6   |   BEAR STACKS (30<50<100<200) = %d/6   |   PRICE > EMA200 = %d/6   |   EMAs AGAINST TRADE = %d/%d",
+                              (is_win_shot ? "CLOSE" : "STOP"),
+                              bull_stacks, bear_stacks, above_200, total_against, total_valid);
+   SS_DrawText(raw, W, H, stride, TBL_X + 14, fy + 4, foot, 1,
+               (uchar)(total_against >= 16 ? 255 : 196),
+               (uchar)(total_against >= 16 ? 142 : 220),
+               (uchar)(total_against >= 16 ? 132 : 242));
+   uchar png_bytes[];
+   if(!SS_BuildPngBytes(W, H, raw, png_bytes)) return false;
+   if(!SS_SavePngBytesToFiles(rel_path, png_bytes, copy_common, saved_local, saved_common, out_bytes))
+      return false;
+   out_w = W;
+   out_h = H;
+   return true;
+}
 void QueuePendingStopShot(const string src_rel_path, const string dst_rel_path,
                           const int setup_id, const bool has_dir, const bool is_bull,
                           const int step, const string reason, const double pnl,
@@ -50721,6 +50923,19 @@ bool CaptureStopScreenshotInternal(const int setup_id, const bool has_dir,
                                  dt.year, dt.mon, dt.day, dt.hour, dt.min, dt.sec,
                                  setup_id, side_tok, rsn_tok, g_stop_shot_seq);
    string rel_path = (folder != "") ? (folder + "\\" + fname) : fname;
+   // Also build dedicated STOP-moment MTF EMA 30/50/100/200 filename (timestamped at exact STOP time!)
+   string ema_rel_path = "";
+   if(inp_stop_ema_mtf_screenshot)
+   {
+      MqlDateTime sdt;
+      TimeToStruct(TimeCurrent(), sdt);
+      string ema_fname = StringFormat("STOP_EMA_%s_%s_STOP%04d%02d%02d_%02d%02d%02d_S%d_%s_%s_%s_%04d.png",
+                                      sym_tok, tf_tok,
+                                      sdt.year, sdt.mon, sdt.day, sdt.hour, sdt.min, sdt.sec,
+                                      setup_id, side_tok, (scale_tok != "" ? scale_tok : "DIV"),
+                                      rsn_tok, g_stop_shot_seq);
+      ema_rel_path = (folder != "") ? (folder + "\\" + ema_fname) : ema_fname;
+   }
    if(!g_testing || g_visual)
    {
       if(inp_show_stats_table)
@@ -50766,6 +50981,20 @@ bool CaptureStopScreenshotInternal(const int setup_id, const bool has_dir,
                "|File=", rel_path,
                "|Local=", (rloc ? "OK" : "NO"), "|Common=", (rcom ? "OK" : "NO"),
                "|Size=", rw, "x", rh, "|Bytes=", rbytes);
+         if(inp_stop_ema_mtf_screenshot && ema_rel_path != "")
+         {
+            int ew = 0, eh = 0; ulong ebytes = 0; bool eloc = false, ecom = false;
+            if(SS_RenderStopMtfEmaPng(ema_rel_path, inp_stop_screenshot_copy_common,
+                                      setup_id, has_dir, is_bull, step, reason, pnl,
+                                      ew, eh, ebytes, eloc, ecom, false))
+            {
+               Print("STOP_EMA_SCREENSHOT_SAVED|Mode=PURE_MQL5_MTF_EMA_30_50_100_200|Setup=", setup_id,
+                     "|Side=", side_tok, "|StopTime=", TimeToString(TimeCurrent(), TIME_DATE | TIME_SECONDS),
+                     "|Step=", step, "|Reason=", reason, "|PnL=", DoubleToString(pnl, 2),
+                     "|File=", ema_rel_path, "|Local=", (eloc ? "OK" : "NO"), "|Common=", (ecom ? "OK" : "NO"),
+                     "|Size=", ew, "x", eh, "|Bytes=", ebytes);
+            }
+         }
          return true;
       }
       Comment("");
@@ -50825,6 +51054,20 @@ bool CaptureStopScreenshotInternal(const int setup_id, const bool has_dir,
                "|PnL=", DoubleToString(pnl, 2),
                "|File=", used_src, "|Size=", used_w, "x", used_h, "|CommonCopy=OFF");
       }
+      if(inp_stop_ema_mtf_screenshot && ema_rel_path != "")
+      {
+         int ew = 0, eh = 0; ulong ebytes = 0; bool eloc = false, ecom = false;
+         if(SS_RenderStopMtfEmaPng(ema_rel_path, inp_stop_screenshot_copy_common,
+                                   setup_id, has_dir, is_bull, step, reason, pnl,
+                                   ew, eh, ebytes, eloc, ecom, false))
+         {
+            Print("STOP_EMA_SCREENSHOT_SAVED|Mode=PURE_MQL5_MTF_EMA_30_50_100_200|Setup=", setup_id,
+                  "|Side=", side_tok, "|StopTime=", TimeToString(TimeCurrent(), TIME_DATE | TIME_SECONDS),
+                  "|Step=", step, "|Reason=", reason, "|PnL=", DoubleToString(pnl, 2),
+                  "|File=", ema_rel_path, "|Local=", (eloc ? "OK" : "NO"), "|Common=", (ecom ? "OK" : "NO"),
+                  "|Size=", ew, "x", eh, "|Bytes=", ebytes);
+         }
+      }
       return true;
    }
    // Live/Demo fallback: render pure-MQL5 chart PNG if ChartScreenShot returned false
@@ -50841,6 +51084,20 @@ bool CaptureStopScreenshotInternal(const int setup_id, const bool has_dir,
             "|PnL=", DoubleToString(pnl, 2),
             "|File=", rel_path, "|Local=", (floc ? "OK" : "NO"), "|Common=", (fcom ? "OK" : "NO"),
             "|Size=", fw, "x", fh, "|Bytes=", fbytes, "|ChartErr=", err);
+      if(inp_stop_ema_mtf_screenshot && ema_rel_path != "")
+      {
+         int ew = 0, eh = 0; ulong ebytes = 0; bool eloc = false, ecom = false;
+         if(SS_RenderStopMtfEmaPng(ema_rel_path, inp_stop_screenshot_copy_common,
+                                   setup_id, has_dir, is_bull, step, reason, pnl,
+                                   ew, eh, ebytes, eloc, ecom, false))
+         {
+            Print("STOP_EMA_SCREENSHOT_SAVED|Mode=PURE_MQL5_MTF_EMA_30_50_100_200|Setup=", setup_id,
+                  "|Side=", side_tok, "|StopTime=", TimeToString(TimeCurrent(), TIME_DATE | TIME_SECONDS),
+                  "|Step=", step, "|Reason=", reason, "|PnL=", DoubleToString(pnl, 2),
+                  "|File=", ema_rel_path, "|Local=", (eloc ? "OK" : "NO"), "|Common=", (ecom ? "OK" : "NO"),
+                  "|Size=", ew, "x", eh, "|Bytes=", ebytes);
+         }
+      }
       return true;
    }
    Comment("");
@@ -50922,6 +51179,29 @@ void CaptureWinScreenshotForSetup(const int idx, const string reason,
             "|File=", rel_path,
             "|Local=", (rloc ? "OK" : "NO"), "|Common=", (rcom ? "OK" : "NO"),
             "|Size=", rw, "x", rh, "|Bytes=", rbytes);
+      if(inp_stop_ema_mtf_screenshot)
+      {
+         MqlDateTime cdt;
+         TimeToStruct(TimeCurrent(), cdt);
+         string wema_fname = StringFormat("WIN_EMA_%s_%s_CLOSE%04d%02d%02d_%02d%02d%02d_S%d_%s_%s_%s_%04d.png",
+                                          sym_tok, tf_tok,
+                                          cdt.year, cdt.mon, cdt.day, cdt.hour, cdt.min, cdt.sec,
+                                          setup_id, side_tok, scale_tok, rsn_tok, g_win_shot_seq);
+         string wema_rel = (folder != "") ? (folder + "\\" + wema_fname) : wema_fname;
+         int ew = 0, eh = 0; ulong ebytes = 0; bool eloc = false, ecom = false;
+         if(SS_RenderStopMtfEmaPng(wema_rel, inp_stop_screenshot_copy_common,
+                                   setup_id, true, g_setups[idx].is_bullish,
+                                   g_setups[idx].current_step,
+                                   (reason != "" ? reason : "TP"), pnl,
+                                   ew, eh, ebytes, eloc, ecom, true))
+         {
+            Print("WIN_EMA_SCREENSHOT_SAVED|Mode=PURE_MQL5_MTF_EMA_30_50_100_200|Setup=", setup_id,
+                  "|Side=", side_tok, "|Step=", g_setups[idx].current_step,
+                  "|PnL=+", DoubleToString(pnl, 2), "|File=", wema_rel,
+                  "|Local=", (eloc ? "OK" : "NO"), "|Common=", (ecom ? "OK" : "NO"),
+                  "|Size=", ew, "x", eh, "|Bytes=", ebytes);
+         }
+      }
    }
 }
 //|DRAWING FUNCTIONS|
@@ -51270,11 +51550,8 @@ void TVPanelDrawBox(const int slot, const bool has_data, const STVTradeVisual &v
    string side_str = v.is_bullish ? "LONG" : "SHORT";
    string state_str = v.is_live ? "LIVE" : "CLOSED";
    color state_clr = v.is_live ? tp_txt : muted_txt;
-   int v_sidx = FindSetupIndexById(v.setup_id);
-   double ref_stop = (v_sidx >= 0)
-                     ? ReferenceGetSetupDollarStop(v_sidx)
-                     : ((inp_reference_emergency_stop_dollars > 0.0)
-                        ? inp_reference_emergency_stop_dollars : inp_max_loss_dollars);
+   double ref_stop = (inp_reference_emergency_stop_dollars > 0.0)
+                     ? inp_reference_emergency_stop_dollars : inp_max_loss_dollars;
    int y_rows[10];
    for(int r = 0; r < 10; r++)
       y_rows[r] = is_bottom ? (base_y + panel_h - 6 - r * row_h) : (base_y + 6 + r * row_h);
