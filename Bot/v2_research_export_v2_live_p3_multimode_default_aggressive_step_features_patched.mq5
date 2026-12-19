@@ -20069,125 +20069,190 @@ ulong ReferenceFindStep1Order(const int idx, const bool check_history)
 // CTrade call alone is not evidence of a fill (e.g. TRADE_RETCODE_PLACED).
 bool ReferenceSyncFirstFill(const int idx)
 {
-   if(g_setups[idx].current_step > 0) return true;
-   int id = g_setups[idx].setup_id;
-   double price = 0.0;
-   datetime fill_time = 0;
-   if(!TryGetLatestSetupPositionFill(id, 0.0, price, fill_time) || price <= 0.0)
+   if(idx < 0 || idx >= g_setup_cnt) return false;
+   if(g_setups[idx].current_step > 0 && !g_setups[idx].reference_leg_partial[0]) return true;
+   if(g_setups[idx].current_step > 0 && g_setups[idx].reference_leg_partial[0] &&
+      g_setups[idx].reference_leg_recorded[0])
    {
-      ulong ticket = g_setups[idx].reference_order_tickets[0];
-      if(ticket == 0 || ticket == REF_AWAITING_TICKET)
+      g_setups[idx].basket_close_pending = true;
+      g_setups[idx].basket_close_reason = "LEGACY_PARTIAL_DATA_UNVERIFIABLE";
+      Print("LEGACY_PARTIAL_STATE_FAIL_CLOSED|Setup=",g_setups[idx].setup_id,"|Step=1");
+      return true;
+   }
+   int id = g_setups[idx].setup_id;
+   ulong ticket = g_setups[idx].reference_order_tickets[0];
+   if(ticket == 0 || ticket == REF_AWAITING_TICKET)
+   {
+      ulong recovered = ReferenceFindStep1Order(idx,true);
+      if(recovered > 0)
       {
-         ulong recovered = ReferenceFindStep1Order(idx, true);
-         if(recovered > 0)
-         {
-            ticket = recovered;
-            g_setups[idx].reference_order_tickets[0] = recovered;
-            SaveSetupBackup(idx);
-            Print("DIVERGENCE_TXT_STEP1_TICKET_RECOVERED|Setup=", id, "|Ticket=", recovered);
-         }
+         ticket = recovered;
+         g_setups[idx].reference_order_tickets[0] = recovered;
+         SaveSetupBackup(idx);
+         Print("DIVERGENCE_TXT_STEP1_TICKET_RECOVERED|Setup=",id,"|Ticket=",recovered);
       }
-      int grace_sec = g_setups[idx].step1_timeout_ambiguous ? 30 : 15;
-      bool live_grace = (!g_testing && g_setups[idx].created_time > 0 &&
-                         (TimeCurrent() - g_setups[idx].created_time) < grace_sec);
-      if((ticket == 0 || ticket == REF_AWAITING_TICKET) && !live_grace &&
-         iTime(_Symbol, PERIOD_CURRENT, 0) > g_setups[idx].created_time &&
-         CountPositions(id) == 0 && CountPendingOrdersForSetup(id) == 0)
+   }
+   double deal_price=0.0, deal_volume=0.0;
+   datetime deal_first_time=0;
+   ulong deal_position_id=0;
+   bool have_deals = (ticket > 0 && ticket != REF_AWAITING_TICKET &&
+      ReferenceGetOrderFillDetails(ticket,g_setups[idx].created_time,
+                                  deal_price,deal_volume,deal_first_time,deal_position_id));
+   double pos_volume=0.0, pos_weighted_price=0.0;
+   datetime pos_first_time=0;
+   ulong pos_first_id=0;
+   string comment=BuildComment(id);
+   for(int pi=0;pi<PositionsTotal();pi++)
+   {
+      ulong ptk=PositionGetTicket(pi);
+      if(ptk==0 || !PositionSelectByTicket(ptk)) continue;
+      if(PositionGetString(POSITION_SYMBOL)!=_Symbol ||
+         PositionGetInteger(POSITION_MAGIC)!=(long)inp_magic_number ||
+         PositionGetString(POSITION_COMMENT)!=comment) continue;
+      double pv=PositionGetDouble(POSITION_VOLUME);
+      double pp=PositionGetDouble(POSITION_PRICE_OPEN);
+      datetime pt=(datetime)PositionGetInteger(POSITION_TIME);
+      ulong pid=(ulong)PositionGetInteger(POSITION_IDENTIFIER);
+      if(pv>0.0 && pp>0.0) { pos_weighted_price+=pp*pv; pos_volume+=pv; }
+      if(pt>0 && (pos_first_time==0 || pt<pos_first_time))
+      { pos_first_time=pt; pos_first_id=pid; }
+   }
+   double initial=0.0, remaining=0.0;
+   bool order_active=(ticket>0 && ticket!=REF_AWAITING_TICKET &&
+                      ReferenceOrderIsActive(ticket,initial,remaining));
+   double requested=(g_setups[idx].reference_leg_requested_vol[0]>0.0)
+                    ? g_setups[idx].reference_leg_requested_vol[0] : ReferenceStepLot(1);
+   if(order_active && initial>0.0) requested=initial;
+   bool history_selected=(ticket>0 && ticket!=REF_AWAITING_TICKET && HistoryOrderSelect(ticket));
+   ENUM_ORDER_STATE order_state=ORDER_STATE_STARTED;
+   double history_filled=0.0;
+   if(history_selected)
+   {
+      order_state=(ENUM_ORDER_STATE)HistoryOrderGetInteger(ticket,ORDER_STATE);
+      double hi=HistoryOrderGetDouble(ticket,ORDER_VOLUME_INITIAL);
+      double hc=HistoryOrderGetDouble(ticket,ORDER_VOLUME_CURRENT);
+      if(hi>0.0) requested=hi;
+      history_filled=MathMax(0.0,hi-hc);
+   }
+   double filled=MathMax(deal_volume,pos_volume);
+   if(order_active && initial>0.0) filled=MathMax(filled,MathMax(0.0,initial-remaining));
+   if(history_filled>filled+1e-8)
+   {
+      Print("STEP1_WAIT_DEAL_HISTORY|Setup=",id,
+            "|OrderFilled=",DoubleToString(history_filled,8),
+            "|ObservedFilled=",DoubleToString(filled,8));
+      return false;
+   }
+   int age_sec=(g_setups[idx].created_time>0)?(int)(TimeCurrent()-g_setups[idx].created_time):0;
+   if(filled<=1e-8)
+   {
+      int grace_sec=g_setups[idx].step1_timeout_ambiguous?30:15;
+      bool live_grace=(!g_testing && g_setups[idx].created_time>0 && age_sec<grace_sec);
+      bool terminal_no_fill=history_selected &&
+         (order_state==ORDER_STATE_REJECTED || order_state==ORDER_STATE_CANCELED ||
+          order_state==ORDER_STATE_EXPIRED) && history_filled<=1e-8 && CountPositions(id)==0;
+      bool verified_no_order=!order_active && !history_selected && !live_grace &&
+         iTime(_Symbol,PERIOD_CURRENT,0)>g_setups[idx].created_time &&
+         CountPositions(id)==0 && CountPendingOrdersForSetup(id)==0;
+      if(terminal_no_fill || verified_no_order)
       {
-         if(!g_testing && WasPositionClosedInHistory(id, g_setups[idx].created_time))
-         {
-            HandleExternalClose(idx);
-            return false;
-         }
+         if(!g_testing && WasPositionClosedInHistory(id,g_setups[idx].created_time))
+         { HandleExternalClose(idx); return false; }
          DeleteBackups(id);
-         g_setups[idx].is_active = false;
+         g_setups[idx].is_active=false;
          Print("DIVERGENCE_TXT_STEP1_NOT_FILLED|Setup=",id,
-               "|State=", (g_setups[idx].step1_timeout_ambiguous ? "TIMEOUT_UNFILLED_VERIFIED" : "NO_BROKER_ORDER"));
-         return false;
-      }
-      if(ticket > 0 && ticket != REF_AWAITING_TICKET && HistoryOrderSelect(ticket))
-      {
-         ENUM_ORDER_STATE state = (ENUM_ORDER_STATE)HistoryOrderGetInteger(ticket, ORDER_STATE);
-         double h_init = HistoryOrderGetDouble(ticket, ORDER_VOLUME_INITIAL);
-         double h_curr = HistoryOrderGetDouble(ticket, ORDER_VOLUME_CURRENT);
-         double h_filled = MathMax(0.0, h_init - h_curr);
-         if((state == ORDER_STATE_REJECTED || state == ORDER_STATE_CANCELED || state == ORDER_STATE_EXPIRED) &&
-            h_filled <= 1e-8 && CountPositions(id) == 0)
-         {
-            DeleteBackups(id);
-            g_setups[idx].is_active = false;
-            Print("DIVERGENCE_TXT_STEP1_NOT_FILLED|Setup=",id,"|State=",EnumToString(state));
-         }
+               "|State=",(terminal_no_fill?EnumToString(order_state):
+                 (g_setups[idx].step1_timeout_ambiguous?"TIMEOUT_UNFILLED_VERIFIED":"NO_BROKER_ORDER")));
       }
       return false;
    }
-   bool bullish = g_setups[idx].is_bullish;
-   double s1_filled_vol = 0.0;
-   double s1_weighted_px = 0.0;
-   string s1_cf = BuildComment(id);
-   for(int pi = 0; pi < PositionsTotal(); pi++)
-   {
-      ulong ptk = PositionGetTicket(pi);
-      if(ptk == 0 || !PositionSelectByTicket(ptk)) continue;
-      if(PositionGetString(POSITION_SYMBOL) != _Symbol ||
-         PositionGetInteger(POSITION_MAGIC) != (long)inp_magic_number ||
-         PositionGetString(POSITION_COMMENT) != s1_cf) continue;
-      double pv = PositionGetDouble(POSITION_VOLUME);
-      double pp = PositionGetDouble(POSITION_PRICE_OPEN);
-      if(pv > 0.0 && pp > 0.0) { s1_weighted_px += pp * pv; s1_filled_vol += pv; }
-   }
-   if(s1_filled_vol > 0.0) price = s1_weighted_px / s1_filled_vol;
-   double s1_req_vol = (g_setups[idx].reference_leg_requested_vol[0] > 0.0)
-                       ? g_setups[idx].reference_leg_requested_vol[0]
-                       : ReferenceStepLot(1);
-   g_setups[idx].reference_leg_requested_vol[0] = s1_req_vol;
-   g_setups[idx].reference_leg_filled_vol[0]    = s1_filled_vol;
-   g_setups[idx].reference_leg_remaining_vol[0] = MathMax(0.0, s1_req_vol - s1_filled_vol);
-   g_setups[idx].reference_leg_partial[0]       = (s1_filled_vol > 1e-8 && s1_req_vol > s1_filled_vol + 1e-8);
-   g_setups[idx].step1_timeout_ambiguous        = false;
-   if(g_setups[idx].reference_leg_partial[0])
-      Print("DIVERGENCE_TXT_STEP1_PARTIAL_FILL|Setup=", id,
-            "|Requested=", DoubleToString(s1_req_vol, 4),
-            "|Filled=", DoubleToString(s1_filled_vol, 4),
-            "|Remaining=", DoubleToString(g_setups[idx].reference_leg_remaining_vol[0], 4));
+   double price=(have_deals && deal_price>0.0)?deal_price:
+                ((pos_volume>0.0)?pos_weighted_price/pos_volume:0.0);
+   datetime fill_time=(have_deals && deal_first_time>0)?deal_first_time:pos_first_time;
+   ulong position_id=(have_deals && deal_position_id>0)?deal_position_id:pos_first_id;
+   if(price<=0.0 || fill_time<=0) return false;
+   if(requested<=0.0) requested=ReferenceStepLot(1);
+   if(requested<=0.0) return false;
+   bool partial_now=(filled+1e-8<requested);
+   double remaining_now=order_active?remaining:MathMax(0.0,requested-filled);
+   bool terminal_state=history_selected &&
+      (order_state==ORDER_STATE_PARTIAL || order_state==ORDER_STATE_CANCELED ||
+       order_state==ORDER_STATE_EXPIRED || order_state==ORDER_STATE_REJECTED ||
+       order_state==ORDER_STATE_FILLED);
+   bool terminal_underfill=(!order_active && terminal_state && partial_now);
+   bool unknown_order_underfill=(!order_active && !history_selected && partial_now && age_sec>=30);
+   g_setups[idx].reference_leg_requested_vol[0]=requested;
+   g_setups[idx].reference_leg_filled_vol[0]=filled;
+   g_setups[idx].reference_leg_remaining_vol[0]=remaining_now;
+   g_setups[idx].reference_leg_partial[0]=partial_now;
+   g_setups[idx].reference_leg_filled[0]=!partial_now;
+   g_setups[idx].step1_timeout_ambiguous=false;
+   g_setups[idx].current_step=1;
+   g_setups[idx].max_step_reached=MathMax(g_setups[idx].max_step_reached,1);
+   g_setups[idx].step_times[0]=fill_time;
+   g_setups[idx].step_prices[0]=price;
+   bool bullish=g_setups[idx].is_bullish;
    SReferenceLadder ladder;
-   ReferenceBuildLadder(bullish, price, g_setups[idx].atr_distance, ladder);
-   Print("DIVERGENCE_TXT_STEP1|Setup=",id,"|SignalClose=",DoubleToString(g_setups[idx].stop_levels[0],_Digits),
-         "|BrokerFill=",DoubleToString(price,_Digits),"|FillTime=",TimeToString(fill_time,TIME_DATE|TIME_SECONDS));
-   ArrayCopy(g_setups[idx].stop_levels, ladder.levels);
-   ArrayCopy(g_setups[idx].break_even_levels, ladder.break_evens);
-   ArrayCopy(g_setups[idx].target_levels, ladder.targets);
-   if(inp_broker_protection_sl_atr > 0.0)
-      ReferenceLogDisasterSLCheck(idx);
-   g_setups[idx].reference_leg_filled[0] = true;
-   g_setups[idx].reference_leg_recorded[0] = true;
-   g_setups[idx].current_step = g_setups[idx].max_step_reached = 1;
-   g_setups[idx].step_times[0] = fill_time;
-   g_setups[idx].step_prices[0] = price;
-   g_setups[idx].is_above_ema200 = g_setups[idx].ema200_at_entry > 0.0 && price > g_setups[idx].ema200_at_entry;
-   g_current_setup_id = id;
-   if(idx >= 0 && idx < MAX_SETUPS)
+   ReferenceBuildLadder(bullish,price,g_setups[idx].atr_distance,ladder);
+   ArrayCopy(g_setups[idx].stop_levels,ladder.levels);
+   ArrayCopy(g_setups[idx].break_even_levels,ladder.break_evens);
+   ArrayCopy(g_setups[idx].target_levels,ladder.targets);
+   g_setups[idx].is_above_ema200=(g_setups[idx].ema200_at_entry>0.0 && price>g_setups[idx].ema200_at_entry);
+   g_current_setup_id=id;
+   if(idx<MAX_SETUPS)
    {
-      if(g_setup_has_entry_snapshot[idx])
-         g_current_snapshot = g_setup_entry_snapshots[idx];
-      if(g_setup_signal_source[idx] != "")
-         g_current_signal_source = g_setup_signal_source[idx];
+      if(g_setup_has_entry_snapshot[idx]) g_current_snapshot=g_setup_entry_snapshots[idx];
+      if(g_setup_signal_source[idx]!="") g_current_signal_source=g_setup_signal_source[idx];
    }
-   g_profile_stats[(int)TestProfile].step_entries[0]++;
-   StoreSignal(g_setups[idx].signal_time, bullish, ladder.levels, ladder.break_evens, ladder.targets);
-   g_stats[0]++;
-   SaveStepDataForSetup(idx, 1);
-   if(g_tv_dash_focus_sid < 0)
-      g_tv_dash_focus_sid = id;
-   TVVisualRegisterSetup(idx, price);
-   TVLeftDashboardUpdate(true);
-   ulong position_id = GetLatestSetupPositionId(id);
-   RecordPositionOpenBySetup(idx, 1, position_id, price, fill_time);
-   RX_CaptureStep1Snapshot(idx, position_id, price, fill_time);
-   if(inp_broker_protection_sl_atr > 0.0)
-      ApplyBrokerProtectionSLForSetup(idx);
+   if(terminal_underfill || unknown_order_underfill)
+   {
+      g_setups[idx].basket_close_pending=true;
+      g_setups[idx].basket_close_reason="PARTIAL_FILL_REMAINDER_CANCELED";
+      Print("DIVERGENCE_TXT_STEP1_PARTIAL_TERMINAL|Setup=",id,
+            "|Requested=",DoubleToString(requested,8),
+            "|Filled=",DoubleToString(filled,8),
+            "|Remaining=",DoubleToString(remaining_now,8),"|Action=ABORT_BASKET");
+   }
+   if(partial_now)
+   {
+      Print("DIVERGENCE_TXT_STEP1_PARTIAL_FILL|Setup=",id,
+            "|Requested=",DoubleToString(requested,8),
+            "|Filled=",DoubleToString(filled,8),
+            "|Remaining=",DoubleToString(remaining_now,8),
+            "|OrderActive=",(order_active?"YES":"NO"),
+            "|FailClosed=",(g_setups[idx].basket_close_pending?"YES":"NO"));
+      if(inp_broker_protection_sl_atr>0.0)
+      { ReferenceLogDisasterSLCheck(idx); ApplyBrokerProtectionSLForSetup(idx); }
+      SaveSetupBackup(idx);
+      return true;
+   }
+   if(!g_setups[idx].reference_leg_recorded[0])
+   {
+      g_setups[idx].reference_leg_recorded[0]=true;
+      g_setups[idx].reference_leg_filled[0]=true;
+      g_setups[idx].reference_leg_partial[0]=false;
+      g_setups[idx].reference_leg_remaining_vol[0]=0.0;
+      if(inp_broker_protection_sl_atr>0.0) ReferenceLogDisasterSLCheck(idx);
+      Print("DIVERGENCE_TXT_STEP1|Setup=",id,
+            "|SignalClose=",DoubleToString(g_setups[idx].stop_levels[0],_Digits),
+            "|BrokerFill=",DoubleToString(price,_Digits),
+            "|FillTime=",TimeToString(fill_time,TIME_DATE|TIME_SECONDS),
+            "|RequestedVol=",DoubleToString(requested,8),
+            "|FilledVol=",DoubleToString(filled,8));
+      g_profile_stats[(int)TestProfile].step_entries[0]++;
+      StoreSignal(g_setups[idx].signal_time,bullish,ladder.levels,ladder.break_evens,ladder.targets);
+      g_stats[0]++;
+      SaveStepDataForSetup(idx,1);
+      SaveStepBackup(idx);
+      if(g_tv_dash_focus_sid<0) g_tv_dash_focus_sid=id;
+      TVVisualRegisterSetup(idx,price);
+      TVLeftDashboardUpdate(true);
+      RecordPositionOpenBySetup(idx,1,position_id,price,fill_time);
+      RX_CaptureStep1Snapshot(idx,position_id,price,fill_time);
+      if(inp_export_on_signal) ExportToExcel(bullish,"ENTRY_STEP1",0,1,0,0);
+   }
+   if(inp_broker_protection_sl_atr>0.0) ApplyBrokerProtectionSLForSetup(idx);
    SaveSetupBackup(idx);
-   if(inp_export_on_signal) ExportToExcel(bullish, "ENTRY_STEP1", 0, 1, 0, 0);
    return true;
 }
 bool CreateSetupWithPrediction(bool is_bull, double &ent[], double &be[], double &tp[], double dist,
@@ -43798,135 +43863,180 @@ void ReferenceRecordLegFill(const int idx, const int step, const double fill_pri
                             const datetime fill_time, const double filled_volume,
                             const ulong position_id, const bool is_partial_now)
 {
-   if(idx < 0 || idx >= g_setup_cnt || step < 2 || step > 5) return;
-   int leg = step - 1;
-   if(fill_price <= 0.0 || fill_time <= 0 || filled_volume <= 0.0 || g_setups[idx].reference_leg_recorded[leg]) return;
-   g_setups[idx].reference_leg_recorded[leg] = true;
-   if(!is_partial_now)
-      g_setups[idx].reference_leg_filled[leg] = true;
-   g_setups[idx].step_prices[leg] = fill_price;
-   g_setups[idx].step_times[leg] = fill_time;
-   g_setups[idx].current_step = MathMax(g_setups[idx].current_step, step);
-   g_setups[idx].max_step_reached = MathMax(g_setups[idx].max_step_reached, step);
+   if(idx<0 || idx>=g_setup_cnt || step<2 || step>5) return;
+   int leg=step-1;
+   if(fill_price<=0.0 || fill_time<=0 || filled_volume<=0.0) return;
+   g_setups[idx].step_prices[leg]=fill_price;
+   g_setups[idx].step_times[leg]=fill_time;
+   g_setups[idx].current_step=MathMax(g_setups[idx].current_step,step);
+   g_setups[idx].max_step_reached=MathMax(g_setups[idx].max_step_reached,step);
+   g_setups[idx].reference_leg_partial[leg]=is_partial_now;
+   g_setups[idx].reference_leg_filled[leg]=!is_partial_now;
+   if(is_partial_now)
+   {
+      SaveSetupBackup(idx);
+      Print("DIVERGENCE_TXT_LEG_PARTIAL_OBSERVED|Setup=",g_setups[idx].setup_id,
+            "|Step=",step,"|AvgPrice=",DoubleToString(fill_price,_Digits),
+            "|FilledVol=",DoubleToString(filled_volume,8),
+            "|RequestedVol=",DoubleToString(g_setups[idx].reference_leg_requested_vol[leg],8),
+            "|DatasetDeferred=YES");
+      return;
+   }
+   if(g_setups[idx].reference_leg_recorded[leg]) return;
+   g_setups[idx].reference_leg_recorded[leg]=true;
+   g_setups[idx].reference_leg_filled[leg]=true;
+   g_setups[idx].reference_leg_partial[leg]=false;
+   g_setups[idx].reference_leg_remaining_vol[leg]=0.0;
    g_profile_stats[(int)TestProfile].step_entries[leg]++;
-   g_current_setup_id = g_setups[idx].setup_id;
-   SaveStepDataForSetup(idx, step);
+   g_current_setup_id=g_setups[idx].setup_id;
+   SaveStepDataForSetup(idx,step);
    TVLeftDashboardUpdate(true);
-   RecordPositionOpenBySetup(idx, step, position_id, fill_price, fill_time);
-   RX_RecordStepOpen(idx, step, fill_price);
+   RecordPositionOpenBySetup(idx,step,position_id,fill_price,fill_time);
+   RX_RecordStepOpen(idx,step,fill_price);
    SaveStepBackup(idx);
    SaveSetupBackup(idx);
    Print("DIVERGENCE_TXT_LEG_FILLED|Setup=",g_setups[idx].setup_id,
          "|Step=",step,"|Volume=",DoubleToString(filled_volume,8),
          "|Requested=",DoubleToString(g_setups[idx].reference_leg_requested_vol[leg],8),
-         "|Partial=",(is_partial_now ? "YES" : "NO"),
-         "|Price=",DoubleToString(fill_price,_Digits),
+         "|Partial=NO","|Price=",DoubleToString(fill_price,_Digits),
          "|Time=",TimeToString(fill_time,TIME_DATE|TIME_SECONDS));
+}
+void ReferenceCancelFutureLegOrders(const int idx, const int partial_step)
+{
+   if(idx<0 || idx>=g_setup_cnt) return;
+   for(int step=partial_step+1;step<=5;step++)
+   {
+      int leg=step-1;
+      ulong ticket=g_setups[idx].reference_order_tickets[leg];
+      if(ticket==0 || ticket==REF_AWAITING_TICKET)
+      {
+         ticket=ReferenceFindOrderForStep(idx,step,true);
+         if(ticket>0) g_setups[idx].reference_order_tickets[leg]=ticket;
+      }
+      if(ticket==0 || ticket==REF_AWAITING_TICKET) continue;
+      bool active=false;
+      for(int oi=OrdersTotal()-1;oi>=0;oi--)
+      {
+         ulong ot=OrderGetTicket(oi);
+         if(ot==ticket) { active=true; break; }
+      }
+      if(active)
+      {
+         bool deleted=g_trade.OrderDelete(ticket);
+         Print("PARTIAL_LEG_CANCEL_FUTURE|Setup=",g_setups[idx].setup_id,
+               "|PartialStep=",partial_step,"|FutureStep=",step,
+               "|Ticket=",ticket,"|Deleted=",(deleted?"YES":"NO"),
+               "|Retcode=",g_trade.ResultRetcode());
+      }
+   }
 }
 bool ReferenceSyncLegs(const int idx)
 {
-   if(idx < 0 || idx >= g_setup_cnt) return false;
-   bool changed = false;
-   for(int step = 2; step <= 5; step++)
+   if(idx<0 || idx>=g_setup_cnt) return false;
+   bool changed=false;
+   for(int step=2;step<=5;step++)
    {
-      int leg = step - 1;
-      ulong ticket = g_setups[idx].reference_order_tickets[leg];
-      if((ticket == 0 || ticket == REF_AWAITING_TICKET) && !g_setups[idx].reference_leg_filled[leg])
+      int leg=step-1;
+      if(g_setups[idx].reference_leg_recorded[leg] && g_setups[idx].reference_leg_partial[leg])
       {
-         ticket = ReferenceFindOrderForStep(idx, step, ticket == REF_AWAITING_TICKET);
-         if(ticket == 0) continue;
-         g_setups[idx].reference_order_tickets[leg] = ticket;
-         changed = true;
+         g_setups[idx].basket_close_pending=true;
+         g_setups[idx].basket_close_reason="LEGACY_PARTIAL_DATA_UNVERIFIABLE";
+         return true;
       }
-      if(ticket == 0 || ticket == REF_AWAITING_TICKET) continue;
-      double initial = 0.0, remaining = 0.0;
-      bool active = ReferenceOrderIsActive(ticket, initial, remaining);
-      if(active && initial > 0.0)
+      ulong ticket=g_setups[idx].reference_order_tickets[leg];
+      if((ticket==0 || ticket==REF_AWAITING_TICKET) && !g_setups[idx].reference_leg_filled[leg])
       {
-         g_setups[idx].reference_leg_requested_vol[leg] = initial;
-         g_setups[idx].reference_leg_remaining_vol[leg] = remaining;
+         ticket=ReferenceFindOrderForStep(idx,step,ticket==REF_AWAITING_TICKET);
+         if(ticket==0) continue;
+         g_setups[idx].reference_order_tickets[leg]=ticket;
+         changed=true;
       }
-      if(active && initial - remaining < 1e-8) continue;
-      // Aggregate ALL partial fills for this order ticket into volume-weighted price
-      // and cumulative volume; never treat a partial fill as full fill.
-      double price = 0.0, volume = 0.0;
-      datetime when = 0;
-      ulong position_id = 0;
-      if(ReferenceGetOrderFillDetails(ticket, g_setups[idx].created_time, price, volume, when, position_id))
+      if(ticket==0 || ticket==REF_AWAITING_TICKET) continue;
+      double initial=0.0,remaining=0.0;
+      bool active=ReferenceOrderIsActive(ticket,initial,remaining);
+      if(active && initial>0.0)
       {
-         double req_vol = (initial > 0.0 ? initial
-                           : (g_setups[idx].reference_leg_requested_vol[leg] > 0.0
-                              ? g_setups[idx].reference_leg_requested_vol[leg]
-                              : ReferenceStepLot(step)));
-         g_setups[idx].reference_leg_requested_vol[leg] = req_vol;
-         bool vol_increased = (volume > g_setups[idx].reference_leg_filled_vol[leg] + 1e-8);
-         double rem_vol = active ? remaining : MathMax(0.0, req_vol - volume);
-         bool partial_now = (rem_vol > 1e-8);
-         g_setups[idx].reference_leg_filled_vol[leg]    = volume;
-         g_setups[idx].reference_leg_remaining_vol[leg] = rem_vol;
-         g_setups[idx].reference_leg_partial[leg]       = partial_now;
-         g_setups[idx].step_prices[leg]                 = price;
-         if(!g_setups[idx].reference_leg_recorded[leg])
+         g_setups[idx].reference_leg_requested_vol[leg]=initial;
+         g_setups[idx].reference_leg_remaining_vol[leg]=remaining;
+      }
+      if(active && initial-remaining<1e-8) continue;
+      double price=0.0,volume=0.0;
+      datetime when=0;
+      ulong position_id=0;
+      if(ReferenceGetOrderFillDetails(ticket,g_setups[idx].created_time,price,volume,when,position_id))
+      {
+         double req_vol=(initial>0.0?initial:
+            (g_setups[idx].reference_leg_requested_vol[leg]>0.0?
+             g_setups[idx].reference_leg_requested_vol[leg]:ReferenceStepLot(step)));
+         g_setups[idx].reference_leg_requested_vol[leg]=req_vol;
+         bool vol_increased=(volume>g_setups[idx].reference_leg_filled_vol[leg]+1e-8);
+         double rem_vol=active?remaining:MathMax(0.0,req_vol-volume);
+         bool partial_now=(rem_vol>1e-8);
+         g_setups[idx].reference_leg_filled_vol[leg]=volume;
+         g_setups[idx].reference_leg_remaining_vol[leg]=rem_vol;
+         g_setups[idx].reference_leg_partial[leg]=partial_now;
+         g_setups[idx].step_prices[leg]=price;
+         if(!g_setups[idx].reference_leg_recorded[leg] && (vol_increased || !partial_now))
          {
-            ReferenceRecordLegFill(idx, step, price, when, volume, position_id, partial_now);
-            if(inp_broker_protection_sl_atr > 0.0)
-               ApplyBrokerProtectionSLForSetup(idx);
-            changed = true;
+            ReferenceRecordLegFill(idx,step,price,when,volume,position_id,partial_now);
+            if(inp_broker_protection_sl_atr>0.0) ApplyBrokerProtectionSLForSetup(idx);
+            changed=true;
+         }
+         else if(g_setups[idx].reference_leg_recorded[leg] && vol_increased)
+         {
+            Print("DIVERGENCE_TXT_LEG_FILL_AFTER_RECORDED|Setup=",g_setups[idx].setup_id,
+                  "|Step=",step,"|FilledVol=",DoubleToString(volume,8),"|Action=FAIL_CLOSED");
+            g_setups[idx].basket_close_pending=true;
+            g_setups[idx].basket_close_reason="LEG_FILL_AFTER_DATASET_COMMIT";
+            return true;
          }
          else if(vol_increased)
          {
-            Print("DIVERGENCE_TXT_LEG_PARTIAL_UPDATE|Setup=",g_setups[idx].setup_id,
-                  "|Step=",step,"|AvgPrice=",DoubleToString(price,_Digits),
-                  "|FilledVol=",DoubleToString(volume,8),
-                  "|RemainingVol=",DoubleToString(rem_vol,8),
-                  "|RequestedVol=",DoubleToString(req_vol,8),"|Order=",ticket);
-            if(inp_broker_protection_sl_atr > 0.0)
-               ApplyBrokerProtectionSLForSetup(idx);
-            changed = true;
+            if(inp_broker_protection_sl_atr>0.0) ApplyBrokerProtectionSLForSetup(idx);
+            changed=true;
          }
+         if(partial_now && active) ReferenceCancelFutureLegOrders(idx,step);
       }
       if(active || !HistoryOrderSelect(ticket)) continue;
-      ENUM_ORDER_STATE state = (ENUM_ORDER_STATE)HistoryOrderGetInteger(ticket, ORDER_STATE);
-      bool terminal = (state == ORDER_STATE_FILLED || state == ORDER_STATE_PARTIAL ||
-                       state == ORDER_STATE_CANCELED || state == ORDER_STATE_EXPIRED ||
-                       state == ORDER_STATE_REJECTED);
+      ENUM_ORDER_STATE state=(ENUM_ORDER_STATE)HistoryOrderGetInteger(ticket,ORDER_STATE);
+      bool terminal=(state==ORDER_STATE_FILLED || state==ORDER_STATE_PARTIAL ||
+                     state==ORDER_STATE_CANCELED || state==ORDER_STATE_EXPIRED ||
+                     state==ORDER_STATE_REJECTED);
       if(!terminal) continue;
-      double hist_init = HistoryOrderGetDouble(ticket, ORDER_VOLUME_INITIAL);
-      double hist_curr = HistoryOrderGetDouble(ticket, ORDER_VOLUME_CURRENT);
-      double hist_filled = MathMax(0.0, hist_init - hist_curr);
-      // Wait for deal history to reflect any filled volume before releasing ticket.
-      if(hist_filled > 1e-8 && g_setups[idx].reference_leg_filled_vol[leg] + 1e-8 < hist_filled)
+      double hist_init=HistoryOrderGetDouble(ticket,ORDER_VOLUME_INITIAL);
+      double hist_curr=HistoryOrderGetDouble(ticket,ORDER_VOLUME_CURRENT);
+      double hist_filled=MathMax(0.0,hist_init-hist_curr);
+      if(hist_filled>1e-8 && g_setups[idx].reference_leg_filled_vol[leg]+1e-8<hist_filled)
          continue;
-      if(hist_init > 0.0)
-         g_setups[idx].reference_leg_requested_vol[leg] = hist_init;
-      if(state == ORDER_STATE_FILLED)
+      if(hist_init>0.0) g_setups[idx].reference_leg_requested_vol[leg]=hist_init;
+      double requested_now=g_setups[idx].reference_leg_requested_vol[leg];
+      double filled_now=g_setups[idx].reference_leg_filled_vol[leg];
+      if(state==ORDER_STATE_FILLED && filled_now+1e-8>=requested_now)
       {
-         g_setups[idx].reference_leg_filled[leg] = true;
-         g_setups[idx].reference_leg_partial[leg] = false;
-         g_setups[idx].reference_leg_remaining_vol[leg] = 0.0;
+         g_setups[idx].reference_leg_filled[leg]=true;
+         g_setups[idx].reference_leg_partial[leg]=false;
+         g_setups[idx].reference_leg_remaining_vol[leg]=0.0;
       }
-      else if(g_setups[idx].reference_leg_filled_vol[leg] > 1e-8)
+      else if(filled_now>1e-8 && filled_now+1e-8<requested_now)
       {
-         // Canceled/expired AFTER partial fill: rebuild exact state & seal leg
-         // so we never place a duplicate full-lot limit on top of partial position.
-         g_setups[idx].reference_leg_filled[leg] = true;
-         g_setups[idx].reference_leg_partial[leg] = true;
-         g_setups[idx].reference_leg_remaining_vol[leg] =
-            MathMax(0.0, g_setups[idx].reference_leg_requested_vol[leg] -
-                         g_setups[idx].reference_leg_filled_vol[leg]);
+         g_setups[idx].reference_leg_filled[leg]=true;
+         g_setups[idx].reference_leg_partial[leg]=true;
+         g_setups[idx].reference_leg_remaining_vol[leg]=MathMax(0.0,requested_now-filled_now);
+         g_setups[idx].basket_close_pending=true;
+         g_setups[idx].basket_close_reason="PARTIAL_FILL_REMAINDER_CANCELED";
          Print("DIVERGENCE_TXT_LEG_PARTIAL_TERMINAL|Setup=",g_setups[idx].setup_id,
                "|Step=",step,"|State=",EnumToString(state),
-               "|FilledVol=",DoubleToString(g_setups[idx].reference_leg_filled_vol[leg],8),
+               "|FilledVol=",DoubleToString(filled_now,8),
                "|CanceledRemVol=",DoubleToString(g_setups[idx].reference_leg_remaining_vol[leg],8),
-               "|Order=",ticket);
+               "|Action=ABORT_BASKET","|Order=",ticket);
       }
       else
       {
-         g_setups[idx].reference_leg_remaining_vol[leg] = 0.0;
-         g_setups[idx].reference_leg_partial[leg] = false;
+         g_setups[idx].reference_leg_remaining_vol[leg]=0.0;
+         g_setups[idx].reference_leg_partial[leg]=false;
       }
-      g_setups[idx].reference_order_tickets[leg] = 0;
-      changed = true;
+      g_setups[idx].reference_order_tickets[leg]=0;
+      changed=true;
    }
    return changed;
 }
@@ -44196,6 +44306,9 @@ void ManageReferenceSetup(const int idx)
       return;
    }
    bool changed = ReferenceSyncLegs(idx);
+   bool ladder_partial = g_setups[idx].reference_leg_partial[0];
+   for(int pl = 1; pl < 5; pl++)
+      if(g_setups[idx].reference_leg_partial[pl]) ladder_partial = true;
    if(g_setups[idx].basket_close_pending)
    {
       CloseSetupWithReason(idx, g_setups[idx].basket_close_reason);
@@ -44336,7 +44449,12 @@ void ManageReferenceSetup(const int idx)
    }
    if((inp_reference_pause_entries_without_target && (!ready || !positions_ok || !pending_ok)) || !sl_ok)
       changed = CancelReferencePendingOrders(idx) || changed;
-   else
+   if(g_setups[idx].basket_close_pending)
+   {
+      CloseSetupWithReason(idx,g_setups[idx].basket_close_reason);
+      return;
+   }
+   else if(!ladder_partial)
    {
       for(int leg = 2; leg <= 5; leg++)
       {
