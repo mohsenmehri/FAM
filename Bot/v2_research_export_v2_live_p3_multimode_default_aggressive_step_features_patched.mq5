@@ -13,6 +13,193 @@
 #define V923_MARKET_HORIZON_BARS 12
 #define V923_TARGET_ATR_MULTIPLE 1.0
 #include <Trade\Trade.mqh>
+
+// FAM PERF_AUDIT_V1: diagnostic-only, Strategy Tester. Inclusive ranges:
+// instrumented child times are included in their parents. Do not sum rows.
+enum ENUM_FAM_PERF_FN
+{
+   FAM_PF_TICK, FAM_PF_NEW_BAR, FAM_PF_REF_NEW_BAR, FAM_PF_REF_CLOSED_BAR,
+   FAM_PF_DIV_RESEARCH_BAR, FAM_PF_DIV_FIND, FAM_PF_DIV_LOG,
+   FAM_PF_GANN_EXPORT, FAM_PF_GANN_COMPUTE,
+   FAM_PF_BASKET_COST, FAM_PF_OBSERVED_COST, FAM_PF_MANAGE,
+   FAM_PF_SYNC_LEGS, FAM_PF_CANCEL_FUTURE, FAM_PF_COPY_BUFFERS,
+   FAM_PF_VARSI, FAM_PF_GANN_OVERLAY, FAM_PF_FN_COUNT
+};
+enum ENUM_FAM_PERF_OP
+{
+   FAM_PO_COPY_BUFFER, FAM_PO_COPY_RATES, FAM_PO_HISTORY_SELECT,
+   FAM_PO_FILE_OPEN, FAM_PO_FILE_WRITE, FAM_PO_FILE_CLOSE, FAM_PO_OP_COUNT
+};
+#define FAM_PERF_BUCKETS 18
+
+bool  g_fam_perf_enabled=false;
+int   g_fam_perf_research_depth=0;
+ulong g_fam_perf_calls[FAM_PF_FN_COUNT];
+ulong g_fam_perf_sum[FAM_PF_FN_COUNT];
+ulong g_fam_perf_max[FAM_PF_FN_COUNT];
+ulong g_fam_perf_hist[FAM_PF_FN_COUNT][FAM_PERF_BUCKETS];
+ulong g_fam_perf_ops[FAM_PO_OP_COUNT];
+string g_fam_perf_fn_names[FAM_PF_FN_COUNT]=
+{
+   "OnTick","ProcessNewBar","ReferenceProcessNewBar","ReferenceProcessClosedBar",
+   "ReferenceResearchProcessClosedBar","ReferenceResearchFindBest","ReferenceResearchLogCandidates",
+   "GannResearchExportAtSignal","GannComputeFanForRates","GetNetBasketCostData",
+   "GetObservedCloseCostPerLot","ManageReferenceSetup","ReferenceSyncLegs",
+   "ReferenceCancelFutureLegOrders","CopyIndicatorBuffers","CalculateVARSI","GannFanUpdateChartOverlay"
+};
+string g_fam_perf_op_names[FAM_PO_OP_COUNT]=
+{
+   "CopyBuffer","CopyRates","HistorySelect","FileOpen","FileWrite","FileClose"
+};
+
+void FAMPerfStart(const bool tester)
+{
+   g_fam_perf_enabled=tester;
+   if(!tester) return;
+   g_fam_perf_research_depth=0;
+   for(int f=0;f<FAM_PF_FN_COUNT;f++)
+   {
+      g_fam_perf_calls[f]=0;
+      g_fam_perf_sum[f]=0;
+      g_fam_perf_max[f]=0;
+      for(int b=0;b<FAM_PERF_BUCKETS;b++)
+         g_fam_perf_hist[f][b]=0;
+   }
+   for(int op=0;op<FAM_PO_OP_COUNT;op++)
+      g_fam_perf_ops[op]=0;
+}
+
+int FAMPerfBucket(ulong us)
+{
+   // 0, 1, 2..3, 4..7, ..., 32768..65535, >=65536 us.
+   if(us>=65536) return FAM_PERF_BUCKETS-1;
+   int bucket=0;
+   if(us>=256) { us>>=8; bucket+=8; }
+   if(us>=16)  { us>>=4; bucket+=4; }
+   if(us>=4)   { us>>=2; bucket+=2; }
+   if(us>=2)   { us>>=1; bucket++; }
+   return bucket+(us>0 ? 1 : 0);
+}
+
+class CFAMPerfScope
+{
+private:
+   int   m_fn;
+   bool  m_research;
+   ulong m_start;
+public:
+   // FAM_PF_FN_COUNT is a counter-scope-only sentinel, never a timer index.
+   CFAMPerfScope(const ENUM_FAM_PERF_FN fn,const bool research=false)
+   {
+      m_fn=-1;
+      m_research=false;
+      m_start=0;
+      if(!g_fam_perf_enabled) return;
+      if(research)
+      {
+         m_research=true;
+         g_fam_perf_research_depth++;
+      }
+      if(fn!=FAM_PF_FN_COUNT)
+      {
+         m_fn=(int)fn;
+         m_start=GetMicrosecondCount();
+      }
+   }
+   ~CFAMPerfScope()
+   {
+      if(m_fn>=0)
+      {
+         const ulong elapsed=GetMicrosecondCount()-m_start;
+         g_fam_perf_calls[m_fn]++;
+         g_fam_perf_sum[m_fn]+=elapsed;
+         if(elapsed>g_fam_perf_max[m_fn]) g_fam_perf_max[m_fn]=elapsed;
+         g_fam_perf_hist[m_fn][FAMPerfBucket(elapsed)]++;
+      }
+      if(m_research) g_fam_perf_research_depth--;
+   }
+};
+
+// Identity hooks for existing API arguments: do not replace the original
+// overload, rebuild variadic FileWrite arguments, or evaluate an expression twice.
+// A nested research scope still counts each attempted operation only once.
+int FAMPerfInt(const ENUM_FAM_PERF_OP op,const int value)
+{
+   if(g_fam_perf_research_depth>0) g_fam_perf_ops[op]++;
+   return value;
+}
+datetime FAMPerfDate(const ENUM_FAM_PERF_OP op,const datetime value)
+{
+   if(g_fam_perf_research_depth>0) g_fam_perf_ops[op]++;
+   return value;
+}
+string FAMPerfString(const ENUM_FAM_PERF_OP op,const string value)
+{
+   if(g_fam_perf_research_depth>0) g_fam_perf_ops[op]++;
+   return value;
+}
+
+string FAMPerfBucketLabel(const int bucket)
+{
+   if(bucket==0) return "0";
+   if(bucket==FAM_PERF_BUCKETS-1) return "65536+";
+   const int low=1<<(bucket-1);
+   const int high=(1<<bucket)-1;
+   if(low==high) return IntegerToString(low);
+   return IntegerToString(low)+"-"+IntegerToString(high);
+}
+
+void FAMPerfReport(const int reason)
+{
+   if(!g_fam_perf_enabled) return;
+   g_fam_perf_enabled=false;
+   const string stem=StringFormat("PERF_AUDIT_%I64u_%I64u",GetTickCount64(),GetMicrosecondCount());
+   string filename=stem+".csv";
+   // Tester-agent sandbox only; no FILE_COMMON and no overwriting older runs.
+   int suffix=0;
+   while(suffix<999 && FileIsExist(filename))
+   {
+      suffix++;
+      filename=stem+"_"+IntegerToString(suffix)+".csv";
+   }
+   int h=INVALID_HANDLE;
+   int csv_errors=0;
+   if(!FileIsExist(filename))
+      h=FileOpen(filename,FILE_WRITE|FILE_CSV|FILE_ANSI,',',CP_UTF8);
+   string hist_key="";
+   for(int b=0;b<FAM_PERF_BUCKETS;b++)
+      hist_key+=(b==0 ? "" : "|")+FAMPerfBucketLabel(b);
+   Print("PERF_AUDIT|BEGIN|version=1|clock=GetMicrosecondCount|timing=inclusive|unit=us|hist_bins=",hist_key,
+         "|ops_scope=research_only|ops_semantics=attempted|reason=",reason,"|symbol=",_Symbol,"|period=",EnumToString(_Period));
+   if(h!=INVALID_HANDLE &&
+      FileWrite(h,"record_type","name","calls","total_us","avg_us","max_us","hist_bins_us","hist_counts",
+                 "symbol","timeframe","deinit_reason")==0) csv_errors++;
+   for(int f=0;f<FAM_PF_FN_COUNT;f++)
+   {
+      const ulong count=g_fam_perf_calls[f];
+      const double mean=(count>0 ? (double)g_fam_perf_sum[f]/(double)count : 0.0);
+      const string mean_text=DoubleToString(mean,3);
+      string hist="";
+      for(int b=0;b<FAM_PERF_BUCKETS;b++)
+         hist+=(b==0 ? "" : "|")+StringFormat("%I64u",g_fam_perf_hist[f][b]);
+      Print("PERF_AUDIT|FUNCTION|name=",g_fam_perf_fn_names[f],"|calls=",count,
+            "|total_us=",g_fam_perf_sum[f],"|avg_us=",mean_text,"|max_us=",g_fam_perf_max[f],"|hist=",hist);
+      if(h!=INVALID_HANDLE &&
+         FileWrite(h,"FUNCTION",g_fam_perf_fn_names[f],count,g_fam_perf_sum[f],mean_text,g_fam_perf_max[f],
+                   hist_key,hist,_Symbol,EnumToString(_Period),reason)==0) csv_errors++;
+   }
+   for(int op=0;op<FAM_PO_OP_COUNT;op++)
+   {
+      Print("PERF_AUDIT|OP|name=",g_fam_perf_op_names[op],"|calls=",g_fam_perf_ops[op]);
+      if(h!=INVALID_HANDLE &&
+         FileWrite(h,"OP",g_fam_perf_op_names[op],g_fam_perf_ops[op],"","","","","",
+                   _Symbol,EnumToString(_Period),reason)==0) csv_errors++;
+   }
+   if(h!=INVALID_HANDLE) FileClose(h);
+   Print("PERF_AUDIT|END|csv=",(h!=INVALID_HANDLE ? filename : "UNAVAILABLE"),"|csv_write_errors=",csv_errors);
+}
+// End FAM PERF_AUDIT_V1.
+
 // --- UTF-8 text output ---------------------------------------------------
 // MQL5 has no UTF-8 flag for text files. FILE_UNICODE (64) writes UTF-16LE and
 // the old "#define FILE_UTF8 8" was in fact FILE_CSV, which produced files with
@@ -20,7 +207,7 @@
 // page makes FileWriteString emit real UTF-8 bytes.
 int OpenTextUTF8(const string filename,const int flags)
 {
-   return FileOpen(filename,flags|FILE_ANSI,0,CP_UTF8);
+   return FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,filename),flags|FILE_ANSI,0,CP_UTF8);
 }
 // Minimum depth every indicator-buffer refresh must request. CopyBuffer
 // resizes the shared dynamic buffers, so a shallow refresh (10/20) silently
@@ -4602,11 +4789,11 @@ void ExportResearchTopFeaturesCSV()
    string fn = "Research_TopFeatures_" + _Symbol + ".csv";
    if(FileIsExist(fn, FILE_COMMON))
       FileDelete(fn, FILE_COMMON);
-   int h = FileOpen(fn, FILE_WRITE | FILE_BIN | FILE_COMMON);
+   int h = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,fn), FILE_WRITE | FILE_BIN | FILE_COMMON);
    if(h == INVALID_HANDLE) return;
    uchar bom[] = {0xEF, 0xBB, 0xBF};
    FileWriteArray(h, bom, 0, 3);
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    h = OpenTextUTF8(fn, FILE_READ|FILE_WRITE|FILE_TXT|FILE_SHARE_READ|FILE_COMMON);
    if(h == INVALID_HANDLE) return;
    FileSeek(h, 0, SEEK_END);
@@ -4673,7 +4860,7 @@ void ExportResearchTopFeaturesCSV()
       FileWriteString(h, row + "\r\n");
    }
    FileFlush(h);
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    Print("Research_TopFeatures exported: ", fn,
          " | Features=", g_rsch_result_count);
 }
@@ -4878,7 +5065,7 @@ void ExportResearchReportHTML()
       TimeToString(TimeCurrent(), TIME_DATE|TIME_MINUTES) +
       "</p>\r\n</body></html>");
    FileFlush(h);
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    Print("Research_Report exported: ", fn);
 }
 //========================================================
@@ -5321,7 +5508,7 @@ void ExportOOSValidationCSV()
    string fn = "Research_OOSValidation_" + _Symbol + ".csv";
    if(FileIsExist(fn, FILE_COMMON))
       FileDelete(fn, FILE_COMMON);
-   int h = FileOpen(fn, FILE_WRITE | FILE_BIN | FILE_COMMON);
+   int h = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,fn), FILE_WRITE | FILE_BIN | FILE_COMMON);
    if(h == INVALID_HANDLE)
    {
       Print("ExportOOSValidationCSV: Cannot create file.");
@@ -5329,7 +5516,7 @@ void ExportOOSValidationCSV()
    }
    uchar bom[] = {0xEF, 0xBB, 0xBF};
    FileWriteArray(h, bom, 0, 3);
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    h = OpenTextUTF8(fn, FILE_READ | FILE_WRITE | FILE_TXT | FILE_SHARE_READ | FILE_COMMON );
    if(h == INVALID_HANDLE)
    {
@@ -5399,7 +5586,7 @@ void ExportOOSValidationCSV()
       FileWriteString(h, row + "\r\n");
    }
    FileFlush(h);
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    Print("Research_OOSValidation exported: ", fn, " | Rules=", g_oos_result_count);
 }
 // Combined runner + export
@@ -6818,11 +7005,11 @@ void RL_ExportIncrementalAnalysis()
    // ===== فایل اصلی =====
    string fn = "RiskLab_IncrementalModels_" + _Symbol + ".csv";
    if(FileIsExist(fn, FILE_COMMON)) FileDelete(fn, FILE_COMMON);
-   int h = FileOpen(fn, FILE_WRITE | FILE_BIN | FILE_COMMON);
+   int h = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,fn), FILE_WRITE | FILE_BIN | FILE_COMMON);
    if(h == INVALID_HANDLE) { Print("ERROR: Cannot create"); return; }
    uchar bom[] = {0xEF, 0xBB, 0xBF};
    FileWriteArray(h, bom, 0, 3);
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    h = OpenTextUTF8(fn, FILE_READ|FILE_WRITE|FILE_TXT|FILE_SHARE_READ|FILE_COMMON);
    if(h == INVALID_HANDLE) { Print("ERROR: Cannot reopen"); return; }
    FileSeek(h, 0, SEEK_END);
@@ -6913,14 +7100,14 @@ void RL_ExportIncrementalAnalysis()
       FileWriteString(h, row + "\r\n");
    }
    FileFlush(h);
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    // ===== فایل Calibration جداگانه =====
    string fn_cal = "RiskLab_Calibration_" + _Symbol + ".csv";
    if(FileIsExist(fn_cal, FILE_COMMON)) FileDelete(fn_cal, FILE_COMMON);
-   int hc = FileOpen(fn_cal, FILE_WRITE | FILE_BIN | FILE_COMMON);
+   int hc = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,fn_cal), FILE_WRITE | FILE_BIN | FILE_COMMON);
    if(hc == INVALID_HANDLE) { Print("ERROR: Cannot create Calibration CSV"); return; }
    FileWriteArray(hc, bom, 0, 3);
-   FileClose(hc);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,hc));
    hc = OpenTextUTF8(fn_cal, FILE_READ|FILE_WRITE|FILE_TXT|FILE_SHARE_READ|FILE_COMMON);
    if(hc == INVALID_HANDLE) return;
    FileSeek(hc, 0, SEEK_END);
@@ -6946,7 +7133,7 @@ void RL_ExportIncrementalAnalysis()
       }
    }
    FileFlush(hc);
-   FileClose(hc);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,hc));
    Print("RiskLab_IncrementalModels exported: ", fn,
          " (", g_rl_model_count, " models)");
    Print("RiskLab_Calibration exported: ", fn_cal);
@@ -7752,24 +7939,25 @@ struct STimeframeData
    }
    bool CopyIndicatorBuffers(int count)
    {
+      CFAMPerfScope fam_perf_scope(FAM_PF_COPY_BUFFERS);
       //================ REQUIRED =================
       bool base_ok =
-         (CopyBuffer(handle_rsi, 0, 0, count, buffer_rsi) > 0 &&
-          CopyBuffer(handle_atr, 0, 0, count, buffer_atr) > 0 &&
-          CopyBuffer(handle_adx, MAIN_LINE,   0, count, buffer_adx) > 0 &&
-          CopyBuffer(handle_adx, PLUSDI_LINE, 0, count, buffer_plus_di) > 0 &&
-          CopyBuffer(handle_adx, MINUSDI_LINE,0, count, buffer_minus_di) > 0 &&
-          CopyBuffer(handle_cci, 0, 0, count, buffer_cci) > 0 &&
-          CopyBuffer(handle_ema_20,  0, 0, count, buffer_ema_20) > 0 &&
-          CopyBuffer(handle_ema_50,  0, 0, count, buffer_ema_50) > 0 &&
-          CopyBuffer(handle_ema_100, 0, 0, count, buffer_ema_100) > 0 &&
-          CopyBuffer(handle_ema_200, 0, 0, count, buffer_ema_200) > 0);
+         (CopyBuffer(FAMPerfInt(FAM_PO_COPY_BUFFER,handle_rsi), 0, 0, count, buffer_rsi) > 0 &&
+          CopyBuffer(FAMPerfInt(FAM_PO_COPY_BUFFER,handle_atr), 0, 0, count, buffer_atr) > 0 &&
+          CopyBuffer(FAMPerfInt(FAM_PO_COPY_BUFFER,handle_adx), MAIN_LINE,   0, count, buffer_adx) > 0 &&
+          CopyBuffer(FAMPerfInt(FAM_PO_COPY_BUFFER,handle_adx), PLUSDI_LINE, 0, count, buffer_plus_di) > 0 &&
+          CopyBuffer(FAMPerfInt(FAM_PO_COPY_BUFFER,handle_adx), MINUSDI_LINE,0, count, buffer_minus_di) > 0 &&
+          CopyBuffer(FAMPerfInt(FAM_PO_COPY_BUFFER,handle_cci), 0, 0, count, buffer_cci) > 0 &&
+          CopyBuffer(FAMPerfInt(FAM_PO_COPY_BUFFER,handle_ema_20),  0, 0, count, buffer_ema_20) > 0 &&
+          CopyBuffer(FAMPerfInt(FAM_PO_COPY_BUFFER,handle_ema_50),  0, 0, count, buffer_ema_50) > 0 &&
+          CopyBuffer(FAMPerfInt(FAM_PO_COPY_BUFFER,handle_ema_100), 0, 0, count, buffer_ema_100) > 0 &&
+          CopyBuffer(FAMPerfInt(FAM_PO_COPY_BUFFER,handle_ema_200), 0, 0, count, buffer_ema_200) > 0);
       if(!base_ok)
          return false;
       //================ OPTIONAL: EMA30 (diagnostic parity) =========
       if(handle_ema_30 != INVALID_HANDLE)
       {
-         if(CopyBuffer(handle_ema_30, 0, 0, count, buffer_ema_30) <= 0)
+         if(CopyBuffer(FAMPerfInt(FAM_PO_COPY_BUFFER,handle_ema_30), 0, 0, count, buffer_ema_30) <= 0)
             ArrayInitialize(buffer_ema_30, 0.0);
       }
       else
@@ -7780,8 +7968,8 @@ struct STimeframeData
       if(handle_macd != INVALID_HANDLE)
       {
          bool macd_ok =
-            (CopyBuffer(handle_macd, 0, 0, count, buffer_macd_main) > 0 &&
-             CopyBuffer(handle_macd, 1, 0, count, buffer_macd_signal) > 0);
+            (CopyBuffer(FAMPerfInt(FAM_PO_COPY_BUFFER,handle_macd), 0, 0, count, buffer_macd_main) > 0 &&
+             CopyBuffer(FAMPerfInt(FAM_PO_COPY_BUFFER,handle_macd), 1, 0, count, buffer_macd_signal) > 0);
          if(macd_ok)
          {
             int sz = MathMin(ArraySize(buffer_macd_main), ArraySize(buffer_macd_signal));
@@ -7812,9 +8000,9 @@ struct STimeframeData
       if(handle_bb != INVALID_HANDLE)
       {
          bool bb_ok =
-            (CopyBuffer(handle_bb, 0, 0, count, buffer_bb_middle) > 0 &&
-             CopyBuffer(handle_bb, 1, 0, count, buffer_bb_upper)  > 0 &&
-             CopyBuffer(handle_bb, 2, 0, count, buffer_bb_lower)  > 0);
+            (CopyBuffer(FAMPerfInt(FAM_PO_COPY_BUFFER,handle_bb), 0, 0, count, buffer_bb_middle) > 0 &&
+             CopyBuffer(FAMPerfInt(FAM_PO_COPY_BUFFER,handle_bb), 1, 0, count, buffer_bb_upper)  > 0 &&
+             CopyBuffer(FAMPerfInt(FAM_PO_COPY_BUFFER,handle_bb), 2, 0, count, buffer_bb_lower)  > 0);
          if(!bb_ok)
          {
             ArrayInitialize(buffer_bb_middle, 0.0);
@@ -7832,8 +8020,8 @@ struct STimeframeData
       if(handle_stoch != INVALID_HANDLE)
       {
          bool st_ok =
-            (CopyBuffer(handle_stoch, 0, 0, count, buffer_stoch_k) > 0 &&
-             CopyBuffer(handle_stoch, 1, 0, count, buffer_stoch_d) > 0);
+            (CopyBuffer(FAMPerfInt(FAM_PO_COPY_BUFFER,handle_stoch), 0, 0, count, buffer_stoch_k) > 0 &&
+             CopyBuffer(FAMPerfInt(FAM_PO_COPY_BUFFER,handle_stoch), 1, 0, count, buffer_stoch_d) > 0);
          if(!st_ok)
          {
             ArrayInitialize(buffer_stoch_k, 0.0);
@@ -7848,7 +8036,7 @@ struct STimeframeData
       //================ OPTIONAL: WPR =================
       if(handle_wpr != INVALID_HANDLE)
       {
-         bool wpr_ok = (CopyBuffer(handle_wpr, 0, 0, count, buffer_wpr) > 0);
+         bool wpr_ok = (CopyBuffer(FAMPerfInt(FAM_PO_COPY_BUFFER,handle_wpr), 0, 0, count, buffer_wpr) > 0);
          if(!wpr_ok)
             ArrayInitialize(buffer_wpr, 0.0);
       }
@@ -7870,6 +8058,7 @@ struct STimeframeData
 //|Calculate VA-RSI (Volatility-Adjusted RSI) - from Pine Script VA-RSI v3.6|
 bool CalculateVARSI(STimeframeData &tf_data, int count)
 {
+   CFAMPerfScope fam_perf_scope(FAM_PF_VARSI);
    if(count < inp_rsi_period + 2)
       return false;
    int buf_size = ArraySize(tf_data.buffer_varsi);
@@ -10220,6 +10409,7 @@ void ShadowGetCurrentTarget(SShadowSignal &ss, double &target, string &target_na
 }
 void UpdateShadowSignalsOnBar()
 {
+   CFAMPerfScope fam_perf_scope(FAM_PF_FN_COUNT,true);
    if(g_shadow_count <= 0) return;
    double hi1 = iHigh(_Symbol, PERIOD_CURRENT, 1);
    double lo1 = iLow(_Symbol, PERIOD_CURRENT, 1);
@@ -10437,6 +10627,7 @@ void UpdateShadowSignalsOnTick()
 }
 void FinalizeAllActiveShadows()
 {
+   CFAMPerfScope fam_perf_scope(FAM_PF_FN_COUNT,true);
    MqlTick tk;
    if(!SymbolInfoTick(_Symbol, tk)) return;
    for(int i = 0; i < g_shadow_count; i++)
@@ -10471,7 +10662,7 @@ void ExportRejectStatsCSV()
          IntegerToString(g_reject_combo_stats[i].count) + "\r\n");
    }
    FileFlush(h);
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
 }
 void ExportShadowSignalsCSV()
 {
@@ -10545,7 +10736,7 @@ void ExportShadowSignalsCSV()
       FileWriteString(h, row);
    }
    FileFlush(h);
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
 }
 //====================================================================
 // v9.23 Passive Market Edge Collector
@@ -10827,6 +11018,7 @@ void ME_RegisterConfirmedDivergence(bool is_bull,datetime p1_time,
                                     double p1_rsi,double p2_rsi,double p3_rsi,
                                     int gap12_bars,int gap23_bars,int span_bars)
 {
+   CFAMPerfScope fam_perf_scope(FAM_PF_FN_COUNT,true);
    if(!inp_enable_market_edge_collector) return;
    const int t0_shift=1;
    datetime t0_time=iTime(_Symbol,PERIOD_CURRENT,t0_shift);
@@ -10875,6 +11067,7 @@ void ME_RegisterConfirmedDivergence(bool is_bull,datetime p1_time,
 }
 void ME_UpdateOnNewClosedBar()
 {
+   CFAMPerfScope fam_perf_scope(FAM_PF_FN_COUNT,true);
    if(!inp_enable_market_edge_collector || g_market_edge_count<=0) return;
    datetime bar_time=iTime(_Symbol,PERIOD_CURRENT,1);
    double bar_high=iHigh(_Symbol,PERIOD_CURRENT,1);
@@ -11126,6 +11319,7 @@ string MEV2_Row(SMarketEdgeRecord &rec)
 }
 void ME_ExportCSV()
 {
+   CFAMPerfScope fam_perf_scope(FAM_PF_FN_COUNT,true);
    if(!inp_enable_market_edge_collector) return;
    string fn="MarketEdge_"+inp_market_edge_version+"_"+_Symbol+".csv";
    int h=SafeOpenCSV(fn); if(h==INVALID_HANDLE) return;
@@ -11183,7 +11377,7 @@ void ME_ExportCSV()
          V923_RESEARCH_PROTOCOL_VERSION+","+V923_FEATURE_SCHEMA_VERSION+","+MEV2_Row(rec)+"\r\n";
       FileWriteString(h,row);
    }
-   FileFlush(h); FileClose(h);
+   FileFlush(h); FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    Print("Market Edge dataset exported: ",fn," | Rows=",g_market_edge_count,
          " | Target=",inp_market_edge_version," | PriceSource=BID_OHLC",
          " | FeatureSnapshot=",V924_FEATURE_SNAPSHOT_VERSION);
@@ -11203,6 +11397,7 @@ string RP_WFAFold(datetime t)
 }
 void ExportResearchProtocolCSV()
 {
+   CFAMPerfScope fam_perf_scope(FAM_PF_FN_COUNT,true);
    if(!inp_enable_research_protocol) return;
    string fn="ResearchProtocol_"+inp_research_protocol_tag+"_"+_Symbol+".csv";
    int h=SafeOpenCSV(fn);if(h==INVALID_HANDLE)return;
@@ -11296,7 +11491,7 @@ void ExportResearchProtocolCSV()
          DoubleToString(s.final_profit_est,2)+","+IntegerToString(s.lifecycle.bars_alive)+"\r\n";
       FileWriteString(h,row);
    }
-   FileFlush(h);FileClose(h);
+   FileFlush(h);FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    Print("Research protocol exported: ",fn,
          " | ShadowOutcomeSource=SHADOW_PROXY_UNVALIDATED",
          " | ActualOutcomeAuthority=PositionOpenDataset");
@@ -12141,7 +12336,7 @@ void ExportFilterImpactCSV()
       FileWriteString(h, row);
    }
    FileFlush(h);
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    Print("FilterImpact v2 exported: FilterImpact_", _Symbol,
          ".csv | Candidates=", cc);
 }
@@ -12152,7 +12347,7 @@ void ExportSignalRegistryCSV()
       : "SignalRegistry_" + _Symbol + ".csv";
    if(FileIsExist(fn, FILE_COMMON))
       FileDelete(fn, FILE_COMMON);
-   int h = FileOpen(fn, FILE_WRITE | FILE_BIN | FILE_COMMON);
+   int h = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,fn), FILE_WRITE | FILE_BIN | FILE_COMMON);
    if(h == INVALID_HANDLE)
    {
       LogError("SignalRegistry: Cannot create file");
@@ -12160,7 +12355,7 @@ void ExportSignalRegistryCSV()
    }
    uchar bom[] = {0xEF, 0xBB, 0xBF};
    FileWriteArray(h, bom, 0, 3);
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    h = OpenTextUTF8(fn, FILE_READ | FILE_WRITE | FILE_TXT | FILE_SHARE_READ | FILE_COMMON );
    if(h == INVALID_HANDLE)
    {
@@ -12523,7 +12718,7 @@ void ExportSignalRegistryCSV()
       rc++;
    }
    FileFlush(h);
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    Print("SignalRegistry v2.5 exported: ", fn,
          " | Rows=", rc,
          " | Dataset=", DS_VERSION,
@@ -12778,7 +12973,7 @@ void ExportFeatureDistributionCSV()
       FileWriteString(h, row);
    }
    FileFlush(h);
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    Print("FeatureDistribution exported: ", fn, " | Keys=", fd_n);
    #undef FD_KEY_MAX
    #undef FD_UPSERT
@@ -13363,6 +13558,7 @@ void RX_Event(const int setup_id,const string name,const int step,const double p
 }
 void RX_CaptureStep1Snapshot(const int setup_idx,const ulong position_id,const double fill_price,const datetime fill_time)
 {
+   CFAMPerfScope fam_perf_scope(FAM_PF_FN_COUNT,true);
    if(!g_rx_ready || setup_idx<0 || setup_idx>=g_setup_cnt) return;
    const int id=g_setups[setup_idx].setup_id;
    if(RX_Find(id)>=0) return;
@@ -13786,6 +13982,7 @@ string RX_JsonCols(const string header)
 }
 void RX_ExportAll()
 {
+   CFAMPerfScope fam_perf_scope(FAM_PF_FN_COUNT,true);
    if(!g_rx_ready || g_rx_exported) return;
    g_rx_run.finished_at=TimeCurrent();
    const string stem="RX_"+_Symbol+"_"+g_rx_run.run_id;
@@ -13799,21 +13996,21 @@ void RX_ExportAll()
    {
       FileWriteString(h,feature_header+"\r\n");
       for(int i=0;i<g_rx_row_count;i++) FileWriteString(h,RX_FeatureRow(g_rx_rows[i])+"\r\n");
-      FileClose(h);
+      FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    }
    h=SafeOpenCSV(labels_file,false);
    if(h!=INVALID_HANDLE)
    {
       FileWriteString(h,label_header+"\r\n");
       for(int i=0;i<g_rx_row_count;i++) FileWriteString(h,RX_LabelRow(g_rx_rows[i])+"\r\n");
-      FileClose(h);
+      FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    }
    h=SafeOpenCSV(events_file,false);
    if(h!=INVALID_HANDLE)
    {
       FileWriteString(h,"RunID,SetupID,Sequence,EventName,EventTime,EventPrice,Step,Source\r\n");
       for(int i=0;i<g_rx_event_count;i++) FileWriteString(h,g_rx_run.run_id+","+IntegerToString(g_rx_events[i].setup_id)+","+IntegerToString(g_rx_events[i].seq)+","+RX_CSV(g_rx_events[i].name)+","+RX_Time(g_rx_events[i].event_time)+","+DoubleToString(g_rx_events[i].event_price,_Digits)+","+IntegerToString(g_rx_events[i].step)+","+RX_CSV(g_rx_events[i].source)+"\r\n");
-      FileClose(h);
+      FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    }
    int j=OpenTextUTF8(stem+"_Manifest.json",FILE_WRITE|FILE_TXT|FILE_COMMON);
    if(j!=INVALID_HANDLE)
@@ -13836,7 +14033,7 @@ void RX_ExportAll()
       m+="\"label_columns\":["+RX_JsonCols(label_header)+"]\n";
       m+="}\n";
       FileWriteString(j,m);
-      FileClose(j);
+      FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,j));
    }
    int q=SafeOpenHTML(stem+"_DatasetQualityReport.html");
    if(q!=INVALID_HANDLE)
@@ -13844,7 +14041,7 @@ void RX_ExportAll()
       int c4=0,c5=0,ce=0;
       for(int i=0;i<g_rx_row_count;i++){if(g_rx_rows[i].max_step>=4)c4++;if(g_rx_rows[i].max_step>=5)c5++;if(g_rx_rows[i].censored)ce++;}
       FileWriteString(q,"<html><body><h1>RX Dataset Quality</h1><p>RunID: "+g_rx_run.run_id+"</p><p>Step1 rows: "+IntegerToString(g_rx_row_count)+"</p><p>Lifecycle events: "+IntegerToString(g_rx_event_count)+"</p><p>Step4Plus: "+IntegerToString(c4)+"</p><p>Step5: "+IntegerToString(c5)+"</p><p>Censored: "+IntegerToString(ce)+"</p><p>Feature policy: fill-time / last completed bar (shift "+IntegerToString(RX_FEATURE_SHIFT)+"), per-TF bar-time columns, missing values exported as empty fields.</p><p>Features and labels are exported to separate files and joined on RunID+SetupID.</p></body></html>");
-      FileClose(q);
+      FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,q));
    }
    g_rx_exported=true; Print("RX|EXPORT_DONE|Rows=",g_rx_row_count,"|Events=",g_rx_event_count);
 }
@@ -14196,7 +14393,7 @@ double CalcHistProfit(int id, datetime from)
    string cf = BuildComment(id);
    for(int attempt = 0; attempt < 3; attempt++)
    {
-      if(!HistorySelect(from - 86400, TimeCurrent() + 60))
+      if(!HistorySelect(FAMPerfDate(FAM_PO_HISTORY_SELECT,from - 86400), TimeCurrent() + 60))
       {
          if(attempt < 2 && !MQLInfoInteger(MQL_TESTER)) Sleep(200);
          continue;
@@ -14277,7 +14474,7 @@ bool CalcHistProfitBreakdown(const int id, const datetime from,
    string cf = BuildComment(id);
    for(int attempt = 0; attempt < 3; attempt++)
    {
-      if(!HistorySelect(from - 86400, TimeCurrent() + 60))
+      if(!HistorySelect(FAMPerfDate(FAM_PO_HISTORY_SELECT,from - 86400), TimeCurrent() + 60))
       {
          if(attempt < 2 && !MQLInfoInteger(MQL_TESTER)) Sleep(200);
          continue;
@@ -14412,7 +14609,7 @@ int SafeOpenCSV(string filename, bool excel_sep = true)
 {
    if(FileIsExist(filename, FILE_COMMON))
       FileDelete(filename, FILE_COMMON);
-   int h = FileOpen(filename, FILE_WRITE | FILE_BIN | FILE_COMMON);
+   int h = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,filename), FILE_WRITE | FILE_BIN | FILE_COMMON);
    if(h == INVALID_HANDLE)
    {
       LogError("Failed to open CSV: " + filename);
@@ -14426,7 +14623,7 @@ int SafeOpenCSV(string filename, bool excel_sep = true)
       StringToCharArray("sep=,\r\n", sep_data, 0, WHOLE_ARRAY, CP_UTF8);
       FileWriteArray(h, sep_data, 0, ArraySize(sep_data) - 1);
    }
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    h = OpenTextUTF8(filename, FILE_READ | FILE_WRITE | FILE_TXT | FILE_SHARE_READ | FILE_COMMON );
    if(h != INVALID_HANDLE)
       FileSeek(h, 0, SEEK_END);
@@ -14437,7 +14634,7 @@ int SafeOpenCSV(string filename, bool excel_sep = true)
 //|Safe Open file for Reading|
 int SafeOpenRead(string filename)
 {
-   int h = FileOpen(filename, FILE_READ| FILE_TXT| FILE_SHARE_READ| FILE_COMMON);
+   int h = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,filename), FILE_READ| FILE_TXT| FILE_SHARE_READ| FILE_COMMON);
    if(h == INVALID_HANDLE)
    {
       LogError("Failed to open for reading: " + filename);
@@ -14634,7 +14831,7 @@ int LoadSetupID()
    }
    if(h == INVALID_HANDLE) return 1;
    int id = (int)StringToInteger(FileReadString(h));
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    return (id > 0) ? id : 1;
 }
 void SaveSetupID(int id)
@@ -14642,11 +14839,11 @@ void SaveSetupID(int id)
    if(g_testing) return;
    string fn = StateLiveFileName("SetupID");
    //✅ FIX: استفاده از FILE_TXT به جای FILE_ANSI
-   int h = FileOpen(fn, FILE_WRITE| FILE_TXT| FILE_COMMON);
+   int h = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,fn), FILE_WRITE| FILE_TXT| FILE_COMMON);
    if(h != INVALID_HANDLE)
    {
       FileWriteString(h, IntegerToString(id));
-      FileClose(h);
+      FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    }
    else
       LogError("Cannot save SetupID");
@@ -14656,7 +14853,7 @@ void SaveStats()
    if(g_testing) return;
    string fn = StateLiveFileName("Stats");
    //✅ این درسته - FILE_TXT استفاده کرده
-   int h = FileOpen(fn, FILE_WRITE| FILE_TXT| FILE_COMMON);
+   int h = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,fn), FILE_WRITE| FILE_TXT| FILE_COMMON);
    if(h == INVALID_HANDLE)
    {
       LogError("Cannot save stats");
@@ -14667,7 +14864,7 @@ void SaveStats()
    FileWriteString(h, "NextSetupID=" + IntegerToString(g_next_setup_id) + "\n");
    for(int i = 0; i < 7; i++)
       FileWriteString(h, "Stat" + IntegerToString(i) + "=" + IntegerToString(g_stats[i]) + "\n");
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
 }
 void LoadStats()
 {
@@ -14676,7 +14873,7 @@ void LoadStats()
    if(!FileIsExist(fn, FILE_COMMON))
       fn = "Stats_" + g_symbol_name + ".txt";
    //✅ این درسته - FILE_TXT استفاده کرده
-   int h = FileOpen(fn, FILE_READ| FILE_TXT| FILE_COMMON);
+   int h = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,fn), FILE_READ| FILE_TXT| FILE_COMMON);
    if(h == INVALID_HANDLE) return;
    while(!FileIsEnding(h))
    {
@@ -14699,13 +14896,13 @@ void LoadStats()
             g_stats[idx] = (int)StringToInteger(val);
       }
    }
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    Print("Stats loaded: Row=", g_row_cnt, "| Opened=", g_stats[0]);
 }
 void LoadStatsFromCSV()
 {
    string fn = inp_export_file_name + "_" + g_symbol_name + ".csv";
-   int h = FileOpen(fn, FILE_READ| FILE_TXT| FILE_SHARE_READ| FILE_COMMON);
+   int h = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,fn), FILE_READ| FILE_TXT| FILE_SHARE_READ| FILE_COMMON);
    if(h == INVALID_HANDLE) { Print("No existing CSV. Starting fresh."); return; }
    int last_row = 0, total_opened = 0;
    int step_counts[5] = {0, 0, 0, 0, 0};
@@ -14732,7 +14929,7 @@ void LoadStatsFromCSV()
       int mg_step = (int)StringToInteger(parts[8]);
       if(mg_step >= 1 && mg_step <= 5) step_counts[mg_step - 1]++;
    }
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    if(last_row > g_row_cnt) g_row_cnt = last_row;
    if(total_opened > g_stats[0]) g_stats[0] = total_opened;
    int csv_closed = 0;
@@ -14747,7 +14944,7 @@ void LoadHTMLRowCounter()
 {
    string fn = inp_export_file_name + "_" + g_symbol_name + ".html";
    if(!FileIsExist(fn, FILE_COMMON)) { g_html_row_cnt = 0; return; }
-   int h = FileOpen(fn, FILE_READ| FILE_TXT| FILE_SHARE_READ| FILE_COMMON);
+   int h = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,fn), FILE_READ| FILE_TXT| FILE_SHARE_READ| FILE_COMMON);
    if(h == INVALID_HANDLE) { g_html_row_cnt = 0; return; }
    int max_row = 0;
    while(!FileIsEnding(h))
@@ -14763,7 +14960,7 @@ void LoadHTMLRowCounter()
          }
       }
    }
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    g_html_row_cnt = max_row;
    Print("HTML Row Counter: ", g_html_row_cnt);
 }
@@ -14795,7 +14992,7 @@ void InsertSortedInt(int &arr[], int &count, int value, int max_size)
 void LoadAnalysisFromCSV()
 {
    string fn = inp_export_file_name + "_" + g_symbol_name + ".csv";
-   int h = FileOpen(fn, FILE_READ|FILE_TXT|FILE_SHARE_READ|FILE_COMMON);
+   int h = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,fn), FILE_READ|FILE_TXT|FILE_SHARE_READ|FILE_COMMON);
    if(h == INVALID_HANDLE)
    {
       Print("No CSV file found.");
@@ -14837,7 +15034,7 @@ void LoadAnalysisFromCSV()
          if(profit > 0) g_step_close_wins[si]++;
       }
    }
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    ArrayFree(processed_ids);
    Print("CSV analysis loaded.");
 }
@@ -15501,13 +15698,13 @@ void AggregateMTFSignature(SMTFSignatureStats &arr[], int &count, string sig, in
 bool VerifyFileWritable(string filename)
 {
    //Try to open for write
-   int h = FileOpen(filename + ".test", FILE_WRITE| FILE_TXT| FILE_COMMON);
+   int h = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,filename + ".test"), FILE_WRITE| FILE_TXT| FILE_COMMON);
    if(h == INVALID_HANDLE)
    {
       LogError("Cannot write to directory for: " + filename);
       return false;
    }
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    FileDelete(filename + ".test", FILE_COMMON);
    return true;
 }
@@ -15642,7 +15839,7 @@ void SaveSetupBackup(int idx)
       return;
    if(g_setups[idx].current_step < 0 || !g_setups[idx].is_active) return;
    string fn = SetupBackupFileName(g_setups[idx].setup_id);
-   int h = FileOpen(fn, FILE_WRITE | FILE_TXT | FILE_COMMON);
+   int h = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,fn), FILE_WRITE | FILE_TXT | FILE_COMMON);
    if(h == INVALID_HANDLE)
    {
       LogError("Cannot save setup backup: " + fn);
@@ -15714,7 +15911,7 @@ void SaveSetupBackup(int idx)
       FileWriteString(h, "DivRT" + IntegerToString(i) + "=" + IntegerToString((long)g_setups[idx].div_rsi_time[i]) + "\n");
       FileWriteString(h, "DivRV" + IntegerToString(i) + "=" + DoubleToString(g_setups[idx].div_rsi_val[i], 4) + "\n");
    }
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
 }
 void SaveStepBackup(const int setup_idx)
 {
@@ -15722,7 +15919,7 @@ void SaveStepBackup(const int setup_idx)
    int step = g_setups[setup_idx].current_step;
    if(step < 1 || step > 5) return;
    string fn = StepBackupFileName(g_setups[setup_idx].setup_id);
-   int h = FileOpen(fn, FILE_WRITE | FILE_TXT | FILE_COMMON);
+   int h = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,fn), FILE_WRITE | FILE_TXT | FILE_COMMON);
    if(h == INVALID_HANDLE) return;
    FileWriteString(h, "CurrentStep=" + IntegerToString(step) + "\n");
    FileWriteString(h, "Magic=" + IntegerToString(inp_magic_number) + "\n");
@@ -15748,7 +15945,7 @@ void SaveStepBackup(const int setup_idx)
          FileWriteString(h, pf + "EMA=" + g_setups[setup_idx].setup_steps[s].ema_order[tf] + "\n");
       }
    }
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
 }
 void DeleteBackups(int id)
 {
@@ -15772,7 +15969,7 @@ void SaveAllSetups()
 bool LoadSetupBackup(string fn, int &idx)
 {
    if(!FileIsExist(fn, FILE_COMMON)) return false;
-   int h = FileOpen(fn, FILE_READ| FILE_TXT| FILE_COMMON);
+   int h = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,fn), FILE_READ| FILE_TXT| FILE_COMMON);
    if(h == INVALID_HANDLE)
    {
       LogWarning("Cannot open: " + fn);
@@ -15780,7 +15977,7 @@ bool LoadSetupBackup(string fn, int &idx)
    }
    if(FileSize(h) < 50)
    {
-      FileClose(h);
+      FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
       FileDelete(fn, FILE_COMMON);
       LogWarning("Backup too small, deleted: " + fn);
       return false;
@@ -16006,7 +16203,7 @@ bool LoadSetupBackup(string fn, int &idx)
       }
       // === END NEW ===
    }
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    if(file_magic > 0 && file_magic != (long)inp_magic_number)
    {
       Print("BACKUP_SKIP_FOREIGN|File=", fn, "|FileMagic=", file_magic, "|MyMagic=", inp_magic_number);
@@ -16104,7 +16301,7 @@ bool LoadStepBackup(const int id, const int setup_idx)
    if(!FileIsExist(fn, FILE_COMMON))
       fn = "StepBackup_" + _Symbol + "_" + IntegerToString(id) + ".txt";
    //✅ FIX: استفاده از FILE_TXT به جای FILE_ANSI
-   int h = FileOpen(fn, FILE_READ| FILE_TXT| FILE_COMMON);
+   int h = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,fn), FILE_READ| FILE_TXT| FILE_COMMON);
    if(h == INVALID_HANDLE) return false;
    // Skip foreign-instance backups: Magic= sits right after CurrentStep, before
    // the first [StepN] section. Legacy files without Magic are accepted.
@@ -16124,7 +16321,7 @@ bool LoadStepBackup(const int id, const int setup_idx)
       }
       if(step_magic_seen && step_file_magic != (long)inp_magic_number)
       {
-         FileClose(h);
+         FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
          Print("BACKUP_SKIP_FOREIGN|StepBackup=", fn, "|FileMagic=", step_file_magic, "|MyMagic=", inp_magic_number);
          return false;
       }
@@ -16181,7 +16378,7 @@ bool LoadStepBackup(const int id, const int setup_idx)
             g_setups[setup_idx].setup_steps[cur_sec].ema_order[tf] = val;
       }
    }
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    return true;
 }
 int ParseSetupIdFromComment(const string comment)
@@ -16595,7 +16792,7 @@ string ReferenceResearchFileStem()
 int ReferenceResearchOpenCsv(const string suffix,bool &new_file)
 {
    string filename=ReferenceResearchFileStem()+suffix;
-   int h=FileOpen(filename,FILE_READ|FILE_WRITE|FILE_CSV|FILE_ANSI|FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_COMMON,';',CP_UTF8);
+   int h=FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,filename),FILE_READ|FILE_WRITE|FILE_CSV|FILE_ANSI|FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_COMMON,';',CP_UTF8);
    if(h==INVALID_HANDLE){Print("MT5_RESEARCH_IO_ERROR|File=",filename,"|Error=",GetLastError());new_file=false;return INVALID_HANDLE;}
    new_file=(FileSize(h)==0); FileSeek(h,0,SEEK_END); return h;
 }
@@ -16607,6 +16804,7 @@ string ReferenceResearchNum(const double v,const int digits=8)
 bool ReferenceResearchFindBest(const SReferencePivotState &state,const bool bullish,const int scale,
                                const bool hidden,SReferenceResearchCandidate &best)
 {
+   CFAMPerfScope fam_perf_scope(FAM_PF_DIV_FIND,true);
    if(state.count<3) return false;
    int k=state.count-1; SReferencePair c=state.pairs[k];
    double pt=(ReferenceValid(g_ref_atr14)?g_ref_atr14*inp_reference_price_tolerance_atr:0.0);
@@ -16691,7 +16889,7 @@ void ReferenceResearchWriteCandidate(const int h,const bool bullish,const bool h
    datetime r3t=g_ref_history[c.p3.ri%REF_HISTORY].time;
    double min_prom=(ReferenceValid(c.prom1)&&ReferenceValid(c.prom2)&&ReferenceValid(c.prom3))
                    ?MathMin(c.prom1,MathMin(c.prom2,c.prom3)):EMPTY_VALUE;
-   FileWrite(h,"MT5_DIV_CANDIDATE_V1",ReferenceResearchRunId(),_Symbol,EnumToString((ENUM_TIMEFRAMES)_Period),
+   FileWrite(FAMPerfInt(FAM_PO_FILE_WRITE,h),"MT5_DIV_CANDIDATE_V1",ReferenceResearchRunId(),_Symbol,EnumToString((ENUM_TIMEFRAMES)_Period),
       TimeToString(p3t,TIME_DATE|TIME_SECONDS),TimeToString(confirmation_time,TIME_DATE|TIME_SECONDS),
       (bullish?"BUY":"SELL"),(hidden?"HIDDEN":"REGULAR"),ReferenceScaleName(scale),left,inp_reference_pivot_right,
       (inp_reference_price_wick?1:0),EnumToString(inp_reference_rsi_source),inp_reference_rsi_period,
@@ -16713,6 +16911,7 @@ void ReferenceResearchWriteCandidate(const int h,const bool bullish,const bool h
 void ReferenceResearchLogCandidates(const SReferencePivotState &state,const bool bullish,const int scale,
                                     const datetime confirmation_time,const bool legacy_filters_pass)
 {
+   CFAMPerfScope fam_perf_scope(FAM_PF_DIV_LOG,true);
    SReferenceResearchCandidate regular,hidden;
    bool has_regular=ReferenceResearchFindBest(state,bullish,scale,false,regular);
    bool has_hidden=inp_div_research_hidden&&ReferenceResearchFindBest(state,bullish,scale,true,hidden);
@@ -16720,7 +16919,7 @@ void ReferenceResearchLogCandidates(const SReferencePivotState &state,const bool
    bool new_file=false; int h=ReferenceResearchOpenCsv("_DivergenceCandidates.csv",new_file);
    if(h==INVALID_HANDLE) return;
    if(new_file)
-      FileWrite(h,"SchemaVersion","RunId","Symbol","ChartTF","P3PivotTime","ConfirmationTime","Side","PatternType",
+      FileWrite(FAMPerfInt(FAM_PO_FILE_WRITE,h),"SchemaVersion","RunId","Symbol","ChartTF","P3PivotTime","ConfirmationTime","Side","PatternType",
          "PivotScale","LeftBars","RightBars","PriceWick","RSISource","RSIPeriod","MatchBars","PriceToleranceATR",
          "RSITolerance","MinGap","MaxGap","MaxSpan","P1Time","P2Time","P3Time","P1RSITime","P2RSITime","P3RSITime",
          "P1Price","P2Price","P3Price","P1RSI","P2RSI","P3RSI","RSILag1","RSILag2","RSILag3",
@@ -16729,7 +16928,7 @@ void ReferenceResearchLogCandidates(const SReferencePivotState &state,const bool
          "QualityScore","PriceScore","RSIScore","ProminenceScore","SymmetryScore","ZoneScore");
    if(has_regular) ReferenceResearchWriteCandidate(h,bullish,false,scale,confirmation_time,legacy_filters_pass,regular);
    if(has_hidden) ReferenceResearchWriteCandidate(h,bullish,true,scale,confirmation_time,legacy_filters_pass,hidden);
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
 }
 void ReferenceResearchProcessPivot(SReferencePivotState &state,const int scale,const bool bullish,
                                    const datetime confirmation_time,const bool legacy_filters_pass,
@@ -16744,6 +16943,7 @@ void ReferenceResearchProcessPivot(SReferencePivotState &state,const int scale,c
 void ReferenceResearchProcessClosedBar(const bool long_filters_pass,const bool short_filters_pass,
                                        const datetime confirmation_time,const bool log_allowed)
 {
+   CFAMPerfScope fam_perf_scope(FAM_PF_DIV_RESEARCH_BAR,true);
    if(!inp_div_research_export) return;
    for(int scale=0;scale<REF_SCALES;scale++)
    {
@@ -17054,7 +17254,7 @@ double ReferenceHigherRSI(const datetime bar_time, const datetime next_open, con
    bool reset = previous <= shift;
    int count = reset ? MathMin(Bars(_Symbol, tf) - shift, MAX_LOOKBACK_BARS) : previous - shift;
    MqlRates rates[];
-   if(count < 1 || CopyRates(_Symbol, tf, shift, count, rates) != count) return EMPTY_VALUE;
+   if(count < 1 || CopyRates(FAMPerfString(FAM_PO_COPY_RATES,_Symbol), tf, shift, count, rates) != count) return EMPTY_VALUE;
    if(reset) ZeroMemory(g_ref_higher);
    for(int i = 0; i < count; i++) ReferenceRSIUpdate(g_ref_higher, rates[i]);
    return g_ref_higher.value;
@@ -17387,6 +17587,7 @@ void ReferenceHandleSignal(const bool bullish,const SReferencePattern &pattern,c
 void ReferenceProcessClosedBar(const MqlRates &bar, const datetime next_open,
                                const bool may_trade, const bool replay,const bool research_log_allowed)
 {
+   CFAMPerfScope fam_perf_scope(FAM_PF_REF_CLOSED_BAR);
    if(replay) ReferenceReplayBar(bar); // previously working orders only
    ReferencePushBar(bar);
    SReferenceFilters filters;
@@ -17420,6 +17621,7 @@ void ReferenceProcessClosedBar(const MqlRates &bar, const datetime next_open,
 }
 void ReferenceProcessNewBar(const datetime current_open)
 {
+   CFAMPerfScope fam_perf_scope(FAM_PF_REF_NEW_BAR);
    if(current_open <= 0 || current_open == g_ref_processed_open) return;
    int count = g_ref_processed_open == 0 ? -1 : iBarShift(_Symbol, PERIOD_CURRENT, g_ref_processed_open, true);
    bool warmup = count < 1 || count > MAX_LOOKBACK_BARS;
@@ -17427,7 +17629,7 @@ void ReferenceProcessNewBar(const datetime current_open)
    // CopyRates stores the oldest element first. Never read forming OHLC,
    // never trade warmup/backlog, and retry incomplete history on the next tick.
    MqlRates bars[];
-   if(count < 1 || CopyRates(_Symbol, PERIOD_CURRENT, 1, count, bars) != count) return;
+   if(count < 1 || CopyRates(FAMPerfString(FAM_PO_COPY_RATES,_Symbol), PERIOD_CURRENT, 1, count, bars) != count) return;
    if(iTime(_Symbol, PERIOD_CURRENT, 0) != current_open) return;
    if(warmup) ReferenceReset();
    for(int i = 0; i < count; i++)
@@ -17683,6 +17885,7 @@ void PrintProfileStatistics()
 }
 void ExportProfileStatisticsCSV()
 {
+   CFAMPerfScope fam_perf_scope(FAM_PF_FN_COUNT,true);
    string fn="ProfileStats_"+_Symbol+"_"+TestProfileName(TestProfile)+".csv";
    int h=SafeOpenCSV(fn); if(h==INVALID_HANDLE) return;
    FileWriteString(h,"Profile,Selected,LiveArmed,TotalSignals,Entries,RejectedStructure,RejectedRSI,RejectedRegime,RejectedVolatility,Step1,Step2,Step3,Step4,Step5,Completed,Stops,StopRate,Deep4Plus,DeepRate,TotalPnL\r\n");
@@ -17703,7 +17906,7 @@ void ExportProfileStatisticsCSV()
          DoubleToString(s.total_pnl,2)+"\r\n";
       FileWriteString(h,row);
    }
-   FileFlush(h);FileClose(h);
+   FileFlush(h);FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    Print("Profile statistics exported: ",fn);
 }
 double RP_ATRPercentile(int tf,double current_atr)
@@ -17716,7 +17919,7 @@ double RP_ATRPercentile(int tf,double current_atr)
    double atr_history[];
    ArrayResize(atr_history,100);
    ArraySetAsSeries(atr_history,true);
-   int copied=CopyBuffer(g_tf[tf].handle_atr,0,1,100,atr_history);
+   int copied=CopyBuffer(FAMPerfInt(FAM_PO_COPY_BUFFER,g_tf[tf].handle_atr),0,1,100,atr_history);
    if(copied<=0) return 0.0;
    int le=0,valid=0;
    for(int i=0;i<copied;i++)
@@ -17795,6 +17998,7 @@ bool RP_GetJoinForSetup(int setup_id,int &research_id,datetime &p3_time)
 }
 void RP_RegisterConfirmedDivergence(bool is_bull)
 {
+   CFAMPerfScope fam_perf_scope(FAM_PF_FN_COUNT,true);
    if(!inp_enable_research_protocol) return;
    // Capture through the legacy snapshot functions, but isolate every global
    // they mutate. Research must leave the execution state byte-for-byte as it
@@ -18396,7 +18600,7 @@ string PO_TrendFromEMAOrder(string eo)
 double CalcPositionProfitByPositionId(ulong position_id, datetime from_time)
 {
    if(position_id == 0) return 0.0;
-   if(!HistorySelect(from_time - 86400, TimeCurrent() + 60))
+   if(!HistorySelect(FAMPerfDate(FAM_PO_HISTORY_SELECT,from_time - 86400), TimeCurrent() + 60))
       return 0.0;
    double total = 0.0;
    int deals_total = HistoryDealsTotal();
@@ -18668,6 +18872,7 @@ void RecordPositionOpenBySetup(int setup_idx,
                                double fill_price,
                                datetime fill_time)
 {
+   CFAMPerfScope fam_perf_scope(FAM_PF_FN_COUNT,true);
    if(setup_idx < 0 || setup_idx >= g_setup_cnt) return;
    if(step_no < 1 || step_no > 5) return;
    if(g_position_open_count >= ArraySize(g_position_open_records))
@@ -19053,6 +19258,7 @@ void FinalizePositionOpenRecordsForSetup(int setup_idx,
                                          double setup_final_profit,
                                          string final_event)
 {
+   CFAMPerfScope fam_perf_scope(FAM_PF_FN_COUNT,true);
    if(setup_idx < 0 || setup_idx >= g_setup_cnt) return;
    int setup_id = g_setups[setup_idx].setup_id;
    string ft = OS_GetFinalToken(final_event);
@@ -19138,6 +19344,7 @@ bool PO_GetMetricValue(const SPositionOpenRecord &r, int tf, int metric_id, doub
 }
 void ExportPositionOpenDatasetCSV()
 {
+   CFAMPerfScope fam_perf_scope(FAM_PF_FN_COUNT,true);
    if(g_position_open_count <= 0)
    {
       Print("ExportPositionOpenDatasetCSV: no records.");
@@ -19466,7 +19673,7 @@ void ExportPositionOpenDatasetCSV()
       FileWriteString(h, row + "\r\n");
    }
    FileFlush(h);
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    Print("Position open dataset exported: ", fn,
          " | Rows=", g_position_open_count);
 }
@@ -19475,6 +19682,7 @@ void ExportPositionOpenDatasetCSV()
 // It supports SINGLE_STEP versus DEEP_4_5 analysis without changing execution.
 void ExportStep1OutcomeComparisonCSV()
 {
+   CFAMPerfScope fam_perf_scope(FAM_PF_FN_COUNT,true);
    string fn = "Step1_OutcomeComparison_" + _Symbol + ".csv";
    int h = SafeOpenCSV(fn);
    if(h == INVALID_HANDLE) return;
@@ -19539,7 +19747,7 @@ void ExportStep1OutcomeComparisonCSV()
       rows++;
    }
    FileFlush(h);
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    Print("Step1 outcome comparison exported: ",fn," | Rows=",rows);
 }
 void Step1ComparisonWriteMetric(int h,string tf,string feature,
@@ -19554,6 +19762,7 @@ void Step1ComparisonWriteMetric(int h,string tf,string feature,
 }
 void ExportStep1OutcomeComparisonSummaryCSV()
 {
+   CFAMPerfScope fam_perf_scope(FAM_PF_FN_COUNT,true);
    string fn="Step1_OutcomeComparison_Summary_"+_Symbol+".csv";
    int h=SafeOpenCSV(fn); if(h==INVALID_HANDLE) return;
    FileWriteString(h,"TF,Feature,SingleStepN,Deep45N,SingleStepMean,Deep45Mean,DeepMinusSingle\r\n");
@@ -19592,11 +19801,12 @@ void ExportStep1OutcomeComparisonSummaryCSV()
       Step1ComparisonWriteMetric(h,t,"EMA200_Dist_ATR",se[tf],sn[tf],de[tf],dn[tf]);
       Step1ComparisonWriteMetric(h,t,"EMA_Compression",sx[tf],sn[tf],dx[tf],dn[tf]);
    }
-   FileFlush(h);FileClose(h);
+   FileFlush(h);FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    Print("Step1 outcome comparison summary exported: ",fn);
 }
 void ExportStepPlacementResearchCSV()
 {
+   CFAMPerfScope fam_perf_scope(FAM_PF_FN_COUNT,true);
    if(g_position_open_count <= 0)
    {
       Print("ExportStepPlacementResearchCSV: no records.");
@@ -19694,13 +19904,14 @@ void ExportStepPlacementResearchCSV()
       FileWriteString(h, row + "\r\n");
    }
    FileFlush(h);
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    Print("Step placement research dataset exported: ", fn,
          " | Rows=", g_position_open_count);
 }
 
 void ExportPositionOpenIndicatorStatsCSV()
 {
+   CFAMPerfScope fam_perf_scope(FAM_PF_FN_COUNT,true);
    if(g_position_open_count <= 0)
    {
       Print("ExportPositionOpenIndicatorStatsCSV: no records.");
@@ -19776,18 +19987,19 @@ void ExportPositionOpenIndicatorStatsCSV()
       }
    }
    FileFlush(h);
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    Print("Position open indicator stats exported: ", fn);
 }
 void ExportPositionOpenSummaryReport()
 {
+   CFAMPerfScope fam_perf_scope(FAM_PF_FN_COUNT,true);
    if(g_position_open_count <= 0)
    {
       Print("ExportPositionOpenSummaryReport: no records.");
       return;
    }
    string fn = "PositionOpenSummary_" + _Symbol + ".txt";
-   int h = FileOpen(fn, FILE_WRITE | FILE_TXT | FILE_COMMON);
+   int h = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,fn), FILE_WRITE | FILE_TXT | FILE_COMMON);
    if(h == INVALID_HANDLE)
       return;
    string line = "================================================================\n";
@@ -19941,7 +20153,7 @@ void ExportPositionOpenSummaryReport()
    FileWriteString(h, "Stats CSV   : PositionOpenIndicatorStats_" + _Symbol + ".csv\n");
    FileWriteString(h, "\n" + line);
    FileFlush(h);
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    Print("Position open summary exported: ", fn);
 }
 // ============================================================================
@@ -19980,12 +20192,13 @@ void CF_LogEvent(int setup_idx, int step_from, int step_to, bool is_bull,
                  const MqlTick &tk, string ev, string rule,
                  double fill_price, datetime fill_time)
 {
+   CFAMPerfScope fam_perf_scope(FAM_PF_FN_COUNT,true);
    if(setup_idx < 0 || setup_idx >= g_setup_cnt) return;
    static int fh = INVALID_HANDLE;
    if(fh == INVALID_HANDLE)
    {
       string path = "CF_events_m" + IntegerToString(inp_cf_mode) + ".csv";
-      fh = FileOpen(path, FILE_WRITE | FILE_CSV | FILE_ANSI | FILE_SHARE_READ, ';');
+      fh = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,path), FILE_WRITE | FILE_CSV | FILE_ANSI | FILE_SHARE_READ, ';');
       if(fh != INVALID_HANDLE)
          FileWriteString(fh,
             "Event;SetupID;DecisionTime;StepFrom;StepTo;Direction;Bid;Ask;SpreadPoints;"
@@ -20106,6 +20319,7 @@ void C2M2_LogStep34Decision(int setup_idx, int step_from, int step_to, bool is_b
                             string output_file, string source_commit, string spec_version,
                             string build)
 {
+   CFAMPerfScope fam_perf_scope(FAM_PF_FN_COUNT,true);
    if(setup_idx < 0 || setup_idx >= g_setup_cnt) return;
    static int fh = INVALID_HANDLE;
    if(fh == INVALID_HANDLE)
@@ -20114,7 +20328,7 @@ void C2M2_LogStep34Decision(int setup_idx, int step_from, int step_to, bool is_b
       // Diagnostic export fix: write to FILE_COMMON like every other run export
       // (SafeOpenCSV uses FILE_COMMON), so the file is recovered in the result
       // folder.
-      fh = FileOpen(path, FILE_WRITE | FILE_CSV | FILE_ANSI | FILE_SHARE_READ | FILE_COMMON, ';');
+      fh = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,path), FILE_WRITE | FILE_CSV | FILE_ANSI | FILE_SHARE_READ | FILE_COMMON, ';');
       if(fh == INVALID_HANDLE)
       {
          Print("C2M2_EXPORT_OPEN_FAILED|", path);
@@ -20238,6 +20452,7 @@ bool C2M2_Step34ShouldVeto(int setup_idx, bool is_bull, const MqlTick &tk)
 // ============================================================================
 bool C2M2_CollectM0Step34Decision(int setup_idx, bool is_bull, const MqlTick &tk)
 {
+   CFAMPerfScope fam_perf_scope(FAM_PF_FN_COUNT,true);
    if(inp_cf_mode != 0) return false;              // M0 collection only
    if(!inp_c2m2_collect_shift1_m0) return false;   // switch off by default
    if(setup_idx < 0 || setup_idx >= g_setup_cnt) return false;
@@ -20311,7 +20526,7 @@ ulong ReferenceFindStep1Order(const int idx, const bool check_history)
    if(check_history)
    {
       datetime from = (g_setups[idx].created_time > 60 ? g_setups[idx].created_time - 60 : 0);
-      if(HistorySelect(from, TimeCurrent() + 60))
+      if(HistorySelect(FAMPerfDate(FAM_PO_HISTORY_SELECT,from), TimeCurrent() + 60))
       {
          for(int i = HistoryOrdersTotal() - 1; i >= 0; i--)
          {
@@ -21931,7 +22146,7 @@ bool ComputeCausalPeriodOHL(const ENUM_TIMEFRAMES period_tf, const datetime cuto
    if(scan_sec <= 0) scan_sec = 60;
    MqlRates rates[];
    ArraySetAsSeries(rates, false);
-   int copied = CopyRates(_Symbol, scan_tf, period_start, cutoff_time, rates);
+   int copied = CopyRates(FAMPerfString(FAM_PO_COPY_RATES,_Symbol), scan_tf, period_start, cutoff_time, rates);
    datetime last_closed_end = period_start;
    int used_bars = 0;
    if(copied > 0)
@@ -21953,7 +22168,7 @@ bool ComputeCausalPeriodOHL(const ENUM_TIMEFRAMES period_tf, const datetime cuto
       MqlRates m1_tail[];
       ArraySetAsSeries(m1_tail, false);
       int m1_sec = PeriodSeconds(PERIOD_M1);
-      int m1_cnt = CopyRates(_Symbol, PERIOD_M1, last_closed_end, cutoff_time, m1_tail);
+      int m1_cnt = CopyRates(FAMPerfString(FAM_PO_COPY_RATES,_Symbol), PERIOD_M1, last_closed_end, cutoff_time, m1_tail);
       for(int i = 0; i < m1_cnt; i++)
       {
          datetime bt = m1_tail[i].time;
@@ -22815,7 +23030,7 @@ void RL_ExportRaw()
    string fn = "RiskLab_Raw_" + _Symbol + ".csv";
    if(FileIsExist(fn, FILE_COMMON))
       FileDelete(fn, FILE_COMMON);
-   int h = FileOpen(fn, FILE_WRITE | FILE_BIN | FILE_COMMON);
+   int h = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,fn), FILE_WRITE | FILE_BIN | FILE_COMMON);
    if(h == INVALID_HANDLE)
    {
       Print("ERROR: Cannot create RiskLab_Raw");
@@ -22823,7 +23038,7 @@ void RL_ExportRaw()
    }
    uchar bom[] = {0xEF, 0xBB, 0xBF};
    FileWriteArray(h, bom, 0, 3);
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    h = OpenTextUTF8(fn, FILE_READ | FILE_WRITE | FILE_TXT | FILE_SHARE_READ | FILE_COMMON );
    if(h == INVALID_HANDLE)
    {
@@ -22919,7 +23134,7 @@ void RL_ExportRaw()
       FileWriteString(h, row + "\r\n");
    }
    FileFlush(h);
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    Print("RiskLab_Raw exported: ", fn);
 }
 // ==================== COMPLEMENTARITY SETTINGS ====================
@@ -23468,7 +23683,7 @@ void RL_ExportSensitivity()
       "Contaminated selector chain disabled (OOS-informed threshold/rule selection),"
       "Use protocolized S2B selector islands only (S2B v2 / StopFlag D2024)\r\n");
    FileFlush(h);
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    Print("Sensitivity bypassed: ", fn,
          " | Reason=Contaminated selector chain disabled.");
 }
@@ -24001,11 +24216,11 @@ void RL_ExportComboValidation()
    // ==================== CSV ====================
    string fn = "ComboValidation_" + _Symbol + ".csv";
    if(FileIsExist(fn, FILE_COMMON)) FileDelete(fn, FILE_COMMON);
-   int h = FileOpen(fn, FILE_WRITE | FILE_BIN | FILE_COMMON);
+   int h = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,fn), FILE_WRITE | FILE_BIN | FILE_COMMON);
    if(h == INVALID_HANDLE) { Print("ERROR: Cannot create ComboValidation CSV"); return; }
    uchar bom[] = {0xEF, 0xBB, 0xBF};
    FileWriteArray(h, bom, 0, 3);
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    h = OpenTextUTF8(fn, FILE_READ | FILE_WRITE | FILE_TXT | FILE_SHARE_READ | FILE_COMMON );
    if(h == INVALID_HANDLE) { Print("ERROR: Cannot reopen ComboValidation CSV"); return; }
    FileSeek(h, 0, SEEK_END);
@@ -24102,7 +24317,7 @@ void RL_ExportComboValidation()
       FileWriteString(h, row+"\r\n");
    }
    FileFlush(h);
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    Print("ComboValidation exported: ", fn, " | Cached ", g_combo_result_count, " combo results");
 }
 bool RL_BuildOperationalCache()
@@ -25476,11 +25691,11 @@ void RL_ExportFeatureAnalysis()
    RL_AppendCycle3SnapshotFeaturesToStats();
    string fn = "RiskLab_FeatureAnalysis_" + _Symbol + ".csv";
    if(FileIsExist(fn, FILE_COMMON)) FileDelete(fn, FILE_COMMON);
-   int h = FileOpen(fn, FILE_WRITE | FILE_BIN | FILE_COMMON);
+   int h = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,fn), FILE_WRITE | FILE_BIN | FILE_COMMON);
    if(h == INVALID_HANDLE) { Print("ERROR: Cannot create"); return; }
    uchar bom[] = {0xEF, 0xBB, 0xBF};
    FileWriteArray(h, bom, 0, 3);
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    h = OpenTextUTF8(fn, FILE_READ|FILE_WRITE|FILE_TXT|FILE_SHARE_READ|FILE_COMMON);
    if(h == INVALID_HANDLE) { Print("ERROR: Cannot reopen"); return; }
    FileSeek(h, 0, SEEK_END);
@@ -25556,7 +25771,7 @@ void RL_ExportFeatureAnalysis()
       FileWriteString(h, row + "\r\n");
    }
    FileFlush(h);
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    Print("RiskLab_FeatureAnalysis exported: ", fn, " (", g_rl_feature_stat_count, " rows)");
 }
 int RL_FindFeatureStatIndex(string feature_name, string tf_name, string side, string target_name, string split_name)
@@ -25634,7 +25849,7 @@ void RL_ExportSingleFeatureLeaderboard()
    string fn = "RiskLab_SingleFeatureLeaderboard_" + _Symbol + ".csv";
    if(FileIsExist(fn, FILE_COMMON))
       FileDelete(fn, FILE_COMMON);
-   int h = FileOpen(fn, FILE_WRITE | FILE_BIN | FILE_COMMON);
+   int h = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,fn), FILE_WRITE | FILE_BIN | FILE_COMMON);
    if(h == INVALID_HANDLE)
    {
       Print("ERROR: Cannot create ", fn);
@@ -25642,7 +25857,7 @@ void RL_ExportSingleFeatureLeaderboard()
    }
    uchar bom[] = {0xEF, 0xBB, 0xBF};
    FileWriteArray(h, bom, 0, 3);
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    h = OpenTextUTF8(fn, FILE_READ | FILE_WRITE | FILE_TXT | FILE_SHARE_READ | FILE_COMMON );
    if(h == INVALID_HANDLE)
    {
@@ -25789,7 +26004,7 @@ void RL_ExportSingleFeatureLeaderboard()
       }
    }
    FileFlush(h);
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    Print("RiskLab_SingleFeatureLeaderboard exported: ", fn);
 }
 //================================================================
@@ -26620,7 +26835,7 @@ void RL_ExportFeatureImportanceResults()
       FileWriteString(hc, row + "\r\n");
    }
    FileFlush(hc);
-   FileClose(hc);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,hc));
    Print("FeatureImportance v1.3 CSV exported: ", csv_fn);
    //================================================================
    // TXT Summary
@@ -26628,7 +26843,7 @@ void RL_ExportFeatureImportanceResults()
    string txt_fn = "FeatureImportance_Summary_" + _Symbol + ".txt";
    if(FileIsExist(txt_fn, FILE_COMMON))
       FileDelete(txt_fn, FILE_COMMON);
-   int ht = FileOpen(txt_fn, FILE_WRITE | FILE_TXT | FILE_COMMON);
+   int ht = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,txt_fn), FILE_WRITE | FILE_TXT | FILE_COMMON);
    if(ht == INVALID_HANDLE)
    {
       Print("ERROR: Cannot create FeatureImportance Summary TXT");
@@ -26813,7 +27028,7 @@ void RL_ExportFeatureImportanceResults()
       FileWriteString(ht, "  None found.\r\n");
    FileWriteString(ht, "\r\n" + line);
    FileFlush(ht);
-   FileClose(ht);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,ht));
    Print("FeatureImportance v1.3 Summary exported: ", txt_fn);
 }
 string RL_BuildDistributionTable(string label, bool buy_only, bool filter_oos, bool want_oos = false)
@@ -29207,7 +29422,7 @@ void S2B_TrainLogistic(SStage2B_ModelParams &mdl,
 void S2B_ExportTrainingReport(SStage2B_ModelParams &mdl)
 {
    string fn = "Stage2B_" + mdl.target_name + "_Report_" + _Symbol + ".txt";
-   int h = FileOpen(fn, FILE_WRITE | FILE_TXT | FILE_COMMON);
+   int h = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,fn), FILE_WRITE | FILE_TXT | FILE_COMMON);
    if(h == INVALID_HANDLE)
    {
       Print("ERROR: Cannot create Stage2B report: ", fn);
@@ -29295,7 +29510,7 @@ void S2B_ExportTrainingReport(SStage2B_ModelParams &mdl)
    }
    FileWriteString(h, "\n" + line);
    FileFlush(h);
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    Print("Stage2B report: ", fn,
          " | DEV_AUC=", DoubleToString(mdl.dev_auc, 4),
          " | OOS_AUC=", DoubleToString(mdl.oos_auc, 4),
@@ -29502,7 +29717,7 @@ void S2B_RunAblation_Step4()
             " Delta=", DoubleToString(delta, 4));
    }
    FileFlush(h);
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    Print("Step4 Ablation exported: ", fn);
    Print("=== Step4 Ablation DONE ===");
 }
@@ -29537,7 +29752,7 @@ void S2B_TrainLogistic_Step4_Expanded()
    S2B_ExportTrainingReport(expanded_mdl);
    // Comparison
    string fn = "Stage2B_BaselineVsExpanded_" + _Symbol + ".txt";
-   int h = FileOpen(fn, FILE_WRITE | FILE_TXT | FILE_COMMON);
+   int h = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,fn), FILE_WRITE | FILE_TXT | FILE_COMMON);
    if(h != INVALID_HANDLE)
    {
       string line = "================================================================\n";
@@ -29580,7 +29795,7 @@ void S2B_TrainLogistic_Step4_Expanded()
          FileWriteString(h, "  → Keep 8-feature baseline (simpler, equally good).\n");
       FileWriteString(h, "\n" + line);
       FileFlush(h);
-      FileClose(h);
+      FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
       Print("Baseline vs Expanded: ", fn);
    }
    Print("  Baseline OOS=", DoubleToString(g_s2b_step4.oos_auc, 4),
@@ -29694,13 +29909,13 @@ void S2B_BuildCalibrationBins(SStage2B_ModelParams &mdl,
    FileWriteString(h, "\r\nSummary,DEV_ECE," + DoubleToString(dev_ece, 4) +
                       ",OOS_ECE," + DoubleToString(oos_ece, 4) + "\r\n");
    FileFlush(h);
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    Print("  Calibration: DEV_ECE=", DoubleToString(dev_ece, 4),
          " OOS_ECE=", DoubleToString(oos_ece, 4));
    Print("  Exported: ", fn);
    // === TXT report ===
    string fn_txt = "Stage2B_Calibration_" + output_label + "_" + _Symbol + ".txt";
-   int ht = FileOpen(fn_txt, FILE_WRITE | FILE_TXT | FILE_COMMON);
+   int ht = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,fn_txt), FILE_WRITE | FILE_TXT | FILE_COMMON);
    if(ht == INVALID_HANDLE) return;
    string line = "================================================================\n";
    string sep  = "----------------------------------------------------------------\n";
@@ -29755,7 +29970,7 @@ void S2B_BuildCalibrationBins(SStage2B_ModelParams &mdl,
       FileWriteString(ht, "  → Scores should be used as ranking only, not as probabilities.\n");
    FileWriteString(ht, "\n" + line);
    FileFlush(ht);
-   FileClose(ht);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,ht));
    Print("  Calibration TXT: ", fn_txt);
 }
 // ================================================================
@@ -29992,7 +30207,7 @@ void S2B_ExportCorrelationMatrix()
          FileWriteString(hp, row_s + "\r\n");
       }
       FileFlush(hp);
-      FileClose(hp);
+      FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,hp));
       Print("  Pearson matrix exported: ", fn_p);
    }
    // === Export Spearman CSV ===
@@ -30011,12 +30226,12 @@ void S2B_ExportCorrelationMatrix()
          FileWriteString(hs, row_s + "\r\n");
       }
       FileFlush(hs);
-      FileClose(hs);
+      FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,hs));
       Print("  Spearman matrix exported: ", fn_s);
    }
    // === Collinearity Alert TXT ===
    string fn_alert = "Stage2B_Collinearity_Alert_" + _Symbol + ".txt";
-   int ha = FileOpen(fn_alert, FILE_WRITE | FILE_TXT | FILE_COMMON);
+   int ha = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,fn_alert), FILE_WRITE | FILE_TXT | FILE_COMMON);
    if(ha != INVALID_HANDLE)
    {
       string line = "================================================================\n";
@@ -30048,7 +30263,7 @@ void S2B_ExportCorrelationMatrix()
          FileWriteString(ha, "  No high collinearity pairs found (|Pearson| < 0.70).\n");
       FileWriteString(ha, "\n" + line);
       FileFlush(ha);
-      FileClose(ha);
+      FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,ha));
       Print("  Collinearity alert: ", fn_alert);
    }
    ArrayFree(tmp_fvec);
@@ -30382,7 +30597,7 @@ void S2B_RunWalkForward_Step4()
    };
    // Export file
    string fn = "Stage2B_WalkForward_Step4_" + _Symbol + ".txt";
-   int h = FileOpen(fn, FILE_WRITE | FILE_TXT | FILE_COMMON);
+   int h = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,fn), FILE_WRITE | FILE_TXT | FILE_COMMON);
    if(h == INVALID_HANDLE)
    {
       Print("ERROR: Cannot create WF report: ", fn);
@@ -30515,7 +30730,7 @@ void S2B_RunWalkForward_Step4()
    }
    FileWriteString(h, "\n" + line);
    FileFlush(h);
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    ArrayFree(valid_aucs);
    Print("Walk-Forward report: ", fn);
    Print("=== Walk-Forward Step4 DONE ===");
@@ -30875,7 +31090,7 @@ void S2B_RunWalkForward_Step4_v2()
    SCompactResult baseline_res;
    bool ok = S2B_EvaluateSubset_WF(baseline_feats, 8, baseline_res);
    string fn = "Stage2B_WalkForward_v2_Step4_" + _Symbol + ".txt";
-   int h = FileOpen(fn, FILE_WRITE | FILE_TXT | FILE_COMMON);
+   int h = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,fn), FILE_WRITE | FILE_TXT | FILE_COMMON);
    if(h == INVALID_HANDLE)
    {
       Print("ERROR: Cannot create WF v2 report.");
@@ -30965,7 +31180,7 @@ void S2B_RunWalkForward_Step4_v2()
       }
       FileWriteString(h, "\n" + line);
       FileFlush(h);
-      FileClose(h);
+      FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
       S2B_BlockPipeline("WFV2_BASELINE_EVALUATION_FAILED");
       Print("ERROR: Baseline unified evaluator failed.");
       return;
@@ -31096,7 +31311,7 @@ void S2B_RunWalkForward_Step4_v2()
    }
    FileWriteString(h, "\n" + line);
    FileFlush(h);
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    if(self_ok)
    {
       g_s2b_alignment_protocol_fold_status = "PASS";
@@ -31148,7 +31363,7 @@ void S2B_RunWalkForward_Stop_v2()
    bool ok = S2B_EvaluateSubset_WF_Stop(
       baseline_feats, ArraySize(baseline_feats), baseline_res);
    string fn = "Stage2B_WalkForward_v2_Stop_" + _Symbol + ".txt";
-   int h = FileOpen(fn, FILE_WRITE | FILE_TXT | FILE_COMMON);
+   int h = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,fn), FILE_WRITE | FILE_TXT | FILE_COMMON);
    if(h == INVALID_HANDLE)
    {
       ArrayFree(baseline_feats);
@@ -31195,7 +31410,7 @@ void S2B_RunWalkForward_Stop_v2()
       FileWriteString(h, "Stop baseline evaluation failed.\n");
       FileWriteString(h, "\n" + line);
       FileFlush(h);
-      FileClose(h);
+      FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
       ArrayFree(baseline_feats);
       g_s2b_stop_block_reason = "BASELINE_EVAL_FAILED";
       return;
@@ -31237,7 +31452,7 @@ void S2B_RunWalkForward_Stop_v2()
    FileWriteString(h, "Stage 2D                : BLOCKED\n");
    FileWriteString(h, "\n" + line);
    FileFlush(h);
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    ArrayFree(baseline_feats);
    Print("STOP_BASELINE|PASS|Report=", fn,
          "|MeanAUC=", DoubleToString(g_s2b_stop_baseline_wf.mean_auc, 6),
@@ -31569,7 +31784,7 @@ void S2B_WriteStopFoldDiagnostics(int h, SCompactResult &res, string title)
 void S2B_ExportStopCandidateLock()
 {
    string fn = "StopCandidateLock_" + _Symbol + ".txt";
-   int h = FileOpen(fn, FILE_WRITE | FILE_TXT | FILE_COMMON);
+   int h = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,fn), FILE_WRITE | FILE_TXT | FILE_COMMON);
    if(h == INVALID_HANDLE) return;
    string line = "================================================================\n";
    FileWriteString(h, line);
@@ -31618,7 +31833,7 @@ void S2B_ExportStopCandidateLock()
    FileWriteString(h, "Stage 2D               : BLOCKED\n");
    FileWriteString(h, line);
    FileFlush(h);
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    Print("STOP_CANDIDATE_LOCK_REPORT|", fn);
 }
 // ================================================================
@@ -31826,7 +32041,7 @@ void S2B_ExportFeatureRankStability()
       gap2 /= 2;
    }
    string fn = "Stage2B_FeatureRankStability_" + _Symbol + ".txt";
-   int h = FileOpen(fn, FILE_WRITE | FILE_TXT | FILE_COMMON);
+   int h = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,fn), FILE_WRITE | FILE_TXT | FILE_COMMON);
    if(h == INVALID_HANDLE)
    {
       Print("ERROR: Cannot create rank stability report");
@@ -31877,7 +32092,7 @@ void S2B_ExportFeatureRankStability()
    }
    FileWriteString(h, "\n" + line);
    FileFlush(h);
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    Print("Feature Rank Stability: ", fn);
    Print("=== Feature Rank Stability DONE ===");
 }
@@ -33423,7 +33638,7 @@ string S2B_PhaseBCsvDouble(double v, int digits = 8)
 void S2B_ExportStopThresholdTradeoff()
 {
    string fn = "Stage2B_Stop_ThresholdTradeoff_v2_" + _Symbol + ".csv";
-   int h = FileOpen(fn, FILE_WRITE | FILE_TXT | FILE_COMMON);
+   int h = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,fn), FILE_WRITE | FILE_TXT | FILE_COMMON);
    if(h == INVALID_HANDLE) { Print("STOP_PHASEB_EXPORT|FAIL|File=", fn); return; }
    string header = "PhaseBVersion,CandidateLockVersion,GateVersion,FeatureHash,CurrentCycleStatus,CurrentResultStatus,ScaleBasis,TargetRejectionPct,PercentileCut,";
    header += "OOF_N,OOF_Stop_N,OOF_Prevalence,Rejected_N,Accepted_N,RejectionRatePct,CoveragePct,";
@@ -33459,13 +33674,13 @@ void S2B_ExportStopThresholdTradeoff()
       }
       FileWriteString(h, s + "\n");
    }
-   FileFlush(h); FileClose(h);
+   FileFlush(h); FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    Print("STOP_PHASEB_TRADEOFF_REPORT|", fn);
 }
 void S2B_ExportStopThresholdLock()
 {
    string fn = "Stage2B_Stop_ThresholdLock_v2_" + _Symbol + ".txt";
-   int h = FileOpen(fn, FILE_WRITE | FILE_TXT | FILE_COMMON);
+   int h = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,fn), FILE_WRITE | FILE_TXT | FILE_COMMON);
    if(h == INVALID_HANDLE) { Print("STOP_PHASEB_LOCK_EXPORT|FAIL|File=", fn); return; }
    string line = "================================================================\n";
    FileWriteString(h, line);
@@ -33585,7 +33800,7 @@ void S2B_ExportStopThresholdLock()
    FileWriteString(h, "Stage 2C                    : BLOCKED\n");
    FileWriteString(h, "Stage 2D                    : BLOCKED\n");
    FileWriteString(h, line);
-   FileFlush(h); FileClose(h);
+   FileFlush(h); FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    Print("STOP_PHASEB_THRESHOLD_LOCK_REPORT|", fn);
 }
 void S2B_RunStopPhaseB()
@@ -34764,12 +34979,12 @@ void S2B_ExportCompactSearchReport()
             IntegerToString(g_compact_results[i].valid_primary_folds) + "\r\n");
       }
       FileFlush(hc);
-      FileClose(hc);
+      FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,hc));
       Print("  CSV: ", fn_csv);
    }
    // ---- TXT ----
    string fn_txt = "Stage2B_CompactSearch_Top10_" + _Symbol + ".txt";
-   int ht = FileOpen(fn_txt, FILE_WRITE | FILE_TXT | FILE_COMMON);
+   int ht = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,fn_txt), FILE_WRITE | FILE_TXT | FILE_COMMON);
    if(ht == INVALID_HANDLE) return;
    string line = "================================================================\n";
    string sep  = "----------------------------------------------------------------\n";
@@ -34886,14 +35101,14 @@ void S2B_ExportCompactSearchReport()
    FileWriteString(ht, "STAGE2D                  = SKIPPED\n");
    FileWriteString(ht, "\n" + line);
    FileFlush(ht);
-   FileClose(ht);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,ht));
    Print("  TXT: ", fn_txt);
 }
 void S2B_ExportCompactSearchReport_Stop()
 {
    if(g_compact_stop_result_count <= 0) return;
    string fn_txt = "Stage2B_CompactSearch_Stop_Top10_" + _Symbol + ".txt";
-   int ht = FileOpen(fn_txt, FILE_WRITE | FILE_TXT | FILE_COMMON);
+   int ht = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,fn_txt), FILE_WRITE | FILE_TXT | FILE_COMMON);
    if(ht == INVALID_HANDLE) return;
    string line = "================================================================\n";
    string sep = "----------------------------------------------------------------\n";
@@ -34993,14 +35208,14 @@ void S2B_ExportCompactSearchReport_Stop()
    FileWriteString(ht, "Stage 2D                : BLOCKED\n");
    FileWriteString(ht, "\n" + line);
    FileFlush(ht);
-   FileClose(ht);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,ht));
    Print("STOP_COMPACT_REPORT|", fn_txt);
 }
 void S2B_CompareTopCompactVsBaseline()
 {
    if(g_compact_result_count <= 0) return;
    string fn = "Stage2B_CompactVsBaseline_" + _Symbol + ".txt";
-   int h = FileOpen(fn, FILE_WRITE | FILE_TXT | FILE_COMMON);
+   int h = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,fn), FILE_WRITE | FILE_TXT | FILE_COMMON);
    if(h == INVALID_HANDLE) return;
    string line = "================================================================\n";
    string sep  = "----------------------------------------------------------------\n";
@@ -35102,7 +35317,7 @@ void S2B_CompareTopCompactVsBaseline()
    FileWriteString(h, "STAGE2D                  = SKIPPED\n");
    FileWriteString(h, "\n" + line);
    FileFlush(h);
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    Print("  Comparison: ", fn);
 }
 void S2B_RunPhase5()
@@ -35279,7 +35494,7 @@ void S2B_BuildScoreBands_Step4()
    ArrayFree(tgts);
    // Export
    string fn = "Stage2B_ScoreBands_" + _Symbol + ".txt";
-   int h = FileOpen(fn, FILE_WRITE | FILE_TXT | FILE_COMMON);
+   int h = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,fn), FILE_WRITE | FILE_TXT | FILE_COMMON);
    if(h == INVALID_HANDLE) return;
    string line = "================================================================\n";
    string sep  = "----------------------------------------------------------------\n";
@@ -35327,7 +35542,7 @@ void S2B_BuildScoreBands_Step4()
    FileWriteString(h, "  Band E (Reject)  : Do not enter.\n");
    FileWriteString(h, "\n" + line);
    FileFlush(h);
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    Print("Score Bands: ", fn);
    Print("=== Score Bands DONE ===");
 }
@@ -35725,7 +35940,7 @@ void S2B_ExportStep4OutcomeTable()
    }
    gA.Finalize(); gB.Finalize(); gC.Finalize(); gD.Finalize();
    string fn = "Stage2B7_Step4OutcomeTable_" + _Symbol + ".txt";
-   int h = FileOpen(fn, FILE_WRITE | FILE_TXT | FILE_COMMON);
+   int h = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,fn), FILE_WRITE | FILE_TXT | FILE_COMMON);
    if(h == INVALID_HANDLE) return;
    string line = "================================================================\n";
    string sep  = "----------------------------------------------------------------\n";
@@ -35779,7 +35994,7 @@ void S2B_ExportStep4OutcomeTable()
    ArrayFree(nostep4_pnl);
    FileWriteString(h, "\n" + line);
    FileFlush(h);
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    Print("Stage2B7 Step4 Outcome Table: ", fn);
 }
 //---------------------------------------------------------------
@@ -35811,7 +36026,7 @@ void S2B_ExportBandOutcomeDiagnostics()
    for(int b = 0; b < 5; b++)
       bands[b].Finalize();
    string fn = "Stage2B7_BandOutcomeDiagnostics_" + _Symbol + ".txt";
-   int h = FileOpen(fn, FILE_WRITE | FILE_TXT | FILE_COMMON);
+   int h = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,fn), FILE_WRITE | FILE_TXT | FILE_COMMON);
    if(h == INVALID_HANDLE) return;
    string line = "================================================================\n";
    string sep  = "----------------------------------------------------------------\n";
@@ -35864,7 +36079,7 @@ void S2B_ExportBandOutcomeDiagnostics()
    ArrayFree(e_pnl);
    FileWriteString(h, "\n" + line);
    FileFlush(h);
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    Print("Stage2B7 Band Diagnostics: ", fn);
 }
 //---------------------------------------------------------------
@@ -35926,7 +36141,7 @@ void S2B_ExportStep4OutcomeSummary()
    ArrayResize(profit_vals, n);
    ArrayResize(dd_vals,     n);
    string fn = "Stage2B7_OutcomeSummary_" + _Symbol + ".txt";
-   int h = FileOpen(fn, FILE_WRITE | FILE_TXT | FILE_COMMON);
+   int h = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,fn), FILE_WRITE | FILE_TXT | FILE_COMMON);
    if(h == INVALID_HANDLE)
    {
       ArrayFree(score_vals); ArrayFree(pnl_vals); ArrayFree(step_vals);
@@ -36019,7 +36234,7 @@ void S2B_ExportStep4OutcomeSummary()
    }
    FileWriteString(h, "\n" + line);
    FileFlush(h);
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    ArrayFree(score_vals);
    ArrayFree(pnl_vals);
    ArrayFree(step_vals);
@@ -36525,23 +36740,23 @@ void S2B_StopD2024_WriteFoldDiagnostics(int h,SCompactResult &r)
 string S2B_StopD2024_File(string suffix){return "Stage2B_Stop_D2024_PhaseA_"+suffix+"_"+_Symbol;}
 void S2B_StopD2024_ExportProtocolReport()
 {
-   string fn=S2B_StopD2024_File("Protocol")+".txt";int h=FileOpen(fn,FILE_WRITE|FILE_TXT|FILE_COMMON);if(h==INVALID_HANDLE)return;FileWriteString(h,"STOPFLAG D2024 PHASE A PROTOCOL\nCycleId="+S2B_STOP_D2024_CYCLE_ID+"\nProtocolVersion="+S2B_STOP_D2024_PROTOCOL_VERSION+"\nEvaluatorVersion="+S2B_STOP_D2024_EVALUATOR_VERSION+"\nDevelopment=[2018.01.01,2024.01.01)\n2023Role=DEVELOPMENT_VALIDATION\nReservedHoldout=[2024.01.01,end-2026]\nDatasetHash="+g_s2b_stop_d2024_protocol.dataset_hash+"\nFeatureMatrixHash="+g_s2b_stop_d2024_protocol.feature_matrix_hash+"\nRowMaskHash="+g_s2b_stop_d2024_protocol.row_mask_hash+"\nFoldHash="+g_s2b_stop_d2024_protocol.fold_hash+"\nProtocolHash="+g_s2b_stop_d2024_protocol.protocol_hash+"\nContextHash="+g_s2b_stop_d2024_context.evaluation_context_hash+"\nEligible="+IntegerToString(g_s2b_stop_d2024_context.eligible_count)+"\nStopPositives="+IntegerToString(g_s2b_stop_d2024_context.positive_count)+"\nMinTrainN=50\nMinTrainPos=10\nMinValN=20\nMinValPos=5\nRequiredPrimaryFolds=3\nHoldoutAccessed=NO\nThresholdEngine=BLOCKED\nFrozen=BLOCKED\nStage2C=BLOCKED\nStage2D=BLOCKED\n");FileClose(h);Print("STOP_D2024_PROTOCOL_REPORT|",fn);
+   string fn=S2B_StopD2024_File("Protocol")+".txt";int h=FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,fn),FILE_WRITE|FILE_TXT|FILE_COMMON);if(h==INVALID_HANDLE)return;FileWriteString(h,"STOPFLAG D2024 PHASE A PROTOCOL\nCycleId="+S2B_STOP_D2024_CYCLE_ID+"\nProtocolVersion="+S2B_STOP_D2024_PROTOCOL_VERSION+"\nEvaluatorVersion="+S2B_STOP_D2024_EVALUATOR_VERSION+"\nDevelopment=[2018.01.01,2024.01.01)\n2023Role=DEVELOPMENT_VALIDATION\nReservedHoldout=[2024.01.01,end-2026]\nDatasetHash="+g_s2b_stop_d2024_protocol.dataset_hash+"\nFeatureMatrixHash="+g_s2b_stop_d2024_protocol.feature_matrix_hash+"\nRowMaskHash="+g_s2b_stop_d2024_protocol.row_mask_hash+"\nFoldHash="+g_s2b_stop_d2024_protocol.fold_hash+"\nProtocolHash="+g_s2b_stop_d2024_protocol.protocol_hash+"\nContextHash="+g_s2b_stop_d2024_context.evaluation_context_hash+"\nEligible="+IntegerToString(g_s2b_stop_d2024_context.eligible_count)+"\nStopPositives="+IntegerToString(g_s2b_stop_d2024_context.positive_count)+"\nMinTrainN=50\nMinTrainPos=10\nMinValN=20\nMinValPos=5\nRequiredPrimaryFolds=3\nHoldoutAccessed=NO\nThresholdEngine=BLOCKED\nFrozen=BLOCKED\nStage2C=BLOCKED\nStage2D=BLOCKED\n");FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));Print("STOP_D2024_PROTOCOL_REPORT|",fn);
 }
 void S2B_StopD2024_ExportWalkForward()
 {
-   string fn=S2B_StopD2024_File("WalkForward")+".txt";int h=FileOpen(fn,FILE_WRITE|FILE_TXT|FILE_COMMON);if(h==INVALID_HANDLE)return;FileWriteString(h,"STOPFLAG D2024 THREE-FOLD WALK-FORWARD\nContextHash="+g_s2b_stop_d2024_context.evaluation_context_hash+"\nFeatures="+g_s2b_stop_d2024_baseline.feat_names+"\nFeatureHash="+g_s2b_stop_d2024_baseline.feature_hash+"\nValidPrimaryFolds="+IntegerToString(g_s2b_stop_d2024_baseline.valid_primary_folds)+"\n");S2B_StopD2024_WriteFoldDiagnostics(h,g_s2b_stop_d2024_baseline);FileClose(h);Print("STOP_D2024_WF_REPORT|",fn);
+   string fn=S2B_StopD2024_File("WalkForward")+".txt";int h=FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,fn),FILE_WRITE|FILE_TXT|FILE_COMMON);if(h==INVALID_HANDLE)return;FileWriteString(h,"STOPFLAG D2024 THREE-FOLD WALK-FORWARD\nContextHash="+g_s2b_stop_d2024_context.evaluation_context_hash+"\nFeatures="+g_s2b_stop_d2024_baseline.feat_names+"\nFeatureHash="+g_s2b_stop_d2024_baseline.feature_hash+"\nValidPrimaryFolds="+IntegerToString(g_s2b_stop_d2024_baseline.valid_primary_folds)+"\n");S2B_StopD2024_WriteFoldDiagnostics(h,g_s2b_stop_d2024_baseline);FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));Print("STOP_D2024_WF_REPORT|",fn);
 }
 void S2B_StopD2024_ExportSearchReports()
 {
-   string csv=S2B_StopD2024_File("CompactSearch")+".csv";int h=FileOpen(csv,FILE_WRITE|FILE_CSV|FILE_COMMON,',');if(h!=INVALID_HANDLE){FileWrite(h,"Rank","NFeatures","Features","FeatureHash","MeanAUC","WorstAUC","StdAUC","MeanPRAUC","MeanPRLift","MeanMCC","ValidPrimaryFolds","AbsoluteGate","GateReason","SelectedByPolicy","ContextHash");for(int i=0;i<g_s2b_stop_d2024_candidate_count;i++){SCompactResult r=g_s2b_stop_d2024_candidates[i];FileWrite(h,i+1,r.n_feat,r.feat_names,r.feature_hash,DoubleToString(r.wf_mean_auc,8),DoubleToString(r.wf_worst_auc,8),DoubleToString(r.wf_std_auc,8),DoubleToString(r.wf_mean_prauc,8),DoubleToString(r.wf_mean_pr_lift,8),DoubleToString(r.wf_mean_mcc,8),r.valid_primary_folds,(r.abs_gate_pass?"PASS":"FAIL"),r.abs_gate_reason,(r.selected_by_policy?"YES":"NO"),r.evaluation_context_hash);}FileClose(h);}string txt=S2B_StopD2024_File("CompactSearch_Top10")+".txt";int t=FileOpen(txt,FILE_WRITE|FILE_TXT|FILE_COMMON);if(t!=INVALID_HANDLE){FileWriteString(t,"STOPFLAG D2024 PHASE A TOP 10\nSearchExecuted="+string(g_s2b_stop_d2024_search_executed?"YES":"NO")+"\nCandidateLocked="+string(g_s2b_stop_d2024_candidate_locked?"YES":"NO")+"\n");for(int i=0;i<MathMin(10,g_s2b_stop_d2024_candidate_count);i++){SCompactResult r=g_s2b_stop_d2024_candidates[i];FileWriteString(t,StringFormat("Rank=%d|Hash=%s|Features=%s|MeanAUC=%.6f|WorstAUC=%.6f|StdAUC=%.6f|PRLift=%.6f|Gate=%s|Selected=%s\n",i+1,r.feature_hash,r.feat_names,r.wf_mean_auc,r.wf_worst_auc,r.wf_std_auc,r.wf_mean_pr_lift,(r.abs_gate_pass?"PASS":"FAIL"),(r.selected_by_policy?"YES":"NO")));S2B_StopD2024_WriteFoldDiagnostics(t,r);}FileClose(t);}Print("STOP_D2024_SEARCH_REPORTS|",csv,"|",txt);
+   string csv=S2B_StopD2024_File("CompactSearch")+".csv";int h=FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,csv),FILE_WRITE|FILE_CSV|FILE_COMMON,',');if(h!=INVALID_HANDLE){FileWrite(FAMPerfInt(FAM_PO_FILE_WRITE,h),"Rank","NFeatures","Features","FeatureHash","MeanAUC","WorstAUC","StdAUC","MeanPRAUC","MeanPRLift","MeanMCC","ValidPrimaryFolds","AbsoluteGate","GateReason","SelectedByPolicy","ContextHash");for(int i=0;i<g_s2b_stop_d2024_candidate_count;i++){SCompactResult r=g_s2b_stop_d2024_candidates[i];FileWrite(FAMPerfInt(FAM_PO_FILE_WRITE,h),i+1,r.n_feat,r.feat_names,r.feature_hash,DoubleToString(r.wf_mean_auc,8),DoubleToString(r.wf_worst_auc,8),DoubleToString(r.wf_std_auc,8),DoubleToString(r.wf_mean_prauc,8),DoubleToString(r.wf_mean_pr_lift,8),DoubleToString(r.wf_mean_mcc,8),r.valid_primary_folds,(r.abs_gate_pass?"PASS":"FAIL"),r.abs_gate_reason,(r.selected_by_policy?"YES":"NO"),r.evaluation_context_hash);}FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));}string txt=S2B_StopD2024_File("CompactSearch_Top10")+".txt";int t=FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,txt),FILE_WRITE|FILE_TXT|FILE_COMMON);if(t!=INVALID_HANDLE){FileWriteString(t,"STOPFLAG D2024 PHASE A TOP 10\nSearchExecuted="+string(g_s2b_stop_d2024_search_executed?"YES":"NO")+"\nCandidateLocked="+string(g_s2b_stop_d2024_candidate_locked?"YES":"NO")+"\n");for(int i=0;i<MathMin(10,g_s2b_stop_d2024_candidate_count);i++){SCompactResult r=g_s2b_stop_d2024_candidates[i];FileWriteString(t,StringFormat("Rank=%d|Hash=%s|Features=%s|MeanAUC=%.6f|WorstAUC=%.6f|StdAUC=%.6f|PRLift=%.6f|Gate=%s|Selected=%s\n",i+1,r.feature_hash,r.feat_names,r.wf_mean_auc,r.wf_worst_auc,r.wf_std_auc,r.wf_mean_pr_lift,(r.abs_gate_pass?"PASS":"FAIL"),(r.selected_by_policy?"YES":"NO")));S2B_StopD2024_WriteFoldDiagnostics(t,r);}FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,t));}Print("STOP_D2024_SEARCH_REPORTS|",csv,"|",txt);
 }
 void S2B_StopD2024_ExportCandidateLock()
 {
-   string fn=S2B_StopD2024_File("CandidateLock")+".txt";int h=FileOpen(fn,FILE_WRITE|FILE_TXT|FILE_COMMON);if(h==INVALID_HANDLE)return;FileWriteString(h,"STOPFLAG D2024 PHASE A CANDIDATE LOCK\nCycleId="+S2B_STOP_D2024_CYCLE_ID+"\nProtocolHash="+g_s2b_stop_d2024_protocol.protocol_hash+"\nDatasetHash="+g_s2b_stop_d2024_protocol.dataset_hash+"\nFeatureMatrixHash="+g_s2b_stop_d2024_protocol.feature_matrix_hash+"\nRowMaskHash="+g_s2b_stop_d2024_protocol.row_mask_hash+"\nFoldHash="+g_s2b_stop_d2024_protocol.fold_hash+"\nContextHash="+g_s2b_stop_d2024_context.evaluation_context_hash+"\nCandidateLocked="+string(g_s2b_stop_d2024_candidate_locked?"YES":"NO")+"\nSelectedByPolicy="+string(g_s2b_stop_d2024_candidate_locked?"YES":"NO")+"\n");if(g_s2b_stop_d2024_candidate_locked){SCompactResult r=g_s2b_stop_d2024_candidates[g_s2b_stop_d2024_selected_index];FileWriteString(h,"AbsoluteGate=PASS\nCandidateHash="+r.feature_hash+"\nCandidateFeatureCount="+IntegerToString(r.n_feat)+"\nFeatures="+r.feat_names+StringFormat("\nMeanAUC=%.6f\nWorstAUC=%.6f\nStdAUC=%.6f\nMeanPRAUC=%.6f\nMeanPRLift=%.6f\nMeanMCC=%.6f\n",r.wf_mean_auc,r.wf_worst_auc,r.wf_std_auc,r.wf_mean_prauc,r.wf_mean_pr_lift,r.wf_mean_mcc));S2B_StopD2024_WriteFoldDiagnostics(h,r);}else FileWriteString(h,"AbsoluteGate=FAIL\nCandidateHash=NONE\nBlockReason="+g_s2b_stop_d2024_block_reason+"\n");FileWriteString(h,"ThresholdEngine=BLOCKED\nHoldout=BLOCKED\nFrozen=BLOCKED\nStage2C=BLOCKED\nStage2D=BLOCKED\n");FileClose(h);Print("STOP_D2024_CANDIDATE_LOCK_REPORT|",fn);
+   string fn=S2B_StopD2024_File("CandidateLock")+".txt";int h=FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,fn),FILE_WRITE|FILE_TXT|FILE_COMMON);if(h==INVALID_HANDLE)return;FileWriteString(h,"STOPFLAG D2024 PHASE A CANDIDATE LOCK\nCycleId="+S2B_STOP_D2024_CYCLE_ID+"\nProtocolHash="+g_s2b_stop_d2024_protocol.protocol_hash+"\nDatasetHash="+g_s2b_stop_d2024_protocol.dataset_hash+"\nFeatureMatrixHash="+g_s2b_stop_d2024_protocol.feature_matrix_hash+"\nRowMaskHash="+g_s2b_stop_d2024_protocol.row_mask_hash+"\nFoldHash="+g_s2b_stop_d2024_protocol.fold_hash+"\nContextHash="+g_s2b_stop_d2024_context.evaluation_context_hash+"\nCandidateLocked="+string(g_s2b_stop_d2024_candidate_locked?"YES":"NO")+"\nSelectedByPolicy="+string(g_s2b_stop_d2024_candidate_locked?"YES":"NO")+"\n");if(g_s2b_stop_d2024_candidate_locked){SCompactResult r=g_s2b_stop_d2024_candidates[g_s2b_stop_d2024_selected_index];FileWriteString(h,"AbsoluteGate=PASS\nCandidateHash="+r.feature_hash+"\nCandidateFeatureCount="+IntegerToString(r.n_feat)+"\nFeatures="+r.feat_names+StringFormat("\nMeanAUC=%.6f\nWorstAUC=%.6f\nStdAUC=%.6f\nMeanPRAUC=%.6f\nMeanPRLift=%.6f\nMeanMCC=%.6f\n",r.wf_mean_auc,r.wf_worst_auc,r.wf_std_auc,r.wf_mean_prauc,r.wf_mean_pr_lift,r.wf_mean_mcc));S2B_StopD2024_WriteFoldDiagnostics(h,r);}else FileWriteString(h,"AbsoluteGate=FAIL\nCandidateHash=NONE\nBlockReason="+g_s2b_stop_d2024_block_reason+"\n");FileWriteString(h,"ThresholdEngine=BLOCKED\nHoldout=BLOCKED\nFrozen=BLOCKED\nStage2C=BLOCKED\nStage2D=BLOCKED\n");FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));Print("STOP_D2024_CANDIDATE_LOCK_REPORT|",fn);
 }
 void S2B_StopD2024_ExportLockManifest()
 {
-   string fn=S2B_StopD2024_File("LockManifest")+".txt";int h=FileOpen(fn,FILE_WRITE|FILE_TXT|FILE_COMMON);if(h==INVALID_HANDLE)return;string ch="NONE",fl="NONE";int nf=0;if(g_s2b_stop_d2024_candidate_locked){SCompactResult r=g_s2b_stop_d2024_candidates[g_s2b_stop_d2024_selected_index];ch=r.feature_hash;fl=r.feat_names;nf=r.n_feat;}FileWriteString(h,"CycleId="+S2B_STOP_D2024_CYCLE_ID+"\nProtocolVersion="+S2B_STOP_D2024_PROTOCOL_VERSION+"\nGateVersion="+S2B_STOP_THRESHOLD_GATE_VERSION+"\nDatasetHash="+g_s2b_stop_d2024_protocol.dataset_hash+"\nFeatureMatrixHash="+g_s2b_stop_d2024_protocol.feature_matrix_hash+"\nRowMaskHash="+g_s2b_stop_d2024_protocol.row_mask_hash+"\nFoldHash="+g_s2b_stop_d2024_protocol.fold_hash+"\nProtocolHash="+g_s2b_stop_d2024_protocol.protocol_hash+"\nContextHash="+g_s2b_stop_d2024_context.evaluation_context_hash+"\nEligibleCount="+IntegerToString(g_s2b_stop_d2024_context.eligible_count)+"\nStopPositives="+IntegerToString(g_s2b_stop_d2024_context.positive_count)+"\nCandidateLocked="+string(g_s2b_stop_d2024_candidate_locked?"YES":"NO")+"\nCandidateHash="+ch+"\nCandidateFeatureCount="+IntegerToString(nf)+"\nCandidateFeatureList="+fl+"\nThresholdEngineExecuted=NO\nHoldoutAccessed=NO\n");FileClose(h);Print("STOP_D2024_LOCK_MANIFEST|",fn);
+   string fn=S2B_StopD2024_File("LockManifest")+".txt";int h=FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,fn),FILE_WRITE|FILE_TXT|FILE_COMMON);if(h==INVALID_HANDLE)return;string ch="NONE",fl="NONE";int nf=0;if(g_s2b_stop_d2024_candidate_locked){SCompactResult r=g_s2b_stop_d2024_candidates[g_s2b_stop_d2024_selected_index];ch=r.feature_hash;fl=r.feat_names;nf=r.n_feat;}FileWriteString(h,"CycleId="+S2B_STOP_D2024_CYCLE_ID+"\nProtocolVersion="+S2B_STOP_D2024_PROTOCOL_VERSION+"\nGateVersion="+S2B_STOP_THRESHOLD_GATE_VERSION+"\nDatasetHash="+g_s2b_stop_d2024_protocol.dataset_hash+"\nFeatureMatrixHash="+g_s2b_stop_d2024_protocol.feature_matrix_hash+"\nRowMaskHash="+g_s2b_stop_d2024_protocol.row_mask_hash+"\nFoldHash="+g_s2b_stop_d2024_protocol.fold_hash+"\nProtocolHash="+g_s2b_stop_d2024_protocol.protocol_hash+"\nContextHash="+g_s2b_stop_d2024_context.evaluation_context_hash+"\nEligibleCount="+IntegerToString(g_s2b_stop_d2024_context.eligible_count)+"\nStopPositives="+IntegerToString(g_s2b_stop_d2024_context.positive_count)+"\nCandidateLocked="+string(g_s2b_stop_d2024_candidate_locked?"YES":"NO")+"\nCandidateHash="+ch+"\nCandidateFeatureCount="+IntegerToString(nf)+"\nCandidateFeatureList="+fl+"\nThresholdEngineExecuted=NO\nHoldoutAccessed=NO\n");FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));Print("STOP_D2024_LOCK_MANIFEST|",fn);
 }
 void S2B_StopD2024_RunPhaseA()
 {
@@ -36756,7 +36971,7 @@ bool S2B_StopD2024_BuildOOF()
 void S2B_StopD2024_ExportThresholdTradeoff()
 {
    string fn = "Stage2B_Stop_D2024_PhaseB_ThresholdTradeoff_" + _Symbol + ".csv";
-   int h = FileOpen(fn, FILE_WRITE | FILE_TXT | FILE_COMMON);
+   int h = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,fn), FILE_WRITE | FILE_TXT | FILE_COMMON);
    if(h == INVALID_HANDLE) { Print("STOP_PHASEB_EXPORT|FAIL|File=", fn); return; }
    string header = "PhaseBVersion,CandidateLockVersion,GateVersion,FeatureHash,CurrentCycleStatus,CurrentResultStatus,ScaleBasis,TargetRejectionPct,PercentileCut,";
    header += "OOF_N,OOF_Stop_N,OOF_Prevalence,Rejected_N,Accepted_N,RejectionRatePct,CoveragePct,";
@@ -36793,12 +37008,12 @@ void S2B_StopD2024_ExportThresholdTradeoff()
       }
       FileWriteString(h, s + "\n");
    }
-   FileFlush(h); FileClose(h);
+   FileFlush(h); FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    Print("STOP_PHASEB_TRADEOFF_REPORT|", fn);
 }
 void S2B_StopD2024_ExportThresholdLock()
 {
- string fn="Stage2B_Stop_D2024_PhaseB_ThresholdLock_"+_Symbol+".txt";int h=FileOpen(fn,FILE_WRITE|FILE_TXT|FILE_COMMON);if(h==INVALID_HANDLE)return;
+ string fn="Stage2B_Stop_D2024_PhaseB_ThresholdLock_"+_Symbol+".txt";int h=FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,fn),FILE_WRITE|FILE_TXT|FILE_COMMON);if(h==INVALID_HANDLE)return;
  FileWriteString(h,"STOPFLAG D2024 PHASE B THREE-FOLD THRESHOLD LOCK\nCycleId="+S2B_STOP_D2024_CYCLE_ID+"\nPhaseBVersion="+S2B_STOP_D2024_PHASEB_VERSION+"\nCandidateLockVersion="+S2B_STOP_D2024_LOCK_VERSION+"\nGateVersion="+S2B_STOP_THRESHOLD_GATE_VERSION+"\n");
  FileWriteString(h,"PreOOFGuardPass="+string(g_s2b_stop_d2024_pre_guard?"YES":"NO")+"\nPostOOFGuardPass="+string(g_s2b_stop_d2024_post_guard?"YES":"NO")+"\nContextLockPass="+string(g_s2b_stop_d2024_context_lock?"YES":"NO")+"\nMismatchFields="+g_s2b_stop_d2024_mismatches+"\n");
  FileWriteString(h,"DatasetHash Expected="+S2B_STOP_D2024_EXPECT_DATASET_HASH+"|Actual="+g_s2b_stop_d2024_protocol.dataset_hash+"|"+S2B_StopD2024_Match(g_s2b_stop_d2024_protocol.dataset_hash==S2B_STOP_D2024_EXPECT_DATASET_HASH)+"\nFeatureMatrixHash Expected="+S2B_STOP_D2024_EXPECT_FEATURE_HASH+"|Actual="+g_s2b_stop_d2024_protocol.feature_matrix_hash+"|"+S2B_StopD2024_Match(g_s2b_stop_d2024_protocol.feature_matrix_hash==S2B_STOP_D2024_EXPECT_FEATURE_HASH)+"\nRowMaskHash Expected="+S2B_STOP_D2024_EXPECT_ROWMASK_HASH+"|Actual="+g_s2b_stop_d2024_protocol.row_mask_hash+"|"+S2B_StopD2024_Match(g_s2b_stop_d2024_protocol.row_mask_hash==S2B_STOP_D2024_EXPECT_ROWMASK_HASH)+"\nFoldHash Expected="+S2B_STOP_D2024_EXPECT_FOLD_HASH+"|Actual="+g_s2b_stop_d2024_protocol.fold_hash+"|"+S2B_StopD2024_Match(g_s2b_stop_d2024_protocol.fold_hash==S2B_STOP_D2024_EXPECT_FOLD_HASH)+"\nProtocolHash Expected="+S2B_STOP_D2024_EXPECT_PROTOCOL_HASH+"|Actual="+g_s2b_stop_d2024_protocol.protocol_hash+"|"+S2B_StopD2024_Match(g_s2b_stop_d2024_protocol.protocol_hash==S2B_STOP_D2024_EXPECT_PROTOCOL_HASH)+"\nContextHash Expected="+S2B_STOP_D2024_EXPECT_CONTEXT_HASH+"|Actual="+g_s2b_stop_d2024_context.evaluation_context_hash+"|"+S2B_StopD2024_Match(g_s2b_stop_d2024_context.evaluation_context_hash==S2B_STOP_D2024_EXPECT_CONTEXT_HASH)+"\n");
@@ -36806,7 +37021,7 @@ void S2B_StopD2024_ExportThresholdLock()
  FileWriteString(h,"Quantiles=5|10|15|20|25|30\nScalePrimary=PER_FOLD_PERCENTILE_RANK\nPooledProbability=INFO_ONLY\nBootstrap=STRATIFIED_PER_FOLD_STOP_NONSTOP\nSeed=20260808\nIterations=1000\nPhaseBVerdict="+g_s2b_stop_phaseb_verdict+"\nThresholdEngineExecuted="+string(g_s2b_stop_d2024_threshold_executed?"YES":"NO")+"\nOperationalThresholdSelected="+string(g_s2b_stop_operational_threshold_selected?"YES":"NO")+"\n");
  for(int i=0;i<g_s2b_stop_thr_row_count;i++){SS2BStopThresholdRow r=g_s2b_stop_thr_rows[i];FileWriteString(h,StringFormat("Reject=%.0f|ActualReject=%.4f|Coverage=%.4f|StopCaptured=%d/%d(%.4f)|Step4Lost=%.4f|TargetLost=%.4f|ExpDelta=%.8f|PF=%.6f->%.6f|Gate=%s|Reason=%s\n",r.target_rejection_pct,r.rejection_rate_pct,r.coverage_pct,r.stop_captured_n,r.oof_stop_n,r.stop_captured_pct,r.step4_lost_pct,r.target_lost_pct,r.expectancy_delta,r.pf_before,r.pf_after,(r.gate_pass?"PASS":"FAIL"),r.gate_fail_reason));}
  if(g_s2b_stop_operational_threshold_selected&&g_s2b_stop_thr_selected_index>=0)FileWriteString(h,"LockedRejectionRateTarget="+DoubleToString(g_s2b_stop_thr_rows[g_s2b_stop_thr_selected_index].target_rejection_pct,2)+"%\n");else FileWriteString(h,"LockedRejectionRateTarget=NONE\n");
- FileWriteString(h,"2023=DEVELOPMENT_VALIDATION\n2024_2026=RESERVED_UNTOUCHED_HOLDOUT\nHistoricalConfirmation=BLOCKED\nWinnerConfirmation=BLOCKED\nFrozenExport=BLOCKED\nStage2C=BLOCKED\nStage2D=BLOCKED\n");FileClose(h);Print("STOP_D2024_PHASEB_LOCK_REPORT|",fn);
+ FileWriteString(h,"2023=DEVELOPMENT_VALIDATION\n2024_2026=RESERVED_UNTOUCHED_HOLDOUT\nHistoricalConfirmation=BLOCKED\nWinnerConfirmation=BLOCKED\nFrozenExport=BLOCKED\nStage2C=BLOCKED\nStage2D=BLOCKED\n");FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));Print("STOP_D2024_PHASEB_LOCK_REPORT|",fn);
 }
 void S2B_StopD2024_RunPhaseB()
 {
@@ -36832,11 +37047,11 @@ string S2B_StopD2024_ModelHash(SStage2B_ModelParams &m,string nh)
 }
 void S2B_StopD2024_ExportNumericLock(SStage2B_ModelParams &m,string nh,string mh,double cutoff,int rejected,int total)
 {
- string fn="Stage2B_Stop_D2024_NumericCutoffLock_"+_Symbol+".txt";int h=FileOpen(fn,FILE_WRITE|FILE_TXT|FILE_COMMON);if(h==INVALID_HANDLE)return;
+ string fn="Stage2B_Stop_D2024_NumericCutoffLock_"+_Symbol+".txt";int h=FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,fn),FILE_WRITE|FILE_TXT|FILE_COMMON);if(h==INVALID_HANDLE)return;
  FileWriteString(h,"STOPFLAG D2024 NUMERIC PROBABILITY CUTOFF LOCK\nVersion="+S2B_STOP_D2024_NUMERIC_VERSION+"\nCycleId="+S2B_STOP_D2024_CYCLE_ID+"\nCandidateHash="+S2B_STOP_D2024_EXPECT_CANDIDATE_HASH+"\nCandidateFeatureList="+S2B_STOP_D2024_EXPECT_FEATURE_LIST+"\nContextHash="+g_s2b_stop_d2024_context.evaluation_context_hash+"\nProtocolHash="+g_s2b_stop_d2024_protocol.protocol_hash+"\nDatasetHash="+g_s2b_stop_d2024_protocol.dataset_hash+"\nFeatureMatrixHash="+g_s2b_stop_d2024_protocol.feature_matrix_hash+"\nRowMaskHash="+g_s2b_stop_d2024_protocol.row_mask_hash+"\nFoldHash="+g_s2b_stop_d2024_protocol.fold_hash+"\nTrainingWindow=[2018.01.01,2024.01.01)\nTrainingRows="+IntegerToString(total)+"\nEpochs=5000\nLearningRate=0.05\nLambda=0.01\nNormalizationHash="+nh+"\nModelHash="+mh+"\nIntercept="+DoubleToString(m.intercept,12)+"\n");
  for(int i=0;i<m.n_features;i++)FileWriteString(h,"Feature"+IntegerToString(i+1)+"="+S2B_FeatureName(m.feature_idx[i])+"|Mean="+DoubleToString(m.feat_mean[i],12)+"|Std="+DoubleToString(m.feat_std[i],12)+"|Coefficient="+DoubleToString(m.weights[i],12)+"\n");
- FileWriteString(h,"LockedRejectionRate=10.00%\nPercentile=90.00\nNumericProbabilityCutoff="+DoubleToString(cutoff,12)+"\nTiePolicy=REJECT_IF_PROBABILITY_GREATER_THAN_OR_EQUAL_TO_CUTOFF\nExpectedDEVRejectedN="+IntegerToString(rejected)+"\nExpectedDEVAcceptedN="+IntegerToString(total-rejected)+"\nExpectedDEVRejectionRatePct="+DoubleToString(total>0?100.0*rejected/total:0.0,8)+"\nHoldout2024_2026=BLOCKED_UNTOUCHED\nHistoricalConfirmation=BLOCKED\nWinnerConfirmation=BLOCKED\nFrozenExport=BLOCKED\nStage2C=BLOCKED\nStage2D=BLOCKED\n");FileClose(h);Print("STOP_D2024_NUMERIC_LOCK_REPORT|",fn);
- string fc="Stage2B_Stop_D2024_FinalModel_"+_Symbol+".csv";int c=FileOpen(fc,FILE_WRITE|FILE_CSV|FILE_COMMON,',');if(c!=INVALID_HANDLE){FileWrite(c,"FeatureOrder","Feature","Mean","Std","Coefficient","Intercept","NormalizationHash","ModelHash","NumericCutoff");for(int i=0;i<m.n_features;i++)FileWrite(c,i+1,S2B_FeatureName(m.feature_idx[i]),DoubleToString(m.feat_mean[i],12),DoubleToString(m.feat_std[i],12),DoubleToString(m.weights[i],12),DoubleToString(m.intercept,12),nh,mh,DoubleToString(cutoff,12));FileClose(c);}
+ FileWriteString(h,"LockedRejectionRate=10.00%\nPercentile=90.00\nNumericProbabilityCutoff="+DoubleToString(cutoff,12)+"\nTiePolicy=REJECT_IF_PROBABILITY_GREATER_THAN_OR_EQUAL_TO_CUTOFF\nExpectedDEVRejectedN="+IntegerToString(rejected)+"\nExpectedDEVAcceptedN="+IntegerToString(total-rejected)+"\nExpectedDEVRejectionRatePct="+DoubleToString(total>0?100.0*rejected/total:0.0,8)+"\nHoldout2024_2026=BLOCKED_UNTOUCHED\nHistoricalConfirmation=BLOCKED\nWinnerConfirmation=BLOCKED\nFrozenExport=BLOCKED\nStage2C=BLOCKED\nStage2D=BLOCKED\n");FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));Print("STOP_D2024_NUMERIC_LOCK_REPORT|",fn);
+ string fc="Stage2B_Stop_D2024_FinalModel_"+_Symbol+".csv";int c=FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,fc),FILE_WRITE|FILE_CSV|FILE_COMMON,',');if(c!=INVALID_HANDLE){FileWrite(FAMPerfInt(FAM_PO_FILE_WRITE,c),"FeatureOrder","Feature","Mean","Std","Coefficient","Intercept","NormalizationHash","ModelHash","NumericCutoff");for(int i=0;i<m.n_features;i++)FileWrite(FAMPerfInt(FAM_PO_FILE_WRITE,c),i+1,S2B_FeatureName(m.feature_idx[i]),DoubleToString(m.feat_mean[i],12),DoubleToString(m.feat_std[i],12),DoubleToString(m.weights[i],12),DoubleToString(m.intercept,12),nh,mh,DoubleToString(cutoff,12));FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,c));}
 }
 void S2B_StopD2024_RunNumericCutoff()
 {
@@ -36851,7 +37066,7 @@ string S2B_StopD2024_FreezeFile(){return "Stage2B_Stop_D2024_FreezeManifest_"+_S
 string S2B_StopD2024_HoldoutMarkerFile(){return "Stage2B_Stop_D2024_HoldoutConsumed_"+_Symbol+".lock";}
 string S2B_StopD2024_ReadCommonText(string fn)
 {
-   int h=FileOpen(fn,FILE_READ|FILE_TXT|FILE_COMMON);if(h==INVALID_HANDLE)return "";string x="";while(!FileIsEnding(h))x+=FileReadString(h)+"\n";FileClose(h);return x;
+   int h=FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,fn),FILE_READ|FILE_TXT|FILE_COMMON);if(h==INVALID_HANDLE)return "";string x="";while(!FileIsEnding(h))x+=FileReadString(h)+"\n";FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));return x;
 }
 void S2B_StopD2024_LoadFrozenModel(SStage2B_ModelParams &m)
 {
@@ -36892,7 +37107,7 @@ bool S2B_StopD2024_VerifyFreezeManifest(SStage2B_ModelParams &m,string &manifest
 void S2B_StopD2024_RunFreezeManifest()
 {
    Print("STOP_D2024_FREEZE_RUN_MODE|PRE_HOLDOUT_MANIFEST_ONLY");S2B_StopD2024_ResetCycleState();string why="";if(!S2B_StopD2024_ValidateRunBoundary(why)||!S2B_StopD2024_InitProtocol(why)){Print("STOP_D2024_FREEZE|BLOCKED|Reason=",why);return;}if(!S2B_StopD2024_PreOOFGuard()){Print("STOP_D2024_FREEZE|BLOCKED|Reason=CONTEXT_MISMATCH|Fields=",g_s2b_stop_d2024_mismatches);return;}SStage2B_ModelParams m;S2B_StopD2024_LoadFrozenModel(m);if(!S2B_StopD2024_FrozenModelGuard(m,why)){Print("STOP_D2024_FREEZE|BLOCKED|Reason=FROZEN_MODEL_MISMATCH|Fields=",why);return;}
-   string body=S2B_StopD2024_BuildFreezeBody(m),fh=S2B_StopD2024_FreezeManifestHash(body),expected=body+"ManifestHash="+fh+"\n",fn=S2B_StopD2024_FreezeFile();if(FileIsExist(fn,FILE_COMMON)){string old=S2B_StopD2024_ReadCommonText(fn);if(old!=expected){Print("STOP_D2024_FREEZE|BLOCKED|Reason=EXISTING_MANIFEST_MISMATCH");return;}Print("STOP_D2024_FREEZE|PASS|Status=ALREADY_IDENTICAL");}else{int h=FileOpen(fn,FILE_WRITE|FILE_TXT|FILE_COMMON);if(h==INVALID_HANDLE){Print("STOP_D2024_FREEZE|BLOCKED|Reason=MANIFEST_WRITE_FAILED");return;}FileWriteString(h,expected);FileClose(h);}
+   string body=S2B_StopD2024_BuildFreezeBody(m),fh=S2B_StopD2024_FreezeManifestHash(body),expected=body+"ManifestHash="+fh+"\n",fn=S2B_StopD2024_FreezeFile();if(FileIsExist(fn,FILE_COMMON)){string old=S2B_StopD2024_ReadCommonText(fn);if(old!=expected){Print("STOP_D2024_FREEZE|BLOCKED|Reason=EXISTING_MANIFEST_MISMATCH");return;}Print("STOP_D2024_FREEZE|PASS|Status=ALREADY_IDENTICAL");}else{int h=FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,fn),FILE_WRITE|FILE_TXT|FILE_COMMON);if(h==INVALID_HANDLE){Print("STOP_D2024_FREEZE|BLOCKED|Reason=MANIFEST_WRITE_FAILED");return;}FileWriteString(h,expected);FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));}
    Print("STOP_D2024_FREEZE_MANIFEST|",fn,"|ManifestHash=",fh);Print("STOP_D2024_FREEZE_SUMMARY|Status=LOCKED_BEFORE_HOLDOUT|ModelHash=",S2B_STOP_D2024_LOCKED_MODEL_HASH,"|NormalizationHash=",S2B_STOP_D2024_LOCKED_NORM_HASH,"|Cutoff=",DoubleToString(S2B_STOP_D2024_LOCKED_CUTOFF,12),"|Holdout=NOT_ACCESSED");
 }
 bool S2B_StopD2024_HoldoutPF(double gp,double gl,double &pf,int &pf_defined)
@@ -36903,11 +37118,11 @@ void S2B_StopD2024_RunHoldoutOnce()
 {
    Print("STOP_D2024_HOLDOUT_RUN_MODE|ONE_SHOT_EVALUATION_ONLY");Print("STOP_D2024_HOLDOUT_LOCK|NO_REFIT|NO_NORMALIZATION_CHANGE|NO_THRESHOLD_CHANGE|NO_TIE_CHANGE");string why="",manifest_hash="";SStage2B_ModelParams m;S2B_StopD2024_LoadFrozenModel(m);if(!S2B_StopD2024_FrozenModelGuard(m,why)){Print("STOP_D2024_HOLDOUT|BLOCKED|Reason=FROZEN_MODEL_MISMATCH|Fields=",why);return;}if(!S2B_StopD2024_VerifyFreezeManifest(m,manifest_hash,why)){Print("STOP_D2024_HOLDOUT|BLOCKED|Reason=",why);return;}string marker=S2B_StopD2024_HoldoutMarkerFile();if(FileIsExist(marker,FILE_COMMON)){Print("STOP_D2024_HOLDOUT|BLOCKED|Reason=ONE_SHOT_ALREADY_CONSUMED|Marker=",marker);return;}if(g_s2b_stop_d2024_holdout_guard.tripped){Print("STOP_D2024_HOLDOUT|BLOCKED|Reason=HOLDOUT_WINDOW_GUARD_TRIPPED");return;}
    datetime h0=StringToTime("2024.01.01"),h1=StringToTime("2027.01.01");int rows[];ArrayResize(rows,g_risklab_count);int n=0,y24=0,y25=0,y26=0;for(int i=0;i<g_risklab_count;i++){SRiskLabRecord r=g_risklab_records[i];if(r.entry_time<h0||r.entry_time>=h1){Print("STOP_D2024_HOLDOUT|BLOCKED|Reason=ROW_OUTSIDE_HOLDOUT|Time=",TimeToString(r.entry_time,TIME_DATE));return;}bool ok=(r.max_step_reached>=1&&r.max_step_reached<=5&&StringLen(r.final_event)>0);for(int k=0;k<m.n_features&&ok;k++){double v=0.0;if(!S2B_GetFeatureValue(i,m.feature_idx[k],v))ok=false;}if(!ok)continue;rows[n++]=i;MqlDateTime dt;TimeToStruct(r.entry_time,dt);if(dt.year==2024)y24++;else if(dt.year==2025)y25++;else if(dt.year==2026)y26++;}ArrayResize(rows,n);if(n<=0||y24<=0||y25<=0||y26<=0){Print("STOP_D2024_HOLDOUT|BLOCKED|Reason=INCOMPLETE_2024_2026_COVERAGE|N=",n,"|Y2024=",y24,"|Y2025=",y25,"|Y2026=",y26);return;}
-   int mk=FileOpen(marker,FILE_WRITE|FILE_TXT|FILE_COMMON);if(mk==INVALID_HANDLE){Print("STOP_D2024_HOLDOUT|BLOCKED|Reason=ONE_SHOT_MARKER_CREATE_FAILED");return;}FileWriteString(mk,"State=STARTED\nManifestHash="+manifest_hash+"\nModelHash="+S2B_STOP_D2024_LOCKED_MODEL_HASH+"\n");FileClose(mk);
+   int mk=FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,marker),FILE_WRITE|FILE_TXT|FILE_COMMON);if(mk==INVALID_HANDLE){Print("STOP_D2024_HOLDOUT|BLOCKED|Reason=ONE_SHOT_MARKER_CREATE_FAILED");return;}FileWriteString(mk,"State=STARTED\nManifestHash="+manifest_hash+"\nModelHash="+S2B_STOP_D2024_LOCKED_MODEL_HASH+"\n");FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,mk));
    int stops=0,rejected=0,stop_cap=0,s4=0,s4_lost=0,tg=0,tg_lost=0,accepted=0;double pnl_before=0.0,pnl_after=0.0,gp_b=0.0,gl_b=0.0,gp_a=0.0,gl_a=0.0;
    for(int j=0;j<n;j++){int ri=rows[j];SRiskLabRecord rr=g_risklab_records[ri];double z=m.intercept;for(int k=0;k<m.n_features;k++){double v=0.0;S2B_GetFeatureValue(ri,m.feature_idx[k],v);z+=m.weights[k]*((v-m.feat_mean[k])/m.feat_std[k]);}double score=S2B_Sigmoid(z);bool reject=(score>=S2B_STOP_D2024_LOCKED_CUTOFF);pnl_before+=rr.pnl;if(rr.pnl>0)gp_b+=rr.pnl;else if(rr.pnl<0)gl_b+=-rr.pnl;if(rr.stop_flag)stops++;if(rr.hit_step4_plus)s4++;if(rr.target_flag)tg++;if(reject){rejected++;if(rr.stop_flag)stop_cap++;if(rr.hit_step4_plus)s4_lost++;if(rr.target_flag)tg_lost++;}else{accepted++;pnl_after+=rr.pnl;if(rr.pnl>0)gp_a+=rr.pnl;else if(rr.pnl<0)gl_a+=-rr.pnl;}}
    double stop_pct=stops>0?100.0*stop_cap/stops:0.0,s4_pct=s4>0?100.0*s4_lost/s4:0.0,tg_pct=tg>0?100.0*tg_lost/tg:0.0,exp_b=n>0?pnl_before/n:0.0,exp_a=accepted>0?pnl_after/accepted:0.0,pf_b=0.0,pf_a=0.0;int pfd_b=0,pfd_a=0;S2B_StopD2024_HoldoutPF(gp_b,gl_b,pf_b,pfd_b);S2B_StopD2024_HoldoutPF(gp_a,gl_a,pf_a,pfd_a);
-   string fn="Stage2B_Stop_D2024_HoldoutResult_"+_Symbol+".txt";string out="STOPFLAG D2024 ONE-SHOT HOLDOUT RESULT\nHoldoutVersion="+S2B_STOP_D2024_HOLDOUT_VERSION+"\nManifestHash="+manifest_hash+"\nCycleId="+S2B_STOP_D2024_CYCLE_ID+"\nCandidateHash="+S2B_STOP_D2024_EXPECT_CANDIDATE_HASH+"\nNormalizationHash="+S2B_STOP_D2024_LOCKED_NORM_HASH+"\nModelHash="+S2B_STOP_D2024_LOCKED_MODEL_HASH+"\nNumericCutoff="+DoubleToString(S2B_STOP_D2024_LOCKED_CUTOFF,12)+"\nTiePolicy="+S2B_STOP_D2024_TIE_POLICY+"\nWindow=[2024.01.01,2027.01.01)\nTrades="+IntegerToString(n)+"\nStops="+IntegerToString(stops)+"\nRejected="+IntegerToString(rejected)+"\nAccepted="+IntegerToString(accepted)+"\nRejectionRatePct="+DoubleToString(100.0*rejected/n,8)+"\nStopCapturedN="+IntegerToString(stop_cap)+"\nStopCapturePct="+DoubleToString(stop_pct,8)+"\nStep4PlusTotal="+IntegerToString(s4)+"\nStep4PlusLostN="+IntegerToString(s4_lost)+"\nStep4PlusLostPct="+DoubleToString(s4_pct,8)+"\nTargetTotal="+IntegerToString(tg)+"\nTargetLostN="+IntegerToString(tg_lost)+"\nTargetLostPct="+DoubleToString(tg_pct,8)+"\nPnLBefore="+DoubleToString(pnl_before,8)+"\nPnLAfter="+DoubleToString(pnl_after,8)+"\nExpectancyBefore="+DoubleToString(exp_b,8)+"\nExpectancyAfter="+DoubleToString(exp_a,8)+"\nPFBefore="+DoubleToString(pf_b,8)+"\nPFBeforeDefined="+IntegerToString(pfd_b)+"\nPFAfter="+DoubleToString(pf_a,8)+"\nPFAfterDefined="+IntegerToString(pfd_a)+"\nEvaluationOnly=YES\nModelChanged=NO\nThresholdChanged=NO\nTiePolicyChanged=NO\nWinnerConfirmation=BLOCKED\nDeploymentFrozenExport=BLOCKED\nStage2C=BLOCKED\nStage2D=BLOCKED\n";string rh=S2B_HashToString(S2B_HashString32("HOLDOUT_RESULT|"+out));out+="HoldoutResultHash="+rh+"\n";int h=FileOpen(fn,FILE_WRITE|FILE_TXT|FILE_COMMON);if(h==INVALID_HANDLE){Print("STOP_D2024_HOLDOUT|FAIL|Reason=RESULT_WRITE_FAILED|ONE_SHOT_CONSUMED=YES");return;}FileWriteString(h,out);FileClose(h);mk=FileOpen(marker,FILE_WRITE|FILE_TXT|FILE_COMMON);if(mk!=INVALID_HANDLE){FileWriteString(mk,"State=COMPLETED\nManifestHash="+manifest_hash+"\nHoldoutResultHash="+rh+"\n");FileClose(mk);}Print("STOP_D2024_HOLDOUT_REPORT|",fn,"|ResultHash=",rh);Print("STOP_D2024_HOLDOUT_SUMMARY|Trades=",n,"|Stops=",stops,"|Rejected=",rejected,"|StopCapturePct=",DoubleToString(stop_pct,8),"|Step4LostPct=",DoubleToString(s4_pct,8),"|TargetLostPct=",DoubleToString(tg_pct,8),"|ExpBefore=",DoubleToString(exp_b,8),"|ExpAfter=",DoubleToString(exp_a,8),"|PFBefore=",DoubleToString(pf_b,8),"|PFAfter=",DoubleToString(pf_a,8),"|OneShot=CONSUMED");
+   string fn="Stage2B_Stop_D2024_HoldoutResult_"+_Symbol+".txt";string out="STOPFLAG D2024 ONE-SHOT HOLDOUT RESULT\nHoldoutVersion="+S2B_STOP_D2024_HOLDOUT_VERSION+"\nManifestHash="+manifest_hash+"\nCycleId="+S2B_STOP_D2024_CYCLE_ID+"\nCandidateHash="+S2B_STOP_D2024_EXPECT_CANDIDATE_HASH+"\nNormalizationHash="+S2B_STOP_D2024_LOCKED_NORM_HASH+"\nModelHash="+S2B_STOP_D2024_LOCKED_MODEL_HASH+"\nNumericCutoff="+DoubleToString(S2B_STOP_D2024_LOCKED_CUTOFF,12)+"\nTiePolicy="+S2B_STOP_D2024_TIE_POLICY+"\nWindow=[2024.01.01,2027.01.01)\nTrades="+IntegerToString(n)+"\nStops="+IntegerToString(stops)+"\nRejected="+IntegerToString(rejected)+"\nAccepted="+IntegerToString(accepted)+"\nRejectionRatePct="+DoubleToString(100.0*rejected/n,8)+"\nStopCapturedN="+IntegerToString(stop_cap)+"\nStopCapturePct="+DoubleToString(stop_pct,8)+"\nStep4PlusTotal="+IntegerToString(s4)+"\nStep4PlusLostN="+IntegerToString(s4_lost)+"\nStep4PlusLostPct="+DoubleToString(s4_pct,8)+"\nTargetTotal="+IntegerToString(tg)+"\nTargetLostN="+IntegerToString(tg_lost)+"\nTargetLostPct="+DoubleToString(tg_pct,8)+"\nPnLBefore="+DoubleToString(pnl_before,8)+"\nPnLAfter="+DoubleToString(pnl_after,8)+"\nExpectancyBefore="+DoubleToString(exp_b,8)+"\nExpectancyAfter="+DoubleToString(exp_a,8)+"\nPFBefore="+DoubleToString(pf_b,8)+"\nPFBeforeDefined="+IntegerToString(pfd_b)+"\nPFAfter="+DoubleToString(pf_a,8)+"\nPFAfterDefined="+IntegerToString(pfd_a)+"\nEvaluationOnly=YES\nModelChanged=NO\nThresholdChanged=NO\nTiePolicyChanged=NO\nWinnerConfirmation=BLOCKED\nDeploymentFrozenExport=BLOCKED\nStage2C=BLOCKED\nStage2D=BLOCKED\n";string rh=S2B_HashToString(S2B_HashString32("HOLDOUT_RESULT|"+out));out+="HoldoutResultHash="+rh+"\n";int h=FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,fn),FILE_WRITE|FILE_TXT|FILE_COMMON);if(h==INVALID_HANDLE){Print("STOP_D2024_HOLDOUT|FAIL|Reason=RESULT_WRITE_FAILED|ONE_SHOT_CONSUMED=YES");return;}FileWriteString(h,out);FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));mk=FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,marker),FILE_WRITE|FILE_TXT|FILE_COMMON);if(mk!=INVALID_HANDLE){FileWriteString(mk,"State=COMPLETED\nManifestHash="+manifest_hash+"\nHoldoutResultHash="+rh+"\n");FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,mk));}Print("STOP_D2024_HOLDOUT_REPORT|",fn,"|ResultHash=",rh);Print("STOP_D2024_HOLDOUT_SUMMARY|Trades=",n,"|Stops=",stops,"|Rejected=",rejected,"|StopCapturePct=",DoubleToString(stop_pct,8),"|Step4LostPct=",DoubleToString(s4_pct,8),"|TargetLostPct=",DoubleToString(tg_pct,8),"|ExpBefore=",DoubleToString(exp_b,8),"|ExpAfter=",DoubleToString(exp_a,8),"|PFBefore=",DoubleToString(pf_b,8),"|PFAfter=",DoubleToString(pf_a,8),"|OneShot=CONSUMED");
 }
 // ================================================================
 // STOPFLAG FULL FEATURE UNIVERSE — INDEPENDENT DISCOVERY CYCLE
@@ -37816,7 +38031,7 @@ bool S2B_FU_PABars(datetime et,MqlRates &r1,MqlRates &r2,int &b1_out)
    if(b<0) return false;
    int b1=b+1;
    MqlRates rr[];
-   if(CopyRates(_Symbol,S2B_FU_PA_TF,b1,2,rr)!=2) return false;
+   if(CopyRates(FAMPerfString(FAM_PO_COPY_RATES,_Symbol),S2B_FU_PA_TF,b1,2,rr)!=2) return false;
    r2=rr[0];
    r1=rr[1];
    if(r1.time>=et || r2.time>=r1.time) return false;
@@ -37840,7 +38055,7 @@ bool S2B_FU_DailyVwap(int b1,double &vwap_now,double &vwap_lag,int &lag_ok,int &
    if(count<S2B_FU_PA_VWAP_MIN_BARS) return false;
    if(count>S2B_FU_PA_VWAP_MAX_BARS) return false;
    MqlRates rr[];
-   if(CopyRates(_Symbol,S2B_FU_PA_TF,b1,count,rr)!=count) return false;
+   if(CopyRates(FAMPerfString(FAM_PO_COPY_RATES,_Symbol),S2B_FU_PA_TF,b1,count,rr)!=count) return false;
    double pv=0.0,vv=0.0,pv_lag=0.0,vv_lag=0.0;
    int used=0;
    for(int i=0;i<count;i++)
@@ -39228,7 +39443,7 @@ void S2B_FU_RunTreeImportance()
 void S2B_FU_ExportProtocol()
 {
    string fn=S2B_FU_File("Protocol")+".txt";
-   int h=FileOpen(fn,FILE_WRITE|FILE_TXT|FILE_COMMON);
+   int h=FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,fn),FILE_WRITE|FILE_TXT|FILE_COMMON);
    if(h==INVALID_HANDLE) return;
    FileWriteString(h,"STOPFLAG FULL FEATURE UNIVERSE - DISCOVERY PROTOCOL\n");
    FileWriteString(h,"CycleId="+string(S2B_FU_CYCLE_ID)+"\n");
@@ -39292,35 +39507,35 @@ void S2B_FU_ExportProtocol()
                      "\nFoldHash="+g_fu_proto.fold_hash+"\nRowPolicyHash="+g_fu_proto.row_policy_hash+
                      "\nTargetHash="+g_fu_proto.target_hash+"\nProtocolHash="+g_fu_proto.protocol_hash+
                      "\nContextHash="+g_fu_proto.context_hash+"\n");
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    Print("FU_EXPORT|",fn);
 }
 void S2B_FU_ExportCoverage()
 {
    string fn=S2B_FU_File("FeatureCoverage")+".csv";
-   int h=FileOpen(fn,FILE_WRITE|FILE_CSV|FILE_COMMON,",");
+   int h=FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,fn),FILE_WRITE|FILE_CSV|FILE_COMMON,",");
    if(h==INVALID_HANDLE) return;
-   FileWrite(h,"feature_index","feature","group","timeframe","kind","valid_rows","total_rows",
+   FileWrite(FAMPerfInt(FAM_PO_FILE_WRITE,h),"feature_index","feature","group","timeframe","kind","valid_rows","total_rows",
                "coverage_pct","valid_positives","valid_negatives","prevalence","usable");
    for(int i=0;i<g_fu_uni_count;i++)
    {
       int f=g_fu_uni[i].fi;
-      FileWrite(h,IntegerToString(f),g_fu_feat[f].name,g_fu_feat[f].group,g_fu_feat[f].tf_name,
+      FileWrite(FAMPerfInt(FAM_PO_FILE_WRITE,h),IntegerToString(f),g_fu_feat[f].name,g_fu_feat[f].group,g_fu_feat[f].tf_name,
                 IntegerToString(g_fu_feat[f].kind),
                 IntegerToString(g_fu_uni[i].n_valid),IntegerToString(g_fu_row_count),
                 DoubleToString(g_fu_uni[i].coverage_pct,4),
                 IntegerToString(g_fu_uni[i].pos_valid),IntegerToString(g_fu_uni[i].neg_valid),
                 DoubleToString(g_fu_uni[i].prevalence,6),IntegerToString(g_fu_uni[i].usable));
    }
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    Print("FU_EXPORT|",fn);
 }
 void S2B_FU_ExportUnivariate()
 {
    string fn=S2B_FU_File("Univariate")+".csv";
-   int h=FileOpen(fn,FILE_WRITE|FILE_CSV|FILE_COMMON,",");
+   int h=FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,fn),FILE_WRITE|FILE_CSV|FILE_COMMON,",");
    if(h==INVALID_HANDLE) return;
-   FileWrite(h,"feature_index","feature","group","timeframe","coverage_pct","n_valid","pos_valid",
+   FileWrite(FAMPerfInt(FAM_PO_FILE_WRITE,h),"feature_index","feature","group","timeframe","coverage_pct","n_valid","pos_valid",
                "neg_valid","prevalence","mean_pos","mean_neg","std_pos","std_neg","cohens_d",
                "auc","auc_abs_dev","mw_u","mw_z","mw_p","usable",
                "bh_rank","fdr_q_value","fdr_pass","fdr_class","effect_size_class",
@@ -39329,7 +39544,7 @@ void S2B_FU_ExportUnivariate()
    for(int i=0;i<g_fu_uni_count;i++)
    {
       int f=g_fu_uni[i].fi;
-      FileWrite(h,IntegerToString(f),g_fu_feat[f].name,g_fu_feat[f].group,g_fu_feat[f].tf_name,
+      FileWrite(FAMPerfInt(FAM_PO_FILE_WRITE,h),IntegerToString(f),g_fu_feat[f].name,g_fu_feat[f].group,g_fu_feat[f].tf_name,
                 DoubleToString(g_fu_uni[i].coverage_pct,4),IntegerToString(g_fu_uni[i].n_valid),
                 IntegerToString(g_fu_uni[i].pos_valid),IntegerToString(g_fu_uni[i].neg_valid),
                 DoubleToString(g_fu_uni[i].prevalence,6),
@@ -39350,15 +39565,15 @@ void S2B_FU_ExportUnivariate()
                 IntegerToString(g_fu_uni[i].fold_dir_consistent),
                 IntegerToString(g_fu_uni[i].fold_reversal_flag));
    }
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    Print("FU_EXPORT|",fn);
 }
 void S2B_FU_ExportRedundancy()
 {
    string fn=S2B_FU_File("Redundancy")+".csv";
-   int h=FileOpen(fn,FILE_WRITE|FILE_CSV|FILE_COMMON,",");
+   int h=FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,fn),FILE_WRITE|FILE_CSV|FILE_COMMON,",");
    if(h==INVALID_HANDLE) return;
-   FileWrite(h,"rank","feature_index","feature","group","timeframe","auc","auc_abs_dev",
+   FileWrite(FAMPerfInt(FAM_PO_FILE_WRITE,h),"rank","feature_index","feature","group","timeframe","auc","auc_abs_dev",
                "status","kept_by_feature","abs_pearson_r");
    for(int i=0;i<g_fu_filt_count;i++)
    {
@@ -39371,19 +39586,19 @@ void S2B_FU_ExportRedundancy()
       else if(g_fu_red_status[i]==3) status="DROPPED_CAP";
       string parent="NONE";
       if(g_fu_red_parent[i]>=0) parent=g_fu_feat[g_fu_red_parent[i]].name;
-      FileWrite(h,IntegerToString(i+1),IntegerToString(f),g_fu_feat[f].name,g_fu_feat[f].group,
+      FileWrite(FAMPerfInt(FAM_PO_FILE_WRITE,h),IntegerToString(i+1),IntegerToString(f),g_fu_feat[f].name,g_fu_feat[f].group,
                 g_fu_feat[f].tf_name,DoubleToString(auc,6),DoubleToString(dev,6),
                 status,parent,DoubleToString(g_fu_red_absr[i],6));
    }
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    Print("FU_EXPORT|",fn);
 }
 void S2B_FU_ExportPermImportance()
 {
    string fn=S2B_FU_File("PermImportance")+".csv";
-   int h=FileOpen(fn,FILE_WRITE|FILE_CSV|FILE_COMMON,",");
+   int h=FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,fn),FILE_WRITE|FILE_CSV|FILE_COMMON,",");
    if(h==INVALID_HANDLE) return;
-   FileWrite(h,"feature_index","feature","group","timeframe","in_filtered","in_reduced",
+   FileWrite(FAMPerfInt(FAM_PO_FILE_WRITE,h),"feature_index","feature","group","timeframe","in_filtered","in_reduced",
                "logit_perm_auc_drop","rf_perm_auc_drop","gb_perm_auc_drop",
                "rf_gain","gb_gain","univariate_auc","coverage_pct");
    for(int i=0;i<g_fu_filt_count;i++)
@@ -39394,21 +39609,21 @@ void S2B_FU_ExportPermImportance()
       double auc=0.5,cov=0.0;
       for(int u=0;u<g_fu_uni_count;u++)
          if(g_fu_uni[u].fi==f){ auc=g_fu_uni[u].auc; cov=g_fu_uni[u].coverage_pct; break; }
-      FileWrite(h,IntegerToString(f),g_fu_feat[f].name,g_fu_feat[f].group,g_fu_feat[f].tf_name,
+      FileWrite(FAMPerfInt(FAM_PO_FILE_WRITE,h),IntegerToString(f),g_fu_feat[f].name,g_fu_feat[f].group,g_fu_feat[f].tf_name,
                 "1",IntegerToString(inred),
                 DoubleToString(g_fu_imp_logit[f],8),DoubleToString(g_fu_imp_rf_perm[f],8),
                 DoubleToString(g_fu_imp_gb_perm[f],8),DoubleToString(g_fu_imp_rf_gain[f],8),
                 DoubleToString(g_fu_imp_gb_gain[f],8),DoubleToString(auc,6),DoubleToString(cov,4));
    }
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    Print("FU_EXPORT|",fn);
 }
 void S2B_FU_ExportTimeframeImportance()
 {
    string fn=S2B_FU_File("TimeframeImportance")+".csv";
-   int h=FileOpen(fn,FILE_WRITE|FILE_CSV|FILE_COMMON,",");
+   int h=FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,fn),FILE_WRITE|FILE_CSV|FILE_COMMON,",");
    if(h==INVALID_HANDLE) return;
-   FileWrite(h,"timeframe","features_total","features_usable","features_filtered","features_reduced",
+   FileWrite(FAMPerfInt(FAM_PO_FILE_WRITE,h),"timeframe","features_total","features_usable","features_filtered","features_reduced",
                "mean_auc_abs_dev","max_auc_abs_dev","best_feature","sum_logit_perm","sum_rf_perm",
                "sum_gb_perm","sum_rf_gain","sum_gb_gain");
    string tfs[8];
@@ -39447,18 +39662,18 @@ void S2B_FU_ExportTimeframeImportance()
          grf+=g_fu_imp_rf_gain[f];
          ggb+=g_fu_imp_gb_gain[f];
       }
-      FileWrite(h,tfs[t],IntegerToString(tot),IntegerToString(usable),IntegerToString(filt),
+      FileWrite(FAMPerfInt(FAM_PO_FILE_WRITE,h),tfs[t],IntegerToString(tot),IntegerToString(usable),IntegerToString(filt),
                 IntegerToString(red),DoubleToString((usable>0?sumdev/usable:0.0),6),
                 DoubleToString(maxdev,6),best,DoubleToString(sl,8),DoubleToString(sr,8),
                 DoubleToString(sg,8),DoubleToString(grf,8),DoubleToString(ggb,8));
    }
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    Print("FU_EXPORT|",fn);
 }
 void S2B_FU_ExportModelSummary()
 {
    string fn=S2B_FU_File("ModelSummary")+".txt";
-   int h=FileOpen(fn,FILE_WRITE|FILE_TXT|FILE_COMMON);
+   int h=FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,fn),FILE_WRITE|FILE_TXT|FILE_COMMON);
    if(h==INVALID_HANDLE) return;
    FileWriteString(h,"STOPFLAG FULL FEATURE UNIVERSE - DISCOVERY MODEL SUMMARY\n");
    FileWriteString(h,"CycleId="+string(S2B_FU_CYCLE_ID)+"\nProtocolHash="+g_fu_proto.protocol_hash+
@@ -39488,7 +39703,7 @@ void S2B_FU_ExportModelSummary()
    FileWriteString(h,"PermutationImportance=EXPLORATORY_ONLY\nManualScoringSystem=NOT_CREATED\n");
    FileWriteString(h,"PostRunFeatureRedefinition=FORBIDDEN_REQUIRES_NEW_CYCLE_AND_NEW_HASHES\n");
    FileWriteString(h,"Interpretation=DISCOVERY_ONLY_NO_DEPLOYABLE_ARTIFACT\n");
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    Print("FU_EXPORT|",fn);
 }
 // ---------------------------------------------------------------------------
@@ -39856,7 +40071,7 @@ void S2C_ExportStep4ScorePolicy()
    }
    Print("=== Stage 2C Path Risk Policy Export START ===");
    string fn = "Stage2C_PathRiskPolicy_" + _Symbol + ".txt";
-   int h = FileOpen(fn, FILE_WRITE | FILE_TXT | FILE_COMMON);
+   int h = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,fn), FILE_WRITE | FILE_TXT | FILE_COMMON);
    if(h == INVALID_HANDLE)
    {
       Print("ERROR: Cannot create Stage2C path risk policy file.");
@@ -39997,7 +40212,7 @@ void S2C_ExportStep4ScorePolicy()
    FileWriteString(h, "  Next Step        : Stage 2C.2 (Decision Fusion Layer)\n");
    FileWriteString(h, "\n" + line);
    FileFlush(h);
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    Print("Stage2C Path Risk Policy: ", fn);
 }
 // ================================================================
@@ -40041,7 +40256,7 @@ void S2C_ExportScoreCSV()
       FileWriteString(hc, row + "\r\n");
    }
    FileFlush(hc);
-   FileClose(hc);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,hc));
    Print("Stage2C Path Risk Scores CSV: ", fn);
 }
 // ================================================================
@@ -40221,7 +40436,7 @@ void S2C_ExportFusionPolicyReport()
    if(!g_s2b_compact_winner.trained) return;
    Print("=== Fusion Policy Report START ===");
    string fn = "Stage2C_FusionPolicy_" + _Symbol + ".txt";
-   int h = FileOpen(fn, FILE_WRITE | FILE_TXT | FILE_COMMON);
+   int h = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,fn), FILE_WRITE | FILE_TXT | FILE_COMMON);
    if(h == INVALID_HANDLE)
    {
       Print("ERROR: Cannot create Fusion Policy report.");
@@ -40375,7 +40590,7 @@ void S2C_ExportFusionPolicyReport()
    FileWriteString(h, "  Next: EA integration (S2C_ApplyOverlay in FireSignal)\n");
    FileWriteString(h, "\n" + line);
    FileFlush(h);
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    Print("Stage2C Fusion Policy: ", fn);
    Print("=== Fusion Policy Report DONE ===");
 }
@@ -40617,7 +40832,7 @@ void S2C_ExportPolicySensitivityReport()
    double oos_avg_pnl     = (scoreable_oos > 0 ? oos_pnl_sum / scoreable_oos : 0.0);
    double oos_avg_dd      = (scoreable_oos > 0 ? oos_dd_sum  / scoreable_oos : 0.0);
    string fn = "Stage2C_PolicySensitivity_" + _Symbol + ".txt";
-   int h = FileOpen(fn, FILE_WRITE | FILE_TXT | FILE_COMMON);
+   int h = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,fn), FILE_WRITE | FILE_TXT | FILE_COMMON);
    if(h == INVALID_HANDLE)
    {
       Print("ERROR: Cannot create Stage2C policy sensitivity report.");
@@ -40812,7 +41027,7 @@ void S2C_ExportPolicySensitivityReport()
    FileWriteString(h, "  ENTER_WITH_CAUTION should remain audit-only until validated on future data.\n");
    FileWriteString(h, "\n" + line);
    FileFlush(h);
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    Print("Stage2C Policy Sensitivity Report: ", fn,
          " | Coverage=", DoubleToString(oos_total > 0 ? scoreable_oos * 100.0 / oos_total : 0.0, 1), "%");
    Print("=== Stage 2C.2b Policy Sensitivity DONE ===");
@@ -40918,7 +41133,7 @@ void S2C_ExportPassiveIntegrationReport()
       audit_states[s].Finalize();
    }
    string fn = "Stage2C_PassiveIntegration_" + _Symbol + ".txt";
-   int h = FileOpen(fn, FILE_WRITE | FILE_TXT | FILE_COMMON);
+   int h = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,fn), FILE_WRITE | FILE_TXT | FILE_COMMON);
    if(h == INVALID_HANDLE)
    {
       Print("ERROR: Cannot create passive integration report.");
@@ -41007,7 +41222,7 @@ void S2C_ExportPassiveIntegrationReport()
    FileWriteString(h, "  Next Step               : Collect forward evidence before activation\n");
    FileWriteString(h, "\n" + line);
    FileFlush(h);
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    Print("Stage2C Passive Integration Report: ", fn,
          " | Coverage=", DoubleToString(oos_total > 0 ? scoreable_oos * 100.0 / oos_total : 0.0, 1), "%");
    Print("=== Stage 2C.3 Passive Integration Report DONE ===");
@@ -41064,7 +41279,7 @@ void S2C_ExportPassiveIntegrationCSV()
       FileWriteString(hc, row + "\r\n");
    }
    FileFlush(hc);
-   FileClose(hc);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,hc));
    Print("Stage2C Passive Integration CSV: ", fn);
 }
 // ================================================================
@@ -41159,7 +41374,7 @@ void S2D_WriteForwardRecord(int setup_id,
    row += EscapeCSV(final_event);
    FileWriteString(h, row + "\r\n");
    FileFlush(h);
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
 }
 void S2D_CollectForwardRecord(int setup_idx,
                               double realized_pnl,
@@ -41258,7 +41473,7 @@ int S2D_LoadForwardData(S2D_ForwardRecord &records[])
       Print("S2D_LoadForwardData: File not found: ", fn);
       return 0;
    }
-   int h = FileOpen(fn, FILE_READ | FILE_TXT | FILE_SHARE_READ | FILE_COMMON);
+   int h = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,fn), FILE_READ | FILE_TXT | FILE_SHARE_READ | FILE_COMMON);
    if(h == INVALID_HANDLE)
    {
       Print("S2D_LoadForwardData: Cannot open file: ", fn);
@@ -41310,7 +41525,7 @@ int S2D_LoadForwardData(S2D_ForwardRecord &records[])
       records[cnt].final_event = fevt;
       cnt++;
    }
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    Print("S2D_LoadForwardData: loaded ", cnt,
          " rows | wanted_type=", wanted_type,
          " | mode=", S2D_ModeName());
@@ -41381,7 +41596,7 @@ void S2D_BuildForwardCollectorFromCurrentRun()
       written++;
    }
    FileFlush(h);
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    g_s2d_header_written = true;
    Print("S2D forward collector built from current run: ", fn,
          " | Rows=", written,
@@ -41397,7 +41612,7 @@ void S2D_RunForwardValidation()
    S2D_ForwardRecord fwd[];
    int n_fwd = S2D_LoadForwardData(fwd);
    string fn = "Stage2D_ForwardValidation_" + _Symbol + ".txt";
-   int h = FileOpen(fn, FILE_WRITE | FILE_TXT | FILE_COMMON);
+   int h = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,fn), FILE_WRITE | FILE_TXT | FILE_COMMON);
    if(h == INVALID_HANDLE)
    {
       Print("S2D_RunForwardValidation: Cannot create report.");
@@ -41419,7 +41634,7 @@ void S2D_RunForwardValidation()
       FileWriteString(h, "  Recommendation: continue collecting forward data.\n");
       FileWriteString(h, "\n" + line);
       FileFlush(h);
-      FileClose(h);
+      FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
       Print("S2D: Insufficient forward data (", n_fwd, "). Need >= 50.");
       return;
    }
@@ -41588,7 +41803,7 @@ void S2D_RunForwardValidation()
    FileWriteString(h, "\n  OVERALL: " + (all_passed ? "READY FOR ACTIVATION" : "NOT YET READY") + "\n");
    FileWriteString(h, "\n" + line);
    FileFlush(h);
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    ArrayFree(fwd);
    Print("Stage2D Forward Validation: ", fn,
          " | N=", n_fwd,
@@ -41760,7 +41975,7 @@ bool S2D_ExportFrozenWinnerParams()
    if(!g_s2b_compact_winner.trained) return false;
    string fn = S2D_FrozenWinnerFile();
    if(FileIsExist(fn, FILE_COMMON)) FileDelete(fn, FILE_COMMON);
-   int h = FileOpen(fn, FILE_WRITE | FILE_TXT | FILE_COMMON);
+   int h = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,fn), FILE_WRITE | FILE_TXT | FILE_COMMON);
    if(h == INVALID_HANDLE) return false;
    FileWriteString(h, "MODEL_NAME=" + g_s2b_compact_winner.model_name + "\n");
    FileWriteString(h, "TARGET_NAME=" + g_s2b_compact_winner.target_name + "\n");
@@ -41779,14 +41994,14 @@ bool S2D_ExportFrozenWinnerParams()
    }
    FileWriteString(h, "HASH=" + S2D_BuildWinnerSignature() + "\n");
    FileFlush(h);
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    return true;
 }
 bool S2D_ExportFrozenBandConfig()
 {
    string fn = S2D_FrozenBandFile();
    if(FileIsExist(fn, FILE_COMMON)) FileDelete(fn, FILE_COMMON);
-   int h = FileOpen(fn, FILE_WRITE | FILE_TXT | FILE_COMMON);
+   int h = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,fn), FILE_WRITE | FILE_TXT | FILE_COMMON);
    if(h == INVALID_HANDLE) return false;
    FileWriteString(h, "Q20=" + DoubleToString(g_s2c_band_boundaries[0], 10) + "\n");
    FileWriteString(h, "Q40=" + DoubleToString(g_s2c_band_boundaries[1], 10) + "\n");
@@ -41794,27 +42009,27 @@ bool S2D_ExportFrozenBandConfig()
    FileWriteString(h, "Q80=" + DoubleToString(g_s2c_band_boundaries[3], 10) + "\n");
    FileWriteString(h, "HASH=" + S2D_BuildWinnerSignature() + "\n");
    FileFlush(h);
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    return true;
 }
 bool S2D_ExportFrozenPolicyConfig()
 {
    string fn = S2D_FrozenPolicyFile();
    if(FileIsExist(fn, FILE_COMMON)) FileDelete(fn, FILE_COMMON);
-   int h = FileOpen(fn, FILE_WRITE | FILE_TXT | FILE_COMMON);
+   int h = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,fn), FILE_WRITE | FILE_TXT | FILE_COMMON);
    if(h == INVALID_HANDLE) return false;
    FileWriteString(h, "EXECUTION_POLICY=" + g_s2d_exec_policy_name + "\n");
    FileWriteString(h, "AUDIT_POLICY=" + g_s2d_audit_policy_name + "\n");
    FileWriteString(h, "HASH=" + S2D_BuildWinnerSignature() + "\n");
    FileFlush(h);
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    return true;
 }
 bool S2D_ExportFrozenManifest()
 {
    string fn = S2D_FrozenManifestFile();
    if(FileIsExist(fn, FILE_COMMON)) FileDelete(fn, FILE_COMMON);
-   int h = FileOpen(fn, FILE_WRITE | FILE_TXT | FILE_COMMON);
+   int h = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,fn), FILE_WRITE | FILE_TXT | FILE_COMMON);
    if(h == INVALID_HANDLE) return false;
    datetime tmin = 0, tmax = 0;
    if(g_risklab_count > 0)
@@ -41837,7 +42052,7 @@ bool S2D_ExportFrozenManifest()
    FileWriteString(h, "RISKLAB_COUNT=" + IntegerToString(g_risklab_count) + "\n");
    FileWriteString(h, "MODEL_HASH=" + hash + "\n");
    FileFlush(h);
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    return true;
 }
 bool S2D_ExportFrozenPackage()
@@ -41879,7 +42094,7 @@ bool S2D_LoadFrozenWinnerParams()
 {
    string fn = S2D_FrozenWinnerFile();
    if(!FileIsExist(fn, FILE_COMMON)) return false;
-   int h = FileOpen(fn, FILE_READ | FILE_TXT | FILE_COMMON);
+   int h = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,fn), FILE_READ | FILE_TXT | FILE_COMMON);
    if(h == INVALID_HANDLE) return false;
    g_s2b_compact_winner.Reset();
    string key, val;
@@ -41910,7 +42125,7 @@ bool S2D_LoadFrozenWinnerParams()
          }
       }
    }
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    if(g_s2b_compact_winner.n_features <= 0)
       return false;
    g_s2b_compact_winner.trained = true;
@@ -41920,7 +42135,7 @@ bool S2D_LoadFrozenBandConfig()
 {
    string fn = S2D_FrozenBandFile();
    if(!FileIsExist(fn, FILE_COMMON)) return false;
-   int h = FileOpen(fn, FILE_READ | FILE_TXT | FILE_COMMON);
+   int h = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,fn), FILE_READ | FILE_TXT | FILE_COMMON);
    if(h == INVALID_HANDLE) return false;
    string key, val;
    while(!FileIsEnding(h))
@@ -41932,14 +42147,14 @@ bool S2D_LoadFrozenBandConfig()
       else if(key == "Q60") g_s2c_band_boundaries[2] = StringToDouble(val);
       else if(key == "Q80") g_s2c_band_boundaries[3] = StringToDouble(val);
    }
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    return true;
 }
 bool S2D_LoadFrozenPolicyConfig()
 {
    string fn = S2D_FrozenPolicyFile();
    if(!FileIsExist(fn, FILE_COMMON)) return false;
-   int h = FileOpen(fn, FILE_READ | FILE_TXT | FILE_COMMON);
+   int h = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,fn), FILE_READ | FILE_TXT | FILE_COMMON);
    if(h == INVALID_HANDLE) return false;
    string exec_pol = "", audit_pol = "";
    string key, val;
@@ -41950,7 +42165,7 @@ bool S2D_LoadFrozenPolicyConfig()
       if(key == "EXECUTION_POLICY") exec_pol = val;
       else if(key == "AUDIT_POLICY") audit_pol = val;
    }
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    if(exec_pol != g_s2d_exec_policy_name) return false;
    if(audit_pol != g_s2d_audit_policy_name) return false;
    return true;
@@ -41959,7 +42174,7 @@ bool S2D_LoadFrozenManifest()
 {
    string fn = S2D_FrozenManifestFile();
    if(!FileIsExist(fn, FILE_COMMON)) return false;
-   int h = FileOpen(fn, FILE_READ | FILE_TXT | FILE_COMMON);
+   int h = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,fn), FILE_READ | FILE_TXT | FILE_COMMON);
    if(h == INVALID_HANDLE) return false;
    string model_hash = "";
    string symbol = "";
@@ -41973,7 +42188,7 @@ bool S2D_LoadFrozenManifest()
       else if(key == "SYMBOL") symbol = val;
       else if(key == "MODE") mode = val;
    }
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    if(symbol != _Symbol) return false;
    if(mode != "MODE_TRAIN_EXPORT") return false;
    string current_hash = S2D_BuildWinnerSignature();
@@ -42101,7 +42316,7 @@ void S2D_ExportForwardOutcomeTable()
    }
    gA.Finalize(); gB.Finalize(); gC.Finalize(); gD.Finalize();
    string fn = "Stage2D_OutcomeTable_" + _Symbol + ".txt";
-   int h = FileOpen(fn, FILE_WRITE | FILE_TXT | FILE_COMMON);
+   int h = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,fn), FILE_WRITE | FILE_TXT | FILE_COMMON);
    if(h == INVALID_HANDLE)
    {
       ArrayFree(recs);
@@ -42158,7 +42373,7 @@ void S2D_ExportForwardOutcomeTable()
    FileWriteString(h, StringFormat("Mann-Whitney U : %.2f  | z≈%.4f\n", u, z));
    FileWriteString(h, "\n" + line);
    FileFlush(h);
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    ArrayFree(step4_pnl);
    ArrayFree(nostep_pnl);
    ArrayFree(recs);
@@ -42191,7 +42406,7 @@ void S2D_ExportForwardBandOutcomeReport()
    for(int b = 0; b < 5; b++)
       bands[b].Finalize();
    string fn = "Stage2D_BandOutcomeReport_" + _Symbol + ".txt";
-   int h = FileOpen(fn, FILE_WRITE | FILE_TXT | FILE_COMMON);
+   int h = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,fn), FILE_WRITE | FILE_TXT | FILE_COMMON);
    if(h == INVALID_HANDLE)
    {
       ArrayFree(recs);
@@ -42246,7 +42461,7 @@ void S2D_ExportForwardBandOutcomeReport()
    FileWriteString(h, StringFormat("Mann-Whitney U : %.2f  | z≈%.4f\n", u, z));
    FileWriteString(h, "\n" + line);
    FileFlush(h);
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    ArrayFree(a_pnl);
    ArrayFree(e_pnl);
    ArrayFree(recs);
@@ -42282,7 +42497,7 @@ void S2D_ExportForwardOutcomeSummary()
       dd_vals[i]     = recs[i].max_dd;
    }
    string fn = "Stage2D_OutcomeSummary_" + _Symbol + ".txt";
-   int h = FileOpen(fn, FILE_WRITE | FILE_TXT | FILE_COMMON);
+   int h = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,fn), FILE_WRITE | FILE_TXT | FILE_COMMON);
    if(h == INVALID_HANDLE)
    {
       ArrayFree(score_vals); ArrayFree(pnl_vals); ArrayFree(step_vals);
@@ -42354,7 +42569,7 @@ void S2D_ExportForwardOutcomeSummary()
    }
    FileWriteString(h, "\n" + line);
    FileFlush(h);
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    ArrayFree(score_vals); ArrayFree(pnl_vals); ArrayFree(step_vals);
    ArrayFree(stop_vals); ArrayFree(profit_vals); ArrayFree(dd_vals); ArrayFree(recs);
    Print("Stage2D Outcome Summary: ", fn,
@@ -42427,7 +42642,7 @@ void S2D1_ExportForwardFeatureDiagnostic()
    int n_feat = g_s2b_compact_winner.n_features;
    if(n_feat <= 0) return;
    string fn = "Stage2D1_FeatureDiagnostic_" + _Symbol + ".txt";
-   int h = FileOpen(fn, FILE_WRITE | FILE_TXT | FILE_COMMON);
+   int h = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,fn), FILE_WRITE | FILE_TXT | FILE_COMMON);
    if(h == INVALID_HANDLE) return;
    string line = "================================================================\n";
    string sep  = "----------------------------------------------------------------\n";
@@ -42527,7 +42742,7 @@ void S2D1_ExportForwardFeatureDiagnostic()
    FileWriteString(h, "  RhoDD    = Spearman(feature, max_dd)\n");
    FileWriteString(h, "\n" + line);
    FileFlush(h);
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    Print("Stage2D1 Feature Diagnostic: ", fn);
 }
 // ---------------------------------------------------------------
@@ -42582,7 +42797,7 @@ void S2D1_ExportForwardScoreDecileDiagnostic()
       }
    }
    string fn = "Stage2D1_ScoreDecileDiagnostic_" + _Symbol + ".txt";
-   int h = FileOpen(fn, FILE_WRITE | FILE_TXT | FILE_COMMON);
+   int h = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,fn), FILE_WRITE | FILE_TXT | FILE_COMMON);
    if(h == INVALID_HANDLE)
    {
       ArrayFree(scores); ArrayFree(ord); ArrayFree(recs);
@@ -42645,7 +42860,7 @@ void S2D1_ExportForwardScoreDecileDiagnostic()
       FileWriteString(h, "  Score ranking for Step4 is weak / unstable.\n");
    FileWriteString(h, "\n" + line);
    FileFlush(h);
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    ArrayFree(scores);
    ArrayFree(ord);
    ArrayFree(recs);
@@ -42683,7 +42898,7 @@ void S2D1_ExportForwardBandDiagnostic()
    for(int b = 0; b < 5; b++)
       bands[b].Finalize();
    string fn = "Stage2D1_BandDiagnostic_" + _Symbol + ".txt";
-   int h = FileOpen(fn, FILE_WRITE | FILE_TXT | FILE_COMMON);
+   int h = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,fn), FILE_WRITE | FILE_TXT | FILE_COMMON);
    if(h == INVALID_HANDLE)
    {
       ArrayFree(recs);
@@ -42740,7 +42955,7 @@ void S2D1_ExportForwardBandDiagnostic()
       FileWriteString(h, "  Band ordering for Step4 is weak / broken.\n");
    FileWriteString(h, "\n" + line);
    FileFlush(h);
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    ArrayFree(recs);
    Print("Stage2D1 Band Diagnostic: ", fn);
 }
@@ -42756,11 +42971,11 @@ void S2D1_ExportForwardRootCauseSummary()
    if(n < 100)
    {
       string fn0 = "Stage2D1_RootCauseSummary_" + _Symbol + ".txt";
-      int h0 = FileOpen(fn0, FILE_WRITE | FILE_TXT | FILE_COMMON);
+      int h0 = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,fn0), FILE_WRITE | FILE_TXT | FILE_COMMON);
       if(h0 != INVALID_HANDLE)
       {
          FileWriteString(h0, "INSUFFICIENT_EVIDENCE\n");
-         FileClose(h0);
+         FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h0));
       }
       return;
    }
@@ -42904,7 +43119,7 @@ void S2D1_ExportForwardRootCauseSummary()
       confidence = "MEDIUM";
    }
    string fn = "Stage2D1_RootCauseSummary_" + _Symbol + ".txt";
-   int h = FileOpen(fn, FILE_WRITE | FILE_TXT | FILE_COMMON);
+   int h = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,fn), FILE_WRITE | FILE_TXT | FILE_COMMON);
    if(h == INVALID_HANDLE)
    {
       ArrayFree(score_vals);
@@ -42953,7 +43168,7 @@ void S2D1_ExportForwardRootCauseSummary()
    }
    FileWriteString(h, "\n" + line);
    FileFlush(h);
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    ArrayFree(score_vals);
    ArrayFree(step_vals);
    ArrayFree(recs);
@@ -43506,7 +43721,7 @@ void RL_ExportSummary()
    string fn = "RiskLab_Summary_" + _Symbol + ".csv";
    if(FileIsExist(fn, FILE_COMMON))
       FileDelete(fn, FILE_COMMON);
-   int h = FileOpen(fn, FILE_WRITE | FILE_BIN | FILE_COMMON);
+   int h = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,fn), FILE_WRITE | FILE_BIN | FILE_COMMON);
    if(h == INVALID_HANDLE)
    {
       Print("ERROR: Cannot create RiskLab_Summary");
@@ -43514,7 +43729,7 @@ void RL_ExportSummary()
    }
    uchar bom[] = {0xEF, 0xBB, 0xBF};
    FileWriteArray(h, bom, 0, 3);
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    h = OpenTextUTF8(fn, FILE_READ | FILE_WRITE | FILE_TXT | FILE_SHARE_READ | FILE_COMMON );
    if(h == INVALID_HANDLE)
    {
@@ -43526,7 +43741,7 @@ void RL_ExportSummary()
    content += RL_BuildDatasetHealthCheckSection();
    FileWriteString(h, content);
    FileFlush(h);
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    Print("RiskLab_Summary exported: ", fn,
          " | Stage 1 Health Check v1.0 added.");
 }
@@ -43906,6 +44121,7 @@ bool BasketContainsPositionId(ulong &position_ids[], int count, ulong position_i
 // this symbol. The cache avoids scanning 90 days of history on every tick.
 double GetObservedCloseCostPerLot()
 {
+   CFAMPerfScope fam_perf_scope(FAM_PF_OBSERVED_COST);
    static datetime last_scan = 0;
    static double cached_rate = 0.0;
    datetime now = TimeCurrent();
@@ -43915,7 +44131,7 @@ double GetObservedCloseCostPerLot()
    cached_rate = 0.0;
    datetime from_time = now - 90 * 86400;
    if(from_time < 0) from_time = 0;
-   if(!HistorySelect(from_time, now + 60))
+   if(!HistorySelect(FAMPerfDate(FAM_PO_HISTORY_SELECT,from_time), now + 60))
       return cached_rate;
    for(int i = 0; i < HistoryDealsTotal(); i++)
    {
@@ -43944,6 +44160,7 @@ bool GetNetBasketCostData(int idx,
                           int &position_count,
                           bool &cost_data_complete)
 {
+   CFAMPerfScope fam_perf_scope(FAM_PF_BASKET_COST);
    open_costs_signed = 0.0;
    estimated_close_cost = 0.0;
    swap_total = 0.0;
@@ -44002,7 +44219,7 @@ bool GetNetBasketCostData(int idx,
    }
    datetime from_time = g_setups[idx].created_time - 86400;
    if(from_time < 0) from_time = 0;
-   if(!HistorySelect(from_time,now_t+60)) return false;
+   if(!HistorySelect(FAMPerfDate(FAM_PO_HISTORY_SELECT,from_time),now_t+60)) return false;
    double max_cost_per_lot = 0.0;
    bool pos_seen[];
    double net_deal_volume[];
@@ -44094,7 +44311,7 @@ ulong ReferenceFindOrderForStep(const int idx, const int step, const bool check_
       if(MathAbs(OrderGetDouble(ORDER_PRICE_OPEN) - expected_price) <= tolerance)
          return ticket;
    }
-   if(check_history && HistorySelect(g_setups[idx].created_time, TimeCurrent() + 60))
+   if(check_history && HistorySelect(FAMPerfDate(FAM_PO_HISTORY_SELECT,g_setups[idx].created_time), TimeCurrent() + 60))
    {
       for(int i = HistoryOrdersTotal() - 1; i >= 0; i--)
       {
@@ -44118,7 +44335,7 @@ bool ReferenceGetOrderFillDetails(const ulong ticket, const datetime from_time,
    position_id = 0;
    if(ticket == 0) return false;
    datetime from = (from_time > 86400 ? from_time - 86400 : 0);
-   if(!HistorySelect(from, TimeCurrent() + 60)) return false;
+   if(!HistorySelect(FAMPerfDate(FAM_PO_HISTORY_SELECT,from), TimeCurrent() + 60)) return false;
    double weighted_price = 0.0;
    for(int i = 0; i < HistoryDealsTotal(); i++)
    {
@@ -44145,9 +44362,10 @@ void RecordPositionOpenRowsForOrder(const int setup_idx,const int step_no,
                                        const ulong order_ticket,const ulong fallback_position_id,
                                        const double fallback_price,const datetime fallback_time)
 {
+   CFAMPerfScope fam_perf_scope(FAM_PF_FN_COUNT,true);
    if(setup_idx<0 || setup_idx>=g_setup_cnt || step_no<1 || step_no>5) return;
    bool history_ready=(order_ticket>0 && order_ticket!=REF_AWAITING_TICKET &&
-      HistorySelect(g_setups[setup_idx].created_time>86400 ? g_setups[setup_idx].created_time-86400 : 0,
+      HistorySelect(FAMPerfDate(FAM_PO_HISTORY_SELECT,g_setups[setup_idx].created_time>86400 ? g_setups[setup_idx].created_time-86400 : 0),
                     TimeCurrent()+60));
    if(!history_ready)
    {
@@ -44270,6 +44488,7 @@ void ReferenceRecordLegFill(const int idx, const int step, const double fill_pri
 }
 void ReferenceCancelFutureLegOrders(const int idx, const int partial_step)
 {
+   CFAMPerfScope fam_perf_scope(FAM_PF_CANCEL_FUTURE);
    if(idx<0 || idx>=g_setup_cnt) return;
    for(int step=partial_step+1;step<=5;step++)
    {
@@ -44313,6 +44532,7 @@ void ReferenceCancelFutureLegOrders(const int idx, const int partial_step)
 }
 bool ReferenceSyncLegs(const int idx)
 {
+   CFAMPerfScope fam_perf_scope(FAM_PF_SYNC_LEGS);
    if(idx<0 || idx>=g_setup_cnt) return false;
    bool changed=false;
    for(int step=2;step<=5;step++)
@@ -44682,6 +44902,7 @@ bool ReferenceRealCostBreakEven(const int idx, const double average, double &out
 }
 void ManageReferenceSetup(const int idx)
 {
+   CFAMPerfScope fam_perf_scope(FAM_PF_MANAGE);
    if(idx < 0 || idx >= g_setup_cnt || !g_setups[idx].is_active) return;
    g_current_setup_id = g_setups[idx].setup_id;
    if(g_setups[idx].basket_close_pending && g_setups[idx].basket_close_reason == "ORPHAN_STATE_UNVERIFIABLE")
@@ -45299,7 +45520,7 @@ bool CloseAllPositions(int id)
 string GetCloseReason(int id, datetime from)
 {
    string cf = BuildComment(id);
-   if(!HistorySelect(from - 86400, TimeCurrent() + 60))
+   if(!HistorySelect(FAMPerfDate(FAM_PO_HISTORY_SELECT,from - 86400), TimeCurrent() + 60))
       return "CLOSED_UNKNOWN";
    int deals_total = HistoryDealsTotal();
    // مرحله ۱: پیدا کردن POSITION_IDها
@@ -46177,7 +46398,7 @@ bool SavePersistentState()
    string fn = GetPersistentStateFile();
    if(FileIsExist(fn, FILE_COMMON))
       FileDelete(fn, FILE_COMMON);
-   int h = FileOpen(fn, FILE_WRITE| FILE_BIN| FILE_COMMON);
+   int h = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,fn), FILE_WRITE| FILE_BIN| FILE_COMMON);
    if(h == INVALID_HANDLE)
    {
       Print("ERROR: Cannot write state file: ", fn);
@@ -46237,7 +46458,7 @@ bool SavePersistentState()
    PS_WriteInt(h, sc);
    for(int i=0;i<sc;i++)
       PS_SaveSnapshot(h, g_snapshots[i]);
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    return true;
 }
 bool LoadPersistentState()
@@ -46248,7 +46469,7 @@ bool LoadPersistentState()
    string fn = GetPersistentStateFile();
    if(!FileIsExist(fn, FILE_COMMON))
       return false;
-   int h = FileOpen(fn, FILE_READ | FILE_BIN | FILE_COMMON);
+   int h = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,fn), FILE_READ | FILE_BIN | FILE_COMMON);
    if(h == INVALID_HANDLE)
       return false;
    bool ok = true;
@@ -46256,7 +46477,7 @@ bool LoadPersistentState()
    long ver   = PS_ReadLong(h);
    if(magic != PSTATE_MAGIC || ver != PSTATE_VERSION)
    {
-      FileClose(h);
+      FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
       if(magic != PSTATE_MAGIC)
       {
          Print("WARNING: State file has wrong magic number.",
@@ -46345,7 +46566,7 @@ bool LoadPersistentState()
          g_snap_map_dirty = false;
       }
    }
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    if(!ok)
    {
       Print("WARNING: Persistent state corrupted → deleted and restarting fresh.");
@@ -46365,6 +46586,7 @@ int OnInit()
    g_symbol_name = _Symbol;
    g_lang = GetLanguageStrings();
    g_testing = MQLInfoInteger(MQL_TESTER);
+   FAMPerfStart(g_testing);
    g_visual  = MQLInfoInteger(MQL_VISUAL_MODE);
    g_fast_mode_active = (g_testing && !g_visual && inp_fast_backtest_mode);
    ArrayInitialize(g_setup_stop_shot_taken, false);
@@ -47016,6 +47238,7 @@ void OnDeinit(const int reason)
    RX_ExportAll();
    GannFanDeleteChartObjects();
    S2D_FinalCleanupOnly(reason);
+   FAMPerfReport(reason);
 }
 #define AFM_MAX_CANDIDATES 512
 #define AFM_MAX_EVALS      512
@@ -48288,7 +48511,7 @@ void ExportAutoFilterSuggestionsCSV()
       }
    }
    FileFlush(h);
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    Print("AutoFilters CSV exported: ", fn);
 }
 void RL_ExportThresholdValidation()
@@ -48296,11 +48519,11 @@ void RL_ExportThresholdValidation()
    if(g_snapshot_count < 50) return;
    string fn = "RiskLab_ThresholdValidation_" + _Symbol + ".csv";
    if(FileIsExist(fn, FILE_COMMON)) FileDelete(fn, FILE_COMMON);
-   int h = FileOpen(fn, FILE_WRITE | FILE_BIN | FILE_COMMON);
+   int h = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,fn), FILE_WRITE | FILE_BIN | FILE_COMMON);
    if(h == INVALID_HANDLE) return;
    uchar bom[] = {0xEF, 0xBB, 0xBF};
    FileWriteArray(h, bom, 0, 3);
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    h = OpenTextUTF8(fn, FILE_READ|FILE_WRITE|FILE_TXT|FILE_SHARE_READ|FILE_COMMON);
    if(h == INVALID_HANDLE) return;
    FileSeek(h, 0, SEEK_END);
@@ -48372,7 +48595,7 @@ void RL_ExportThresholdValidation()
          ArrayFree(cands);
       }
    }
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    Print("RiskLab Threshold Validation exported.");
 }
 //|Reset All Analysis Data - NEW FUNCTION|
@@ -48429,6 +48652,7 @@ string GetDeinitReasonString(int reason)
 }
 void OnTick()
 {
+   CFAMPerfScope fam_perf_scope(FAM_PF_TICK);
    if(g_pending_stop_shot_cnt > 0 || g_stop_shot_overlay_until_ms > 0)
       FlushPendingStopShots(false);
    static datetime last_bar = 0;
@@ -48532,7 +48756,7 @@ void OnTrade()
    if(now - last_process_time < 2)
       return;
    last_process_time = now;
-   if(!HistorySelect(now - 3600, now))
+   if(!HistorySelect(FAMPerfDate(FAM_PO_HISTORY_SELECT,now - 3600), now))
    {
       LogWarning("HistorySelect failed in OnTrade");
       return;
@@ -48542,7 +48766,7 @@ void OnTrade()
 bool WasPositionClosedInHistory(int setup_id, datetime from_time)
 {
    string comment_filter = BuildComment(setup_id);
-   if(!HistorySelect(from_time - 86400, TimeCurrent() + 60))
+   if(!HistorySelect(FAMPerfDate(FAM_PO_HISTORY_SELECT,from_time - 86400), TimeCurrent() + 60))
       return false;
    int deals_total = HistoryDealsTotal();
    // مرحله ۱: پیدا کردن POSITION_IDها از روی comment
@@ -48617,7 +48841,7 @@ void ProcessTradeEventsImproved()
 bool IsSetupInHistory(int setup_id, datetime from_time)
 {
    string comment_filter = BuildComment(setup_id);
-   if(!HistorySelect(from_time, TimeCurrent()))
+   if(!HistorySelect(FAMPerfDate(FAM_PO_HISTORY_SELECT,from_time), TimeCurrent()))
       return false;
    for(int i = 0; i < HistoryDealsTotal(); i++)
    {
@@ -48777,6 +49001,7 @@ void OnChartEvent(const int id,
 //|PROCESS NEW BAR|
 void ProcessNewBar()
 {
+   CFAMPerfScope fam_perf_scope(FAM_PF_NEW_BAR);
    int bars = Bars(_Symbol, PERIOD_CURRENT);
    if(bars < MIN_BARS_REQUIRED) return;
    int copy_cnt = MathMin(bars - BUFFER_MARGIN, BUFFER_COPY_SIZE);
@@ -49622,34 +49847,34 @@ bool IsCompletePngFile(const string rel_path, ulong &out_size)
 {
    out_size = 0;
    if(rel_path == "" || !FileIsExist(rel_path)) return false;
-   int h = FileOpen(rel_path, FILE_READ | FILE_BIN | FILE_SHARE_READ | FILE_SHARE_WRITE);
+   int h = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,rel_path), FILE_READ | FILE_BIN | FILE_SHARE_READ | FILE_SHARE_WRITE);
    if(h == INVALID_HANDLE) return false;
    ulong fsize = FileSize(h);
    if(fsize < 67 || fsize > 50 * 1024 * 1024)
    {
-      FileClose(h);
+      FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
       return false;
    }
    uchar hdr[8];
    if(FileReadArray(h, hdr, 0, 8) != 8)
    {
-      FileClose(h);
+      FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
       return false;
    }
    bool sig_ok = (hdr[0] == 0x89 && hdr[1] == 0x50 && hdr[2] == 0x4E && hdr[3] == 0x47 &&
                   hdr[4] == 0x0D && hdr[5] == 0x0A && hdr[6] == 0x1A && hdr[7] == 0x0A);
    if(!sig_ok)
    {
-      FileClose(h);
+      FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
       return false;
    }
    uchar tail[8];
    if(!FileSeek(h, (long)(fsize - 8), SEEK_SET) || FileReadArray(h, tail, 0, 8) != 8)
    {
-      FileClose(h);
+      FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
       return false;
    }
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    bool iend_ok = (tail[0] == 0x49 && tail[1] == 0x45 && tail[2] == 0x4E && tail[3] == 0x44 &&
                    tail[4] == 0xAE && tail[5] == 0x42 && tail[6] == 0x60 && tail[7] == 0x82);
    if(!iend_ok) return false;
@@ -49672,27 +49897,27 @@ bool CopyFileToCommonFiles(const string src_rel_path, const string dst_rel_path,
       }
    }
    // 2. Fallback: explicit binary read + write into FILE_COMMON
-   int src = FileOpen(src_rel_path, FILE_READ | FILE_BIN | FILE_SHARE_READ | FILE_SHARE_WRITE);
+   int src = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,src_rel_path), FILE_READ | FILE_BIN | FILE_SHARE_READ | FILE_SHARE_WRITE);
    if(src == INVALID_HANDLE) return false;
    ulong fsize = FileSize(src);
    if(fsize < 67 || fsize > 50 * 1024 * 1024)
    {
-      FileClose(src);
+      FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,src));
       return false;
    }
    uchar data[];
    if(ArrayResize(data, (int)fsize) < (int)fsize)
    {
-      FileClose(src);
+      FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,src));
       return false;
    }
    uint read_cnt = FileReadArray(src, data, 0, (int)fsize);
-   FileClose(src);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,src));
    if(read_cnt != (uint)fsize) return false;
-   int dst = FileOpen(dst_rel_path, FILE_WRITE | FILE_BIN | FILE_COMMON);
+   int dst = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,dst_rel_path), FILE_WRITE | FILE_BIN | FILE_COMMON);
    if(dst == INVALID_HANDLE) return false;
    uint written = FileWriteArray(dst, data, 0, (int)read_cnt);
-   FileClose(dst);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,dst));
    if(written == read_cnt)
    {
       out_bytes = (ulong)written;
@@ -49911,20 +50136,20 @@ bool SS_SavePngBytesToFiles(const string rel_path, const uchar &png_bytes[],
    out_bytes    = 0;
    int n = ArraySize(png_bytes);
    if(n < 67) return false;
-   int h_loc = FileOpen(rel_path, FILE_WRITE | FILE_BIN);
+   int h_loc = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,rel_path), FILE_WRITE | FILE_BIN);
    if(h_loc != INVALID_HANDLE)
    {
       uint w1 = FileWriteArray(h_loc, png_bytes, 0, n);
-      FileClose(h_loc);
+      FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h_loc));
       if((int)w1 == n) saved_local = true;
    }
    if(copy_common)
    {
-      int h_com = FileOpen(rel_path, FILE_WRITE | FILE_BIN | FILE_COMMON);
+      int h_com = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,rel_path), FILE_WRITE | FILE_BIN | FILE_COMMON);
       if(h_com != INVALID_HANDLE)
       {
          uint w2 = FileWriteArray(h_com, png_bytes, 0, n);
-         FileClose(h_com);
+         FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h_com));
          if((int)w2 == n) saved_common = true;
       }
    }
@@ -50256,7 +50481,7 @@ double SS_DrawMtfRsiMiniChart(uchar &raw[], const int W, const int H, const int 
    int copy_want  = forming_at_sig ? (req_bars - 1) : req_bars;
    if(g_tf[tf_idx].handle_rsi != INVALID_HANDLE)
    {
-      int nr = CopyBuffer(g_tf[tf_idx].handle_rsi, 0, copy_shift, copy_want, rsi_vals);
+      int nr = CopyBuffer(FAMPerfInt(FAM_PO_COPY_BUFFER,g_tf[tf_idx].handle_rsi), 0, copy_shift, copy_want, rsi_vals);
       int nt = CopyTime(_Symbol, tf, copy_shift, copy_want, bar_times);
       cnt = (nr > 0 && nt > 0) ? MathMin(nr, nt) : 0;
    }
@@ -50433,7 +50658,7 @@ bool SS_DrawMtfAtrMiniChart(uchar &raw[], const int W, const int H, const int st
    int cnt = 0;
    if(g_tf[tf_idx].handle_atr != INVALID_HANDLE)
    {
-      int na = CopyBuffer(g_tf[tf_idx].handle_atr, 0, copy_shift, need_bars, raw_atr);
+      int na = CopyBuffer(FAMPerfInt(FAM_PO_COPY_BUFFER,g_tf[tf_idx].handle_atr), 0, copy_shift, need_bars, raw_atr);
       int nt = CopyTime(_Symbol, tf, copy_shift, need_bars, raw_tm);
       cnt = (na > 0 && nt > 0) ? MathMin(na, nt) : 0;
    }
@@ -50443,7 +50668,7 @@ bool SS_DrawMtfAtrMiniChart(uchar &raw[], const int W, const int H, const int st
       MqlRates tr_rates[];
       ArraySetAsSeries(tr_rates, false);
       int want_r = need_bars + p_atr + 10;
-      int nr = CopyRates(_Symbol, tf, copy_shift, want_r, tr_rates);
+      int nr = CopyRates(FAMPerfString(FAM_PO_COPY_RATES,_Symbol), tf, copy_shift, want_r, tr_rates);
       if(nr > p_atr + 2)
       {
          double calc_atr[];
@@ -50636,9 +50861,9 @@ bool SS_DrawMtfAdxMiniChart(uchar &raw[], const int W, const int H, const int st
    int cnt = 0;
    if(g_tf[tf_idx].handle_adx != INVALID_HANDLE)
    {
-      int n0 = CopyBuffer(g_tf[tf_idx].handle_adx, MAIN_LINE,    copy_shift, copy_want, adx_v);
-      int n1 = CopyBuffer(g_tf[tf_idx].handle_adx, PLUSDI_LINE,  copy_shift, copy_want, pdi_v);
-      int n2 = CopyBuffer(g_tf[tf_idx].handle_adx, MINUSDI_LINE, copy_shift, copy_want, mdi_v);
+      int n0 = CopyBuffer(FAMPerfInt(FAM_PO_COPY_BUFFER,g_tf[tf_idx].handle_adx), MAIN_LINE,    copy_shift, copy_want, adx_v);
+      int n1 = CopyBuffer(FAMPerfInt(FAM_PO_COPY_BUFFER,g_tf[tf_idx].handle_adx), PLUSDI_LINE,  copy_shift, copy_want, pdi_v);
+      int n2 = CopyBuffer(FAMPerfInt(FAM_PO_COPY_BUFFER,g_tf[tf_idx].handle_adx), MINUSDI_LINE, copy_shift, copy_want, mdi_v);
       int nt = CopyTime(_Symbol, tf, copy_shift, copy_want, tms);
       if(n0 > 0 && n1 > 0 && n2 > 0 && nt > 0)
          cnt = MathMin(MathMin(n0, n1), MathMin(n2, nt));
@@ -50649,7 +50874,7 @@ bool SS_DrawMtfAdxMiniChart(uchar &raw[], const int W, const int H, const int st
       MqlRates rts[];
       ArraySetAsSeries(rts, false);
       int want_r = copy_want + p_adx * 3 + 10;
-      int nr = CopyRates(_Symbol, tf, copy_shift, want_r, rts);
+      int nr = CopyRates(FAMPerfString(FAM_PO_COPY_RATES,_Symbol), tf, copy_shift, want_r, rts);
       if(nr > p_adx * 2 + 2)
       {
          double c_adx[], c_pdi[], c_mdi[];
@@ -50827,24 +51052,24 @@ void SS_ReadTfMacroStats(const int tf_idx, const datetime sig_time, const bool i
    // Use last closed higher-TF bar before sig_time for guaranteed zero look-ahead
    int sh = forming_at_sig ? (tf_shift + 1) : tf_shift;
    double b20[1], b50[1], b100[1], b200[1], batr[1];
-   bool ok = (g_tf[tf_idx].handle_ema_20  != INVALID_HANDLE && CopyBuffer(g_tf[tf_idx].handle_ema_20,  0, sh, 1, b20)  == 1 &&
-              g_tf[tf_idx].handle_ema_50  != INVALID_HANDLE && CopyBuffer(g_tf[tf_idx].handle_ema_50,  0, sh, 1, b50)  == 1 &&
-              g_tf[tf_idx].handle_ema_100 != INVALID_HANDLE && CopyBuffer(g_tf[tf_idx].handle_ema_100, 0, sh, 1, b100) == 1 &&
-              g_tf[tf_idx].handle_ema_200 != INVALID_HANDLE && CopyBuffer(g_tf[tf_idx].handle_ema_200, 0, sh, 1, b200) == 1 &&
-              g_tf[tf_idx].handle_atr     != INVALID_HANDLE && CopyBuffer(g_tf[tf_idx].handle_atr,     0, sh, 1, batr) == 1 &&
+   bool ok = (g_tf[tf_idx].handle_ema_20  != INVALID_HANDLE && CopyBuffer(FAMPerfInt(FAM_PO_COPY_BUFFER,g_tf[tf_idx].handle_ema_20),  0, sh, 1, b20)  == 1 &&
+              g_tf[tf_idx].handle_ema_50  != INVALID_HANDLE && CopyBuffer(FAMPerfInt(FAM_PO_COPY_BUFFER,g_tf[tf_idx].handle_ema_50),  0, sh, 1, b50)  == 1 &&
+              g_tf[tf_idx].handle_ema_100 != INVALID_HANDLE && CopyBuffer(FAMPerfInt(FAM_PO_COPY_BUFFER,g_tf[tf_idx].handle_ema_100), 0, sh, 1, b100) == 1 &&
+              g_tf[tf_idx].handle_ema_200 != INVALID_HANDLE && CopyBuffer(FAMPerfInt(FAM_PO_COPY_BUFFER,g_tf[tf_idx].handle_ema_200), 0, sh, 1, b200) == 1 &&
+              g_tf[tf_idx].handle_atr     != INVALID_HANDLE && CopyBuffer(FAMPerfInt(FAM_PO_COPY_BUFFER,g_tf[tf_idx].handle_atr),     0, sh, 1, batr) == 1 &&
               batr[0] > 1e-9);
    double v20 = ok ? b20[0] : 0.0, v50 = ok ? b50[0] : 0.0, v100 = ok ? b100[0] : 0.0, v200 = ok ? b200[0] : 0.0, vatr = ok ? batr[0] : 0.0;
    double mm[1], ms[1];
    bool macd_ok = (g_tf[tf_idx].handle_macd != INVALID_HANDLE &&
-                   CopyBuffer(g_tf[tf_idx].handle_macd, 0, sh, 1, mm) == 1 &&
-                   CopyBuffer(g_tf[tf_idx].handle_macd, 1, sh, 1, ms) == 1);
+                   CopyBuffer(FAMPerfInt(FAM_PO_COPY_BUFFER,g_tf[tf_idx].handle_macd), 0, sh, 1, mm) == 1 &&
+                   CopyBuffer(FAMPerfInt(FAM_PO_COPY_BUFFER,g_tf[tf_idx].handle_macd), 1, sh, 1, ms) == 1);
    if(macd_ok) out_macd_hist = mm[0] - ms[0];
    // Pure-MQL5 OHLC fallback if handles are not ready yet (e.g., early Tester history)
    if(!ok || !macd_ok)
    {
       MqlRates rts[];
       ArraySetAsSeries(rts, false);
-      int nr = CopyRates(_Symbol, tf, sh, 320, rts);
+      int nr = CopyRates(FAMPerfString(FAM_PO_COPY_RATES,_Symbol), tf, sh, 320, rts);
       if(nr >= 205)
       {
          if(!ok)
@@ -51069,13 +51294,13 @@ bool SS_RenderPureMql5StopChartPng(const string rel_path, const bool copy_common
    if(req_bars > avail_bars) req_bars = avail_bars;
    MqlRates rates[];
    ArraySetAsSeries(rates, false);
-   int nbars = CopyRates(_Symbol, PERIOD_CURRENT, start_shift, req_bars, rates);
+   int nbars = CopyRates(FAMPerfString(FAM_PO_COPY_RATES,_Symbol), PERIOD_CURRENT, start_shift, req_bars, rates);
    if(nbars < 10 && start_shift > 0)
    {
       // Fallback if history before start_shift is unavailable
       start_shift = 0;
       is_signal_snap = false;
-      nbars = CopyRates(_Symbol, PERIOD_CURRENT, 0, MathMin(160, MathMax(10, total_bars)), rates);
+      nbars = CopyRates(FAMPerfString(FAM_PO_COPY_RATES,_Symbol), PERIOD_CURRENT, 0, MathMin(160, MathMax(10, total_bars)), rates);
    }
    if(nbars < 2) return false;
    if(!is_win_shot && sl_px <= 0.0) sl_px = rates[nbars - 1].close;
@@ -51091,14 +51316,14 @@ bool SS_RenderPureMql5StopChartPng(const string rel_path, const bool copy_common
    ArraySetAsSeries(bb_up_buf, false);
    ArraySetAsSeries(bb_lo_buf, false);
    ArraySetAsSeries(rsi_buf, false);
-   bool has_ema20  = (g_tf[0].handle_ema_20  != INVALID_HANDLE && CopyBuffer(g_tf[0].handle_ema_20,  0, start_shift, nbars, ema20_buf)  == nbars);
-   bool has_ema50  = (g_tf[0].handle_ema_50  != INVALID_HANDLE && CopyBuffer(g_tf[0].handle_ema_50,  0, start_shift, nbars, ema50_buf)  == nbars);
-   bool has_ema100 = (g_tf[0].handle_ema_100 != INVALID_HANDLE && CopyBuffer(g_tf[0].handle_ema_100, 0, start_shift, nbars, ema100_buf) == nbars);
-   bool has_ema    = (g_tf[0].handle_ema_200 != INVALID_HANDLE && CopyBuffer(g_tf[0].handle_ema_200, 0, start_shift, nbars, ema_buf)    == nbars);
+   bool has_ema20  = (g_tf[0].handle_ema_20  != INVALID_HANDLE && CopyBuffer(FAMPerfInt(FAM_PO_COPY_BUFFER,g_tf[0].handle_ema_20),  0, start_shift, nbars, ema20_buf)  == nbars);
+   bool has_ema50  = (g_tf[0].handle_ema_50  != INVALID_HANDLE && CopyBuffer(FAMPerfInt(FAM_PO_COPY_BUFFER,g_tf[0].handle_ema_50),  0, start_shift, nbars, ema50_buf)  == nbars);
+   bool has_ema100 = (g_tf[0].handle_ema_100 != INVALID_HANDLE && CopyBuffer(FAMPerfInt(FAM_PO_COPY_BUFFER,g_tf[0].handle_ema_100), 0, start_shift, nbars, ema100_buf) == nbars);
+   bool has_ema    = (g_tf[0].handle_ema_200 != INVALID_HANDLE && CopyBuffer(FAMPerfInt(FAM_PO_COPY_BUFFER,g_tf[0].handle_ema_200), 0, start_shift, nbars, ema_buf)    == nbars);
    bool has_bb     = (g_tf[0].handle_bb != INVALID_HANDLE &&
-                      CopyBuffer(g_tf[0].handle_bb, 0, start_shift, nbars, bb_mid_buf) == nbars &&
-                      CopyBuffer(g_tf[0].handle_bb, 1, start_shift, nbars, bb_up_buf)  == nbars &&
-                      CopyBuffer(g_tf[0].handle_bb, 2, start_shift, nbars, bb_lo_buf)  == nbars);
+                      CopyBuffer(FAMPerfInt(FAM_PO_COPY_BUFFER,g_tf[0].handle_bb), 0, start_shift, nbars, bb_mid_buf) == nbars &&
+                      CopyBuffer(FAMPerfInt(FAM_PO_COPY_BUFFER,g_tf[0].handle_bb), 1, start_shift, nbars, bb_up_buf)  == nbars &&
+                      CopyBuffer(FAMPerfInt(FAM_PO_COPY_BUFFER,g_tf[0].handle_bb), 2, start_shift, nbars, bb_lo_buf)  == nbars);
    // Fallback: compute exact BB(20, 2.0) from M1 closes if handle_bb wasn't ready
    if(!has_bb && nbars >= 20)
    {
@@ -51128,7 +51353,7 @@ bool SS_RenderPureMql5StopChartPng(const string rel_path, const bool copy_common
       m1_bbw_pct = (bb_up_buf[nbars - 1] - bb_lo_buf[nbars - 1]) / rates[nbars - 1].close * 100.0;
    int rsi_h = (g_rsi_handle != INVALID_HANDLE && inp_reference_rsi_period != inp_rsi_period)
                ? g_rsi_handle : g_tf[0].handle_rsi;
-   bool has_rsi = (rsi_h != INVALID_HANDLE && CopyBuffer(rsi_h, 0, start_shift, nbars, rsi_buf) == nbars);
+   bool has_rsi = (rsi_h != INVALID_HANDLE && CopyBuffer(FAMPerfInt(FAM_PO_COPY_BUFFER,rsi_h), 0, start_shift, nbars, rsi_buf) == nbars);
    if(!has_rsi)
    {
       ArrayResize(rsi_buf, nbars);
@@ -51917,7 +52142,7 @@ bool SS_DrawStopEmaTfPanel(uchar &raw[], const int W, const int H, const int str
       start_sh=sh;
    }
    MqlRates all_rates[]; ArraySetAsSeries(all_rates,false);
-   int copied=CopyRates(_Symbol,tf,start_sh,REQ_BARS,all_rates);
+   int copied=CopyRates(FAMPerfString(FAM_PO_COPY_RATES,_Symbol),tf,start_sh,REQ_BARS,all_rates);
    if(copied < 10)
    {
       SS_DrawText(raw, W, H, stride, bx + 10, by + 10, tf_name + "  |  INSUFFICIENT HISTORY", 1, 255, 160, 120);
@@ -51942,7 +52167,7 @@ bool SS_DrawStopEmaTfPanel(uchar &raw[], const int W, const int H, const int str
             int m1_cnt = MathMin(300, m1_start - m1_end + 1);
             MqlRates m1r[];
             ArraySetAsSeries(m1r, false);
-            int got = CopyRates(_Symbol, PERIOD_CURRENT, m1_end, m1_cnt, m1r);
+            int got = CopyRates(FAMPerfString(FAM_PO_COPY_RATES,_Symbol), PERIOD_CURRENT, m1_end, m1_cnt, m1r);
             double f_open = 0.0, f_high = -1e18, f_low = 1e18, f_close = 0.0;
             bool any_m1 = false;
             for(int j = 0; j < got; j++)
@@ -52415,11 +52640,11 @@ void SS_DrawSignalDivPriceAndRsiSection(uchar &raw[], const int W, const int H, 
    const int WARMUP = 260;
    MqlRates all_rates[];
    ArraySetAsSeries(all_rates, false);
-   int total_copied = CopyRates(_Symbol, PERIOD_CURRENT, start_shift, vis_want + WARMUP, all_rates);
+   int total_copied = CopyRates(FAMPerfString(FAM_PO_COPY_RATES,_Symbol), PERIOD_CURRENT, start_shift, vis_want + WARMUP, all_rates);
    if(total_copied < 10 && start_shift > 0)
    {
       start_shift = 0; is_sig_snap = false;
-      total_copied = CopyRates(_Symbol, PERIOD_CURRENT, 0, 200, all_rates);
+      total_copied = CopyRates(FAMPerfString(FAM_PO_COPY_RATES,_Symbol), PERIOD_CURRENT, 0, 200, all_rates);
    }
    if(total_copied < 2)
    {
@@ -52863,6 +53088,7 @@ string GannAngleLabel(const double r, const bool is_steep)
 }
 void GannComputeFanForRates(const MqlRates &rates[], const int n, SGannFanResult &res)
 {
+   CFAMPerfScope fam_perf_scope(FAM_PF_GANN_COMPUTE);
    res.Reset();
    if(n < 20) return;
    const int lb  = MathMax(30, MathMin(4800, inp_gann_lookback_bars));
@@ -53272,11 +53498,12 @@ void GannComputeFanForRates(const MqlRates &rates[], const int n, SGannFanResult
 }
 void GannResearchExportAtSignal(const bool bullish,const datetime signal_time,const datetime asof_time,const double signal_close)
 {
+   CFAMPerfScope fam_perf_scope(FAM_PF_GANN_EXPORT,true);
    if(!inp_gann_enable || !inp_gann_research_export || signal_time<=0 || asof_time<=0) return;
    bool new_file=false; int h=ReferenceResearchOpenCsv("_GannSignal.csv",new_file);
    if(h==INVALID_HANDLE) return;
    if(new_file)
-      FileWrite(h,"SchemaVersion","RunId","Symbol","SignalTime","AsOfTime","Side","Timeframe","Valid","Reason",
+      FileWrite(FAMPerfInt(FAM_PO_FILE_WRITE,h),"SchemaVersion","RunId","Symbol","SignalTime","AsOfTime","Side","Timeframe","Valid","Reason",
          "AnchorMode","Preset","DirectionMode","LookbackBars","PivotLen","ATRMult","P2TimeRatio","UseWicks",
          "Anchor1Time","Anchor1Price","Anchor2Time","Anchor2Price",
          "AnchorAgeBars","SlopePricePerBar","ATR14","SignedDistance1x1ATR","Above1x1","PrimaryFanBullish","Zone","WaveBars","SignalClose","Main1x1");
@@ -53287,7 +53514,7 @@ void GannResearchExportAtSignal(const bool bullish,const datetime signal_time,co
    {
       ENUM_TIMEFRAMES tf=tfs[k]; int start_sh=iBarShift(_Symbol,tf,asof_time,false);
       string reason="OK"; MqlRates rates[]; ArraySetAsSeries(rates,false);
-      int copied=(start_sh>=0?CopyRates(_Symbol,tf,start_sh,req,rates):-1);
+      int copied=(start_sh>=0?CopyRates(FAMPerfString(FAM_PO_COPY_RATES,_Symbol),tf,start_sh,req,rates):-1);
       if(start_sh<0) reason="NO_SIGNAL_BAR_SHIFT";
       else if(copied<25) reason="INSUFFICIENT_HISTORY";
       else if(rates[copied-1].time>asof_time) reason="HISTORICAL_BAR_AFTER_CUTOFF";
@@ -53304,7 +53531,7 @@ void GannResearchExportAtSignal(const bool bullish,const datetime signal_time,co
             {
                int m1_cnt=(int)MathMin(500,m1_start-m1_end+1);
                MqlRates m1r[]; ArraySetAsSeries(m1r,false);
-               int got=CopyRates(_Symbol,PERIOD_M1,m1_end,m1_cnt,m1r);
+               int got=CopyRates(FAMPerfString(FAM_PO_COPY_RATES,_Symbol),PERIOD_M1,m1_end,m1_cnt,m1r);
                double f_open=0.0,f_high=-1e100,f_low=1e100,f_close=0.0; bool any_m1=false;
                for(int j=0;j<got;j++)
                {
@@ -53331,7 +53558,7 @@ void GannResearchExportAtSignal(const bool bullish,const datetime signal_time,co
          else {t1=rates[b1].time;t2=rates[b2].time;age=(copied-1)-b1;slope=(p2-p1)/(double)(b2-b1);distance=(gr.close_now-gr.main_1x1_now)/gr.atr14_now;}
       }
       if(!valid && reason=="OK") reason="INVALID_ANCHOR";
-      FileWrite(h,"MT5_GANN_SIGNAL_V1",ReferenceResearchRunId(),_Symbol,
+      FileWrite(FAMPerfInt(FAM_PO_FILE_WRITE,h),"MT5_GANN_SIGNAL_V1",ReferenceResearchRunId(),_Symbol,
          TimeToString(signal_time,TIME_DATE|TIME_SECONDS),TimeToString(asof_time,TIME_DATE|TIME_SECONDS),
          (bullish?"BUY":"SELL"),names[k],(valid?1:0),reason,GannShortMethodName(),GannShortPresetName(),GannShortDirName(),
          inp_gann_lookback_bars,inp_gann_pivot_len,ReferenceResearchNum(inp_gann_atr_mult,4),
@@ -53343,7 +53570,7 @@ void GannResearchExportAtSignal(const bool bullish,const datetime signal_time,co
          (valid && gr.above_1x1?1:0),(valid && gr.primary_is_bull?1:0),(valid?gr.zone_lbl:""),(valid?gr.wave_bars:0),
          ReferenceResearchNum(signal_close,_Digits),(valid?ReferenceResearchNum(gr.main_1x1_now,_Digits):""));
    }
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
 }
 // Exact Liang-Barsky clipped line segment inside [cx0, cy0] .. [cx1, cy1]
 bool SS_DrawClippedLine(uchar &raw[], const int W, const int H, const int stride,
@@ -53501,7 +53728,7 @@ bool SS_DrawGannFanTfPanel(uchar &raw[], const int W, const int H, const int str
    }
    int req=(int)MathMin(4800,MathMax(60,inp_gann_lookback_bars)+60);
    MqlRates all_rates[]; ArraySetAsSeries(all_rates,false);
-   int copied=CopyRates(_Symbol,tf,start_sh,req,all_rates);
+   int copied=CopyRates(FAMPerfString(FAM_PO_COPY_RATES,_Symbol),tf,start_sh,req,all_rates);
    if(copied < 25)
    {
       SS_DrawText(raw, W, H, stride, bx + 10, by + 10, tf_name + " GANN FAN  |  INSUFFICIENT HISTORY", 1, 255, 160, 120);
@@ -53524,7 +53751,7 @@ bool SS_DrawGannFanTfPanel(uchar &raw[], const int W, const int H, const int str
             int m1_cnt = MathMin(300, m1_start - m1_end + 1);
             MqlRates m1r[];
             ArraySetAsSeries(m1r, false);
-            int got = CopyRates(_Symbol, PERIOD_CURRENT, m1_end, m1_cnt, m1r);
+            int got = CopyRates(FAMPerfString(FAM_PO_COPY_RATES,_Symbol), PERIOD_CURRENT, m1_end, m1_cnt, m1r);
             double f_open = 0.0, f_high = -1e18, f_low = 1e18, f_close = 0.0;
             bool any_m1 = false;
             for(int j = 0; j < got; j++)
@@ -53843,12 +54070,13 @@ void GannFanDrawSingleChartFan(const string prefix, const MqlRates &rates[], con
 }
 void GannFanUpdateChartOverlay()
 {
+   CFAMPerfScope fam_perf_scope(FAM_PF_GANN_OVERLAY);
    if(!inp_gann_enable || !inp_gann_draw_on_chart) return;
    if(!TVVisualShouldDraw()) return;
    int req = MathMin(4800, MathMax(60, inp_gann_lookback_bars) + 60);
    MqlRates rates[];
    ArraySetAsSeries(rates, false);
-   int n = CopyRates(_Symbol, PERIOD_CURRENT, 0, req, rates);
+   int n = CopyRates(FAMPerfString(FAM_PO_COPY_RATES,_Symbol), PERIOD_CURRENT, 0, req, rates);
    if(n < 25) return;
    SGannFanResult res;
    GannComputeFanForRates(rates, n, res);
@@ -55384,7 +55612,7 @@ void ExportToExcel(bool is_bull, string evt, double profit, int steps,
       {
          LogError("ExportToExcel: Cannot write CSV header");
          FileFlush(h);
-         FileClose(h);
+         FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
          return;
       }
    }
@@ -55579,7 +55807,7 @@ void ExportToExcel(bool is_bull, string evt, double profit, int steps,
          {
             LogError("ExportToExcel: Write failed at row " + IntegerToString(g_row_cnt));
             FileFlush(h);
-            FileClose(h);
+            FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
             return;
          }
          wrote_any = true;
@@ -55593,7 +55821,7 @@ void ExportToExcel(bool is_bull, string evt, double profit, int steps,
    g_pos_open_time = 0;
    SaveStats();
    FileFlush(h);
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    if(inp_enable_state_persistence && inp_autosave_state_on_close)
       g_pending_state_save = true;
    if(!g_fast_mode_active && inp_enable_export)
@@ -55866,7 +56094,7 @@ int CPD_LoadTradesFromCSV(CPD_Trade &outTrades[])
 {
    ArrayResize(outTrades, 0);
    string fn = inp_export_file_name + "_" + g_symbol_name + ".csv";
-   int h = FileOpen(fn, FILE_READ|FILE_TXT|FILE_SHARE_READ|FILE_COMMON);
+   int h = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,fn), FILE_READ|FILE_TXT|FILE_SHARE_READ|FILE_COMMON);
    if(h == INVALID_HANDLE)
    {
       Print("CPD: Cannot open CSV: ", fn);
@@ -56025,7 +56253,7 @@ int CPD_LoadTradesFromCSV(CPD_Trade &outTrades[])
       ArrayResize(outTrades, sz+1);
       outTrades[sz] = cur;
    }
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    return ArraySize(outTrades);
 }
 bool RebuildAllAnalysisFromCSV()
@@ -57219,6 +57447,7 @@ void WriteDashboardOutcomesTabV1_Flat(int h)
 }
 void ExportAllAnalysis()
 {
+   CFAMPerfScope fam_perf_scope(FAM_PF_FN_COUNT,true);
    if(!inp_enable_export)
       return;
    SortAllAnalysisData();
@@ -57499,11 +57728,11 @@ void ExportUnifiedDashboard()
    {
       LogWarning("Some analysis data may be incomplete");
    }
-   if(!WriteDashboardHeaderV3(h)) { FileClose(h); return; }
-   if(!WriteDashboardBodyV3(h)) { FileClose(h); return; }
+   if(!WriteDashboardHeaderV3(h)) { FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h)); return; }
+   if(!WriteDashboardBodyV3(h)) { FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h)); return; }
    WriteDashboardFooterV3(h);
    FileFlush(h);
-   FileClose(h);
+   FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
    Print("Dashboard V3 saved successfully: ", fn);
 }
 struct SAnalysisCacheFlags
