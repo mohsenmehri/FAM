@@ -359,8 +359,18 @@ rfColor = input.color(color.blue, "R/F Color", group=grpLevels)
 targetColor = input.color(color.rgb(242, 255, 0), "Target Color", group=grpLevels)
 
 stepAtr = ta.atr(stepAtrLength)
-qtyFor(int mult) =>
-    (useForexLots and syminfo.type == "forex" ? lotSize * lotContract : baseQty) * mult
+
+// Canonical ladder sizing: L1..L5 = 1x, 2x, 3x, 4x, 5x (15x total).
+stepMultiplier(int step) =>
+    switch step
+        1 => 1
+        2 => 2
+        3 => 3
+        4 => 4
+        5 => 5
+        => 0
+qtyFor(int step) =>
+    (useForexLots and syminfo.type == "forex" ? lotSize * lotContract : baseQty) * stepMultiplier(step)
 roundTick(float value) => math.round_to_mintick(value)
 
 var array<line> tradeLines = array.new<line>()
@@ -563,10 +573,11 @@ if awaitingFirstFill and strategy.position_size != 0
     level3 := roundTick(l3)
     level4 := roundTick(l4)
     level5 := roundTick(l5)
-    be2 := roundTick((l1 + 2*l2) / 3)
-    be3 := roundTick((l1 + 2*l2 + 3*l3) / 6)
-    be4 := roundTick((l1 + 2*l2 + 3*l3 + 4*l4) / 10)
-    be5 := roundTick((l1 + 2*l2 + 3*l3 + 4*l4 + 5*l5) / 15)
+    // Planned weighted averages use the exact same 1x..5x schedule as order sizing.
+    be2 := roundTick((stepMultiplier(1)*l1 + stepMultiplier(2)*l2) / (stepMultiplier(1) + stepMultiplier(2)))
+    be3 := roundTick((stepMultiplier(1)*l1 + stepMultiplier(2)*l2 + stepMultiplier(3)*l3) / (stepMultiplier(1) + stepMultiplier(2) + stepMultiplier(3)))
+    be4 := roundTick((stepMultiplier(1)*l1 + stepMultiplier(2)*l2 + stepMultiplier(3)*l3 + stepMultiplier(4)*l4) / (stepMultiplier(1) + stepMultiplier(2) + stepMultiplier(3) + stepMultiplier(4)))
+    be5 := roundTick((stepMultiplier(1)*l1 + stepMultiplier(2)*l2 + stepMultiplier(3)*l3 + stepMultiplier(4)*l4 + stepMultiplier(5)*l5) / (stepMultiplier(1) + stepMultiplier(2) + stepMultiplier(3) + stepMultiplier(4) + stepMultiplier(5)))
     stepDistance := math.abs(level2 - level1)
     snapshotExists := true
     snapshotBull := setupBull
