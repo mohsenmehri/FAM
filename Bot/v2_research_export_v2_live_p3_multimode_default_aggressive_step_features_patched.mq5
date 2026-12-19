@@ -858,7 +858,7 @@ input bool   inp_reference_check_higher = false;
 input ENUM_TIMEFRAMES inp_reference_higher_tf = PERIOD_D1;
 input group "=============== Divergence.txt orders / estimated break-even ==============="
 input int    inp_reference_min_signal_bars = 0;
-input int    inp_reference_atr_period = 4;
+input int    inp_reference_atr_period = 14;
 input double inp_reference_atr_multiplier = 2.5;
 input double inp_reference_base_lot = 0.01; // MT5 lots; Pine contract units are not interchangeable with broker lots.
 input double inp_reference_entry_fee_percent = 0.0008; // Pine strategy.commission.percent (%)
@@ -2866,7 +2866,7 @@ struct SPositionOpenRecord
    datetime open_time;
    bool     is_buy;
    string   signal_source;       // CONFIRMED or LIVE_P3
-   int      indicator_shift_used;   // 0 = live state captured at actual fill time
+   int      indicator_shift_used;   // 1 = previous fully closed bar; fill observables are stored separately
    double   fill_price;
    double   planned_entry_level;
    // Strategy risk/targets (this EA has no fixed broker SL price)
@@ -20530,7 +20530,8 @@ double GetAccountStopFloatingPnL()
       if(!g_setups[s].is_active) continue;
       double oc = 0.0, cc = 0.0, sw = 0.0, vol = 0.0;
       int pcnt = 0;
-      if(GetNetBasketCostData(s, oc, cc, sw, vol, pcnt))
+      bool cost_data_complete = false;
+      if(GetNetBasketCostData(s, oc, cc, sw, vol, pcnt, cost_data_complete) && cost_data_complete)
          ea_floating += oc;
    }
    return ea_floating;
@@ -43608,13 +43609,15 @@ bool GetNetBasketCostData(int idx,
                           double &estimated_close_cost,
                           double &swap_total,
                           double &total_volume,
-                          int &position_count)
+                          int &position_count,
+                          bool &cost_data_complete)
 {
    open_costs_signed = 0.0;
    estimated_close_cost = 0.0;
    swap_total = 0.0;
    total_volume = 0.0;
    position_count = 0;
+   cost_data_complete = false;
    string cf = BuildComment(g_setups[idx].setup_id);
    ulong position_ids[];
    ulong pos_sig = 0;
@@ -43657,6 +43660,7 @@ bool GetNetBasketCostData(int idx,
       open_costs_signed = s_cost_open[idx];
       double max_rate = MathMax(s_cost_rate[idx], GetObservedCloseCostPerLot());
       estimated_close_cost = max_rate * total_volume;
+      cost_data_complete = s_cost_complete[idx];
       return true;
    }
    datetime from_time = g_setups[idx].created_time - 86400;
@@ -43708,6 +43712,7 @@ bool GetNetBasketCostData(int idx,
    // brokers that book commission only on closing deals.
    max_cost_per_lot = MathMax(max_cost_per_lot, GetObservedCloseCostPerLot());
    estimated_close_cost = max_cost_per_lot * total_volume;
+   cost_data_complete = all_seen;
    return true;
 }
 bool ReferenceOrderIsActive(const ulong ticket, double &initial_volume, double &current_volume)
@@ -44157,7 +44162,9 @@ bool ReferenceRealCostBreakEven(const int idx, const double average, double &out
    if(!ReferenceValid(average) || average <= 0.0 || tick <= 0.0) return false;
    double open_costs_signed = 0.0, est_close_cost = 0.0, swap_total = 0.0, total_vol = 0.0;
    int pos_cnt = 0;
-   if(!GetNetBasketCostData(idx, open_costs_signed, est_close_cost, swap_total, total_vol, pos_cnt))
+   bool cost_data_complete = false;
+   if(!GetNetBasketCostData(idx, open_costs_signed, est_close_cost, swap_total, total_vol,
+                            pos_cnt, cost_data_complete) || !cost_data_complete)
       return false;
    if(total_vol <= 0.0) return false;
    double tick_val = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_VALUE_PROFIT);
@@ -44226,12 +44233,12 @@ void ManageReferenceSetup(const int idx)
       }
       double stop_open_costs = 0.0, stop_close_cost = 0.0, stop_swap = 0.0, stop_volume = 0.0;
       int stop_positions = 0;
+      bool stop_costs_complete = false;
       if(GetNetBasketCostData(idx, stop_open_costs, stop_close_cost, stop_swap,
-                              stop_volume, stop_positions))
+                              stop_volume, stop_positions, stop_costs_complete))
       {
-         floating_net += stop_open_costs;
-         if(inp_dollar_stop_include_close_cost)
-            floating_net -= stop_close_cost;
+         if(stop_costs_complete) floating_net += stop_open_costs;
+         if(inp_dollar_stop_include_close_cost) floating_net -= stop_close_cost;
       }
       if(floating_net <= -ref_dollar_stop)
       {
@@ -45916,7 +45923,7 @@ int OnInit()
          "|BE_Mode=",(inp_reference_be_use_real_costs ? "REAL_COMMISSION_SWAP_EXIT_COST" : "PINE_PERCENT_PARITY"),
          "|StopCloseCost=",(inp_dollar_stop_include_close_cost ? "INCLUDED" : "PARITY_EXCLUDED"));
    Print("INDICATOR_AUDIT|LadderATR=ATR(",inp_reference_atr_period,")x",DoubleToString(inp_reference_atr_multiplier,2),
-         "|PineDefaultATR=4|DiagMtfATR=ATR(",inp_atr_period,")|DatasetFastEMA=EMA20|DiagPngFastEMA=EMA30|DatasetRSI=WILDER_IRSI");
+         "|PineDefaultATR=14|DiagMtfATR=ATR(",inp_atr_period,")|DatasetFastEMA=EMA20|DiagPngFastEMA=EMA30|DatasetRSI=WILDER_IRSI");
    double ref_stop_active = (inp_reference_emergency_stop_dollars > 0.0)
                             ? inp_reference_emergency_stop_dollars : inp_max_loss_dollars;
    if(ref_stop_active > 0.0)
