@@ -20070,7 +20070,8 @@ ulong ReferenceFindStep1Order(const int idx, const bool check_history)
 bool ReferenceSyncFirstFill(const int idx)
 {
    if(idx < 0 || idx >= g_setup_cnt) return false;
-   if(g_setups[idx].current_step > 0 && !g_setups[idx].reference_leg_partial[0]) return true;
+   if(g_setups[idx].current_step > 0 && !g_setups[idx].reference_leg_partial[0] &&
+      g_setups[idx].reference_leg_recorded[0]) return true;
    if(g_setups[idx].current_step > 0 && g_setups[idx].reference_leg_partial[0] &&
       g_setups[idx].reference_leg_recorded[0])
    {
