@@ -1105,6 +1105,7 @@ input bool  inp_autosave_state_on_close  = false;
 input bool  inp_autosave_state_on_timer  = true;
 input group "=============== Fast Backtest Mode ==============="
 input bool  inp_fast_backtest_mode = true;
+input bool  inp_tester_screenshot_enable = false; // Opt in to STOP/WIN PNGs in Strategy Tester; live behavior unchanged.
 //========================================================
 // Enums related to trade summary
 //========================================================
@@ -13116,6 +13117,14 @@ datetime g_last_bear_p1_time=0, g_last_bear_p2_time=0;
 datetime g_last_bull_sig_time=0, g_last_bear_sig_time=0, g_last_pivot_check=0;
 datetime g_pos_open_time=0, g_last_stats_update=0;
 bool g_testing=false, g_visual=false, g_last_was_bull=false;
+bool StopScreenshotEnabled()
+{
+   return inp_screenshot_on_stop && (!g_testing || inp_tester_screenshot_enable);
+}
+bool WinScreenshotEnabled()
+{
+   return inp_win_screenshot_enable && (!g_testing || inp_tester_screenshot_enable);
+}
 string g_symbol_name="";
 string g_export_path="", g_entry_date="", g_entry_time="", g_stats_comment="";
 int g_piv1_dist=0, g_piv2_dist=0;
@@ -17359,7 +17368,7 @@ void ReferenceHandleSignal(const bool bullish,const SReferencePattern &pattern,c
    // Immediate entry FIRST (zero delay before chart object creation); render
    // the BUY/SELL chart label only after the market order is submitted.
    bool opened = OpenReferenceTrade(bullish, bar, source);
-   if(opened && (bullish ? inp_reference_show_bull : inp_reference_show_bear))
+   if(opened && (!g_testing || g_visual) && (bullish ? inp_reference_show_bull : inp_reference_show_bear))
    {
       string sigName = "DIVSIG_" + (bullish ? "BUY_" : "SELL_") + TimeToString(bar.time, TIME_DATE | TIME_MINUTES | TIME_SECONDS);
       ObjectDelete(0, sigName);
@@ -43621,7 +43630,7 @@ void AccountStopCheck()
       }
    }
    string orphan_overlay = "";
-   if(!had_active_setup && inp_screenshot_on_stop)
+   if(!had_active_setup && StopScreenshotEnabled())
    {
       orphan_overlay = BuildStopScreenshotTradesOverlay(0, false, false, 0, "ACCOUNT_STOP", floating);
       if(g_testing)
@@ -43644,7 +43653,7 @@ void AccountStopCheck()
       if(OrderGetInteger(ORDER_MAGIC) != (long)inp_magic_number) continue;
       g_trade.OrderDelete(t);
    }
-   if(!had_active_setup && inp_screenshot_on_stop && !g_testing)
+   if(!had_active_setup && StopScreenshotEnabled() && !g_testing)
       CaptureStopScreenshotInternal(0, false, false, 0, "ACCOUNT_STOP", floating, orphan_overlay);
 }
 void ManageSetups()
@@ -44890,7 +44899,7 @@ void CloseSetupWithReason(int idx, string reason)
    bool is_stop_evt = IsStopCloseEvent(reason, evt_str);
    double pre_close_pnl = is_stop_evt ? GetOpenSetupFloatingProfit(g_setups[idx].setup_id) : 0.0;
    string stop_overlay = "";
-   if(is_stop_evt && inp_screenshot_on_stop && idx < MAX_SETUPS && !g_setup_stop_shot_taken[idx])
+   if(is_stop_evt && StopScreenshotEnabled() && idx < MAX_SETUPS && !g_setup_stop_shot_taken[idx])
    {
       stop_overlay = BuildStopScreenshotTradesOverlay(g_setups[idx].setup_id, true,
                                                       g_setups[idx].is_bullish,
@@ -44944,9 +44953,9 @@ void CloseSetupWithReason(int idx, string reason)
          }
       }
       // On Live/Demo accounts close FIRST for zero slippage, then capture the stop screenshot.
-      if(is_stop_evt && inp_screenshot_on_stop && idx < MAX_SETUPS && !g_setup_stop_shot_taken[idx])
+      if(is_stop_evt && StopScreenshotEnabled() && idx < MAX_SETUPS && !g_setup_stop_shot_taken[idx])
          CaptureStopScreenshotForSetup(idx, reason, evt_str, realized, stop_overlay);
-      else if(!is_stop_evt && realized > 0.0 && inp_win_screenshot_enable)
+      else if(!is_stop_evt && realized > 0.0 && WinScreenshotEnabled())
          CaptureWinScreenshotForSetup(idx, reason, evt_str, realized);
       g_setups[idx].external_close_handled = true;
       g_profile_stats[(int)TestProfile].completed++;
@@ -46365,13 +46374,13 @@ int OnInit()
    g_win_shot_elig_cnt = 0;
    g_win_shot_elig_long = 0;
    g_win_shot_elig_short = 0;
-   if(inp_screenshot_on_stop && !MQLInfoInteger(MQL_OPTIMIZATION))
+   if(StopScreenshotEnabled() && !MQLInfoInteger(MQL_OPTIMIZATION))
    {
       string ss_folder_disp = (inp_stop_screenshot_folder == "" ? "<root>" : inp_stop_screenshot_folder);
       Print("STOP_SCREENSHOT|Enabled=YES|Mode=PURE_MQL5_UNIFIED_SIGNAL_DIAG(ZERO_DLL)|Subfolders=LONG+SHORT|Folder=",
             ss_folder_disp, "|CopyToCommon=", (inp_stop_screenshot_copy_common ? "YES" : "NO"));
    }
-   if(inp_win_screenshot_enable && !MQLInfoInteger(MQL_OPTIMIZATION))
+   if(WinScreenshotEnabled() && !MQLInfoInteger(MQL_OPTIMIZATION))
    {
       string ws_folder_disp = (inp_win_screenshot_folder == "" ? "<root>" : inp_win_screenshot_folder);
       Print("WIN_SCREENSHOT|Enabled=YES|EveryNPerSide=", MathMax(1, inp_win_screenshot_every_n),
@@ -48644,7 +48653,7 @@ void HandleExternalClose(int idx)
          "| Profit: $", DoubleToString(profit, 2));
    if(IsStopCloseEvent(reason, evt_str))
       CaptureStopScreenshotForSetup(idx, reason, evt_str, profit, "");
-   else if(profit > 0.0 && inp_win_screenshot_enable)
+   else if(profit > 0.0 && WinScreenshotEnabled())
       CaptureWinScreenshotForSetup(idx, reason, evt_str, profit);
    g_profile_stats[(int)TestProfile].completed++;
    g_profile_stats[(int)TestProfile].total_pnl+=profit;
@@ -54483,7 +54492,7 @@ bool CaptureStopScreenshotInternal(const int setup_id, const bool has_dir,
                                    const string reason, const double pnl,
                                    const string prebuilt_overlay)
 {
-   if(!inp_screenshot_on_stop) return false;
+   if(!StopScreenshotEnabled()) return false;
    if(MQLInfoInteger(MQL_OPTIMIZATION)) return false;
    string raw_folder = inp_stop_screenshot_folder;
    StringTrimLeft(raw_folder);
@@ -54671,7 +54680,7 @@ void CaptureStopScreenshotForSetup(const int idx, const string reason,
                                    const string evt_str, const double pnl,
                                    const string prebuilt_overlay)
 {
-   if(!inp_screenshot_on_stop) return;
+   if(!StopScreenshotEnabled()) return;
    if(idx < 0 || idx >= g_setup_cnt || idx >= MAX_SETUPS) return;
    if(g_setup_stop_shot_taken[idx]) return;
    if(!IsStopCloseEvent(reason, evt_str)) return;
@@ -54684,7 +54693,7 @@ void CaptureStopScreenshotForSetup(const int idx, const string reason,
 void CaptureWinScreenshotForSetup(const int idx, const string reason,
                                   const string evt_str, const double pnl)
 {
-   if(!inp_win_screenshot_enable) return;
+   if(!WinScreenshotEnabled()) return;
    if(MQLInfoInteger(MQL_OPTIMIZATION)) return;
    if(idx < 0 || idx >= g_setup_cnt || idx >= MAX_SETUPS) return;
    if(g_setup_win_shot_taken[idx]) return;
