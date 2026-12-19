@@ -2188,6 +2188,10 @@ struct SEntrySnapshot
    bool     qc_spread_normal;
    bool     qc_all_indicators_ok;
    bool     qc_no_future_leak;
+   bool     qc_causal_dw_ok;
+   bool     feature_shift0_detected;
+   int      ref_atr_period_used;
+   int      diag_atr_period_used;
    bool     qc_has_ema_data;
    bool     qc_has_rsi_data;
    bool     qc_has_adx_data;
@@ -2456,6 +2460,10 @@ struct SEntrySnapshot
       qc_spread_normal = false;
       qc_all_indicators_ok = false;
       qc_no_future_leak = false;
+      qc_causal_dw_ok = false;
+      feature_shift0_detected = false;
+      ref_atr_period_used = 0;
+      diag_atr_period_used = 0;
       qc_has_ema_data = false;
       qc_has_rsi_data = false;
       qc_has_adx_data = false;
@@ -7544,7 +7552,8 @@ struct STimeframeData
    int handle_ema_50;
    int handle_ema_100;
    int handle_ema_200;
-   //================ OPTIONAL HANDLES (research dataset) =============
+   //================ OPTIONAL HANDLES (research dataset / diagnostics) ==
+   int handle_ema_30;
    int handle_macd;
    int handle_bb;
    int handle_stoch;
@@ -7562,6 +7571,7 @@ struct STimeframeData
    double buffer_ema_100[];
    double buffer_ema_200[];
    //================ OPTIONAL BUFFERS ================================
+   double buffer_ema_30[]; // Independent EMA(30) buffer matching diagnostic PNG panels (never aliased to EMA20)
    // MACD
    double buffer_macd_main[];
    double buffer_macd_signal[];
@@ -7589,6 +7599,7 @@ struct STimeframeData
       handle_ema_100 = INVALID_HANDLE;
       handle_ema_200 = INVALID_HANDLE;
       // optional
+      handle_ema_30 = INVALID_HANDLE;
       handle_macd  = INVALID_HANDLE;
       handle_bb    = INVALID_HANDLE;
       handle_stoch = INVALID_HANDLE;
@@ -7606,6 +7617,7 @@ struct STimeframeData
       ArrayResize(buffer_ema_100,   buffer_size);
       ArrayResize(buffer_ema_200,   buffer_size);
       // optional buffers
+      ArrayResize(buffer_ema_30,      buffer_size);
       ArrayResize(buffer_macd_main,   buffer_size);
       ArrayResize(buffer_macd_signal, buffer_size);
       ArrayResize(buffer_macd_hist,   buffer_size);
@@ -7617,6 +7629,7 @@ struct STimeframeData
       ArrayResize(buffer_wpr,         buffer_size);
       SetBuffersAsSeries();
       // initialize optional buffers to zero
+      ArrayInitialize(buffer_ema_30,      0.0);
       ArrayInitialize(buffer_macd_main,   0.0);
       ArrayInitialize(buffer_macd_signal, 0.0);
       ArrayInitialize(buffer_macd_hist,   0.0);
@@ -7642,6 +7655,7 @@ struct STimeframeData
       ArraySetAsSeries(buffer_ema_100, true);
       ArraySetAsSeries(buffer_ema_200, true);
       // optional
+      ArraySetAsSeries(buffer_ema_30, true);
       ArraySetAsSeries(buffer_macd_main, true);
       ArraySetAsSeries(buffer_macd_signal, true);
       ArraySetAsSeries(buffer_macd_hist, true);
@@ -7667,6 +7681,7 @@ struct STimeframeData
       ArrayFree(buffer_ema_100);
       ArrayFree(buffer_ema_200);
       // optional
+      ArrayFree(buffer_ema_30);
       ArrayFree(buffer_macd_main);
       ArrayFree(buffer_macd_signal);
       ArrayFree(buffer_macd_hist);
@@ -7699,7 +7714,8 @@ struct STimeframeData
           handle_ema_200 != INVALID_HANDLE);
       if(!base_ok)
          return false;
-      //================ OPTIONAL (research only) =================
+      //================ OPTIONAL (research / diagnostics) =========
+      handle_ema_30 = iMA(symbol, timeframe, 30, 0, MODE_EMA, PRICE_CLOSE);
       handle_macd  = iMACD(symbol, timeframe, 12, 26, 9, PRICE_CLOSE);
       handle_bb    = iBands(symbol, timeframe, 20, 0, 2.0, PRICE_CLOSE);
       handle_stoch = iStochastic(symbol, timeframe, 5, 3, 3, MODE_SMA, STO_LOWHIGH);
@@ -7723,6 +7739,7 @@ struct STimeframeData
       if(handle_ema_100 != INVALID_HANDLE) { IndicatorRelease(handle_ema_100); handle_ema_100 = INVALID_HANDLE; }
       if(handle_ema_200 != INVALID_HANDLE) { IndicatorRelease(handle_ema_200); handle_ema_200 = INVALID_HANDLE; }
       // optional
+      if(handle_ema_30 != INVALID_HANDLE) { IndicatorRelease(handle_ema_30); handle_ema_30 = INVALID_HANDLE; }
       if(handle_macd  != INVALID_HANDLE) { IndicatorRelease(handle_macd);  handle_macd = INVALID_HANDLE; }
       if(handle_bb    != INVALID_HANDLE) { IndicatorRelease(handle_bb);    handle_bb = INVALID_HANDLE; }
       if(handle_stoch != INVALID_HANDLE) { IndicatorRelease(handle_stoch); handle_stoch = INVALID_HANDLE; }
@@ -7744,6 +7761,14 @@ struct STimeframeData
           CopyBuffer(handle_ema_200, 0, 0, count, buffer_ema_200) > 0);
       if(!base_ok)
          return false;
+      //================ OPTIONAL: EMA30 (diagnostic parity) =========
+      if(handle_ema_30 != INVALID_HANDLE)
+      {
+         if(CopyBuffer(handle_ema_30, 0, 0, count, buffer_ema_30) <= 0)
+            ArrayInitialize(buffer_ema_30, 0.0);
+      }
+      else
+         ArrayInitialize(buffer_ema_30, 0.0);
       //================ OPTIONAL: MACD =================
       // MQL5 iMACD has only MAIN and SIGNAL buffers.
       // Histogram is calculated manually as MAIN - SIGNAL.
@@ -18274,17 +18299,13 @@ bool PO_CalcActualBasketBE(const int setup_idx,const int upto_step,double &out_b
 }
 void PO_FillLivePriceAction(SEntrySnapshot &sn)
 {
-   double o = iOpen(_Symbol, PERIOD_CURRENT, 0);
-   double h = iHigh(_Symbol, PERIOD_CURRENT, 0);
-   double l = iLow(_Symbol, PERIOD_CURRENT, 0);
-   double c = iClose(_Symbol, PERIOD_CURRENT, 0);
-   if(o <= 0.0 || h <= 0.0 || l <= 0.0 || c <= 0.0)
-   {
-      o = iOpen(_Symbol, PERIOD_CURRENT, 1);
-      h = iHigh(_Symbol, PERIOD_CURRENT, 1);
-      l = iLow(_Symbol, PERIOD_CURRENT, 1);
-      c = iClose(_Symbol, PERIOD_CURRENT, 1);
-   }
+   // Strictly closed bar (Shift 1) to eliminate forming-bar Shift-0 leakage.
+   // Fill-time execution observables (fill_price, fill_time, spread_entry) remain
+   // separated from closed-bar candle/indicator features.
+   double o = iOpen(_Symbol, PERIOD_CURRENT, 1);
+   double h = iHigh(_Symbol, PERIOD_CURRENT, 1);
+   double l = iLow(_Symbol, PERIOD_CURRENT, 1);
+   double c = iClose(_Symbol, PERIOD_CURRENT, 1);
    sn.candle_open  = o;
    sn.candle_high  = h;
    sn.candle_low   = l;
@@ -18297,12 +18318,11 @@ void PO_FillLivePriceAction(SEntrySnapshot &sn)
    sn.candle_lower_wick = MathMin(o, c) - l;
    sn.signal_clv        = (range > 0.0) ? ((c - l) / range) : 0.5;
    sn.signal_body_ratio = (range > 0.0) ? (body / range) : 0.0;
-   double atr_m1 = g_tf[TF_IDX_MAIN].GetBufferValue(g_tf[TF_IDX_MAIN].buffer_atr, 0);
-   if(atr_m1 <= 0.0) atr_m1 = g_tf[TF_IDX_MAIN].GetBufferValue(g_tf[TF_IDX_MAIN].buffer_atr, 1);
+   double atr_m1 = g_tf[TF_IDX_MAIN].GetBufferValue(g_tf[TF_IDX_MAIN].buffer_atr, 1);
    sn.candle_atr_norm = (atr_m1 > 0.0) ? (range / atr_m1) : 0.0;
    sn.spread_entry = (int)SymbolInfoInteger(_Symbol, SYMBOL_SPREAD);
    sn.spread_atr_ratio = (atr_m1 > 0.0) ? (sn.spread_entry * _Point / atr_m1) : 0.0;
-   sn.tick_volume = iVolume(_Symbol, PERIOD_CURRENT, 0);
+   sn.tick_volume = iVolume(_Symbol, PERIOD_CURRENT, 1);
    sn.is_bull_candle = (c > o);
    sn.is_bear_candle = (c < o);
    double lower_wick = sn.candle_lower_wick;
@@ -18311,8 +18331,8 @@ void PO_FillLivePriceAction(SEntrySnapshot &sn)
                      ((lower_wick > body * 2.0 && upper_wick < body * 0.5) ||
                       (upper_wick > body * 2.0 && lower_wick < body * 0.5));
    sn.is_long_body = (range > 0.0) && (body > range * 0.6);
-   double prev_h = iHigh(_Symbol, PERIOD_CURRENT, 1);
-   double prev_l = iLow(_Symbol, PERIOD_CURRENT, 1);
+   double prev_h = iHigh(_Symbol, PERIOD_CURRENT, 2);
+   double prev_l = iLow(_Symbol, PERIOD_CURRENT, 2);
    sn.is_inside_bar  = (h <= prev_h && l >= prev_l);
    sn.is_outside_bar = (h >= prev_h && l <= prev_l);
 }
@@ -18320,11 +18340,12 @@ void PO_FillLiveTickVolumeNormalized(SEntrySnapshot &sn)
 {
    sn.tick_volume_ratio_20  = 0.0;
    sn.tick_volume_zscore_20 = 0.0;
-   long vol0 = iVolume(_Symbol, PERIOD_CURRENT, 0);
-   if(vol0 <= 0) return;
+   // Closed bar Shift 1 compared against strictly prior 20 closed bars (Shift 2..21).
+   long vol1 = iVolume(_Symbol, PERIOD_CURRENT, 1);
+   if(vol1 <= 0) return;
    double sum = 0.0, sumsq = 0.0;
    int cnt = 0;
-   for(int sh = 1; sh <= 20; sh++)
+   for(int sh = 2; sh <= 21; sh++)
    {
       long v = iVolume(_Symbol, PERIOD_CURRENT, sh);
       if(v <= 0) continue;
@@ -18339,8 +18360,8 @@ void PO_FillLiveTickVolumeNormalized(SEntrySnapshot &sn)
    double var = (sumsq / cnt) - (mean * mean);
    if(var < 0.0) var = 0.0;
    double std = MathSqrt(var);
-   sn.tick_volume_ratio_20 = (double)vol0 / mean;
-   sn.tick_volume_zscore_20 = (std > 0.0000001) ? (((double)vol0 - mean) / std) : 0.0;
+   sn.tick_volume_ratio_20 = (double)vol1 / mean;
+   sn.tick_volume_zscore_20 = (std > 0.0000001) ? (((double)vol1 - mean) / std) : 0.0;
 }
 void PO_CaptureStepContextSnapshot(const int setup_idx,const bool is_buy,const datetime fill_time,SEntrySnapshot &sn)
 {
@@ -18355,8 +18376,7 @@ void PO_CaptureStepContextSnapshot(const int setup_idx,const bool is_buy,const d
    CaptureLiquiditySweepFeatures(sn);
    CaptureBOSCHOCHRangeFeatures(sn);
    CaptureStructureEventFeatures(sn);
-   double atr_main = g_tf[TF_IDX_MAIN].GetBufferValue(g_tf[TF_IDX_MAIN].buffer_atr, 0);
-   if(atr_main <= 0.0) atr_main = g_tf[TF_IDX_MAIN].GetBufferValue(g_tf[TF_IDX_MAIN].buffer_atr, 1);
+   double atr_main = g_tf[TF_IDX_MAIN].GetBufferValue(g_tf[TF_IDX_MAIN].buffer_atr, 1);
    double pivot_price = 0.0;
    if(is_buy && g_bull_piv_cnt >= 1)
       pivot_price = g_bull_pivots[g_bull_piv_cnt - 1].price_level;
@@ -18556,21 +18576,23 @@ void RecordPositionOpenBySetup(int setup_idx,
    rec.rsi_gate_passed = step_ctx.rsi_gate_passed;
    for(int tf = 0; tf < TF_COUNT; tf++)
    {
-      // Refresh and capture the forming values that existed at actual fill time.
+      // Capture strictly closed bar (Shift 1) MTF indicators so dataset features
+      // have zero forming-candle Shift-0 instability/lookahead; fill_price &
+      // fill_time remain cleanly separated as execution-time observables.
       g_tf[tf].CopyIndicatorBuffers(MIN_BUFFER_DEPTH);
-      double price_tf = iClose(_Symbol, g_tf[tf].timeframe, 0);
+      double price_tf = iClose(_Symbol, g_tf[tf].timeframe, 1);
       if(price_tf <= 0.0)
          price_tf = fill_price;
-      double rsi = g_tf[tf].GetBufferValue(g_tf[tf].buffer_rsi, 0);
-      double adx = g_tf[tf].GetBufferValue(g_tf[tf].buffer_adx, 0);
-      double cci = g_tf[tf].GetBufferValue(g_tf[tf].buffer_cci, 0);
-      double atr = g_tf[tf].GetBufferValue(g_tf[tf].buffer_atr, 0);
-      double pdi = g_tf[tf].GetBufferValue(g_tf[tf].buffer_plus_di, 0);
-      double mdi = g_tf[tf].GetBufferValue(g_tf[tf].buffer_minus_di, 0);
-      double e20  = g_tf[tf].GetBufferValue(g_tf[tf].buffer_ema_20, 0);
-      double e50  = g_tf[tf].GetBufferValue(g_tf[tf].buffer_ema_50, 0);
-      double e100 = g_tf[tf].GetBufferValue(g_tf[tf].buffer_ema_100, 0);
-      double e200 = g_tf[tf].GetBufferValue(g_tf[tf].buffer_ema_200, 0);
+      double rsi = g_tf[tf].GetBufferValue(g_tf[tf].buffer_rsi, 1);
+      double adx = g_tf[tf].GetBufferValue(g_tf[tf].buffer_adx, 1);
+      double cci = g_tf[tf].GetBufferValue(g_tf[tf].buffer_cci, 1);
+      double atr = g_tf[tf].GetBufferValue(g_tf[tf].buffer_atr, 1);
+      double pdi = g_tf[tf].GetBufferValue(g_tf[tf].buffer_plus_di, 1);
+      double mdi = g_tf[tf].GetBufferValue(g_tf[tf].buffer_minus_di, 1);
+      double e20  = g_tf[tf].GetBufferValue(g_tf[tf].buffer_ema_20, 1);
+      double e50  = g_tf[tf].GetBufferValue(g_tf[tf].buffer_ema_50, 1);
+      double e100 = g_tf[tf].GetBufferValue(g_tf[tf].buffer_ema_100, 1);
+      double e200 = g_tf[tf].GetBufferValue(g_tf[tf].buffer_ema_200, 1);
       if(rsi > 0.0 && rsi <= 100.0 &&
          adx > 0.0 && adx <= 100.0 &&
          atr > 0.0 &&
@@ -18597,14 +18619,14 @@ void RecordPositionOpenBySetup(int setup_idx,
          rec.trend_regime[tf] = PO_TrendFromEMAOrder(rec.ema_order[tf]);
          rec.price_above_ema200[tf] = (price_tf > e200);
          //================= v9 NEW: extended feature capture =================
-         // --- slopes over the last 5 closed bars (live shift 0 vs shift 5) ---
-         double rsi6 = g_tf[tf].GetBufferValue(g_tf[tf].buffer_rsi, 5);
-         double cci6 = g_tf[tf].GetBufferValue(g_tf[tf].buffer_cci, 5);
-         double adx6 = g_tf[tf].GetBufferValue(g_tf[tf].buffer_adx, 5);
-         double atr6 = g_tf[tf].GetBufferValue(g_tf[tf].buffer_atr, 5);
-         double e20_6  = g_tf[tf].GetBufferValue(g_tf[tf].buffer_ema_20, 5);
-         double e50_6  = g_tf[tf].GetBufferValue(g_tf[tf].buffer_ema_50, 5);
-         double e200_6 = g_tf[tf].GetBufferValue(g_tf[tf].buffer_ema_200, 5);
+         // --- slopes over the last 5 strictly closed bars (Shift 1 vs Shift 6) ---
+         double rsi6 = g_tf[tf].GetBufferValue(g_tf[tf].buffer_rsi, 6);
+         double cci6 = g_tf[tf].GetBufferValue(g_tf[tf].buffer_cci, 6);
+         double adx6 = g_tf[tf].GetBufferValue(g_tf[tf].buffer_adx, 6);
+         double atr6 = g_tf[tf].GetBufferValue(g_tf[tf].buffer_atr, 6);
+         double e20_6  = g_tf[tf].GetBufferValue(g_tf[tf].buffer_ema_20, 6);
+         double e50_6  = g_tf[tf].GetBufferValue(g_tf[tf].buffer_ema_50, 6);
+         double e200_6 = g_tf[tf].GetBufferValue(g_tf[tf].buffer_ema_200, 6);
          if(PO_ValidNum(rsi6)) rec.rsi_slope_5[tf] = (rsi - rsi6) / 5.0;
          if(PO_ValidNum(cci6)) rec.cci_slope_5[tf] = (cci - cci6) / 5.0;
          if(PO_ValidNum(adx6)) rec.adx_slope_5[tf] = (adx - adx6) / 5.0;
@@ -18627,11 +18649,11 @@ void RecordPositionOpenBySetup(int setup_idx,
             double emin = MathMin(MathMin(e20, e50), MathMin(e100, e200));
             rec.ema_compression[tf] = (emax - emin) / atr;
          }
-         // --- MACD ---
+         // --- MACD (strictly closed bar Shift 1) ---
          if(g_tf[tf].handle_macd != INVALID_HANDLE)
          {
-            double mm = g_tf[tf].GetBufferValue(g_tf[tf].buffer_macd_main, 0);
-            double ms = g_tf[tf].GetBufferValue(g_tf[tf].buffer_macd_signal, 0);
+            double mm = g_tf[tf].GetBufferValue(g_tf[tf].buffer_macd_main, 1);
+            double ms = g_tf[tf].GetBufferValue(g_tf[tf].buffer_macd_signal, 1);
             if(PO_ValidNum(mm) && PO_ValidNum(ms) && !(mm == 0.0 && ms == 0.0))
             {
                rec.macd_main[tf]   = mm;
@@ -18640,11 +18662,11 @@ void RecordPositionOpenBySetup(int setup_idx,
                rec.has_macd[tf]    = true;
             }
          }
-         // --- Stochastic ---
+         // --- Stochastic (strictly closed bar Shift 1) ---
          if(g_tf[tf].handle_stoch != INVALID_HANDLE)
          {
-            double sk = g_tf[tf].GetBufferValue(g_tf[tf].buffer_stoch_k, 0);
-            double sd = g_tf[tf].GetBufferValue(g_tf[tf].buffer_stoch_d, 0);
+            double sk = g_tf[tf].GetBufferValue(g_tf[tf].buffer_stoch_k, 1);
+            double sd = g_tf[tf].GetBufferValue(g_tf[tf].buffer_stoch_d, 1);
             if(PO_ValidNum(sk) && PO_ValidNum(sd) &&
                sk >= 0.0 && sk <= 100.0 && sd >= 0.0 && sd <= 100.0 &&
                !(sk == 0.0 && sd == 0.0))
@@ -18654,22 +18676,22 @@ void RecordPositionOpenBySetup(int setup_idx,
                rec.has_stoch[tf] = true;
             }
          }
-         // --- Williams %R ---
+         // --- Williams %R (strictly closed bar Shift 1) ---
          if(g_tf[tf].handle_wpr != INVALID_HANDLE)
          {
-            double w = g_tf[tf].GetBufferValue(g_tf[tf].buffer_wpr, 0);
+            double w = g_tf[tf].GetBufferValue(g_tf[tf].buffer_wpr, 1);
             if(PO_ValidNum(w) && w >= -100.0 && w <= 0.0)
             {
                rec.wpr[tf]     = w;
                rec.has_wpr[tf] = true;
             }
          }
-         // --- Bollinger Bands ---
+         // --- Bollinger Bands (strictly closed bar Shift 1) ---
          if(g_tf[tf].handle_bb != INVALID_HANDLE)
          {
-            double bu = g_tf[tf].GetBufferValue(g_tf[tf].buffer_bb_upper, 0);
-            double bl = g_tf[tf].GetBufferValue(g_tf[tf].buffer_bb_lower, 0);
-            double bm = g_tf[tf].GetBufferValue(g_tf[tf].buffer_bb_middle, 0);
+            double bu = g_tf[tf].GetBufferValue(g_tf[tf].buffer_bb_upper, 1);
+            double bl = g_tf[tf].GetBufferValue(g_tf[tf].buffer_bb_lower, 1);
+            double bm = g_tf[tf].GetBufferValue(g_tf[tf].buffer_bb_middle, 1);
             if(PO_ValidNum(bu) && PO_ValidNum(bl) && PO_ValidNum(bm) &&
                bu > 0.0 && bl > 0.0 && bu > bl)
             {
@@ -18695,8 +18717,8 @@ void RecordPositionOpenBySetup(int setup_idx,
          rec.di_signed[tf] = di_signed_tf;
          rec.di_aligned[tf] = rec.is_buy ? (pdi - mdi) : (mdi - pdi);
 
-         double px5  = iClose(_Symbol, g_tf[tf].timeframe, 5);
-         double px10 = iClose(_Symbol, g_tf[tf].timeframe, 10);
+         double px5  = iClose(_Symbol, g_tf[tf].timeframe, 6);
+         double px10 = iClose(_Symbol, g_tf[tf].timeframe, 11);
          if(atr > 0.0 && PO_ValidNum(px5) && px5 > 0.0)   rec.roc5_atr[tf]  = (price_tf - px5)  / atr;
          if(atr > 0.0 && PO_ValidNum(px10) && px10 > 0.0)  rec.roc10_atr[tf] = (price_tf - px10) / atr;
 
@@ -20786,12 +20808,14 @@ void Fill_PriceAction(SEntrySnapshot &sn)
 double GetMainRSIValueAtShift(int shift)
 {
    if(shift < 0) return 0.0;
-   double vr = g_tf[TF_IDX_MAIN].GetBufferValue(g_tf[TF_IDX_MAIN].buffer_varsi, shift);
-   if(vr > 0.0 && vr <= 100.0)
-      return vr;
+   // Align with Wilder RSI (MT5 iRSI / Pine ta.rsi in Divergence.txt); never silently
+   // substitute legacy VA-RSI when standard Wilder RSI is available.
    double rr = g_tf[TF_IDX_MAIN].GetBufferValue(g_tf[TF_IDX_MAIN].buffer_rsi, shift);
    if(rr > 0.0 && rr <= 100.0)
       return rr;
+   double vr = g_tf[TF_IDX_MAIN].GetBufferValue(g_tf[TF_IDX_MAIN].buffer_varsi, shift);
+   if(vr > 0.0 && vr <= 100.0)
+      return vr;
    return 0.0;
 }
 bool ComputeConfirmationAfterP3(bool is_bull, int p3_shift)
@@ -21401,9 +21425,18 @@ void Fill_TF_Features(SEntrySnapshot &sn, int tf)
    // EMA compression
    sn.ema_compression[tf] = ComputeEMACompressionScore(tf, 1);
    // === MOMENTUM ===
-   double varsi = g_tf[tf].GetBufferValue(g_tf[tf].buffer_varsi, 1);
+   // Use standard Wilder RSI (iRSI / Pine ta.rsi parity) instead of overwriting with VA-RSI.
+   // On TF_IDX_MAIN prefer the exact reference Wilder RSI engine value when warmed up.
    double raw_rsi = g_tf[tf].GetBufferValue(g_tf[tf].buffer_rsi, 1);
-   sn.rsi[tf] = (varsi > 0 && varsi <= 100) ? varsi : raw_rsi;
+   double varsi   = g_tf[tf].GetBufferValue(g_tf[tf].buffer_varsi, 1);
+   double wilder_rsi = (raw_rsi > 0.0 && raw_rsi <= 100.0) ? raw_rsi : varsi;
+   if(tf == TF_IDX_MAIN && g_ref_index >= 0)
+   {
+      double ref_r = g_ref_history[g_ref_index % REF_HISTORY].rsi;
+      if(ReferenceValid(ref_r) && ref_r > 0.0 && ref_r <= 100.0)
+         wilder_rsi = ref_r;
+   }
+   sn.rsi[tf] = wilder_rsi;
    sn.rsi_dist_50[tf] = sn.rsi[tf] - 50.0;
    sn.cci[tf] = g_tf[tf].GetBufferValue(g_tf[tf].buffer_cci, 1);
    // RSI slope
@@ -21559,40 +21592,96 @@ void Fill_Regime(SEntrySnapshot &sn)
 // جایگذاری: قبل از CaptureEntrySnapshot
 // باید بعد از Fill_TF_Features فراخوانی شود
 //================================================================
+bool ComputeCausalPeriodOHL(const ENUM_TIMEFRAMES period_tf, const datetime cutoff_time,
+                            double &out_open, double &out_high, double &out_low)
+{
+   out_open = out_high = out_low = 0.0;
+   if(cutoff_time <= 0) return false;
+   int p_bar = iBarShift(_Symbol, period_tf, cutoff_time, false);
+   if(p_bar < 0) return false;
+   datetime period_start = iTime(_Symbol, period_tf, p_bar);
+   double p_open = iOpen(_Symbol, period_tf, p_bar);
+   if(period_start <= 0 || p_open <= 0.0 || period_start > cutoff_time) return false;
+   out_open = p_open;
+   out_high = p_open;
+   out_low  = p_open;
+   // Accumulate High/Low strictly from CLOSED lower-TF bars whose bar close time
+   // is <= cutoff_time (zero end-of-day / end-of-week future lookahead).
+   ENUM_TIMEFRAMES scan_tf = (period_tf == PERIOD_W1) ? PERIOD_M15 : PERIOD_M1;
+   int scan_sec = PeriodSeconds(scan_tf);
+   if(scan_sec <= 0) scan_sec = 60;
+   MqlRates rates[];
+   ArraySetAsSeries(rates, false);
+   int copied = CopyRates(_Symbol, scan_tf, period_start, cutoff_time, rates);
+   datetime last_closed_end = period_start;
+   int used_bars = 0;
+   if(copied > 0)
+   {
+      for(int i = 0; i < copied; i++)
+      {
+         datetime bt = rates[i].time;
+         datetime bt_end = bt + scan_sec;
+         if(bt < period_start || bt_end > cutoff_time) continue;
+         if(rates[i].high > out_high) out_high = rates[i].high;
+         if(rates[i].low  < out_low)  out_low  = rates[i].low;
+         if(bt_end > last_closed_end) last_closed_end = bt_end;
+         used_bars++;
+      }
+   }
+   // For Weekly scans, also include any closed M1 tail bars after the last closed M15 bar.
+   if(period_tf == PERIOD_W1 && last_closed_end < cutoff_time)
+   {
+      MqlRates m1_tail[];
+      ArraySetAsSeries(m1_tail, false);
+      int m1_sec = PeriodSeconds(PERIOD_M1);
+      int m1_cnt = CopyRates(_Symbol, PERIOD_M1, last_closed_end, cutoff_time, m1_tail);
+      for(int i = 0; i < m1_cnt; i++)
+      {
+         datetime bt = m1_tail[i].time;
+         if(bt < last_closed_end || bt + m1_sec > cutoff_time) continue;
+         if(m1_tail[i].high > out_high) out_high = m1_tail[i].high;
+         if(m1_tail[i].low  < out_low)  out_low  = m1_tail[i].low;
+         used_bars++;
+      }
+   }
+   // At the exact opening minute of a new day/week, 0 closed sub-bars exist yet and
+   // O == H == L == period open is strictly causal.
+   if(used_bars > 0 || (cutoff_time - period_start) < scan_sec)
+      return true;
+   return false;
+}
 void Fill_Distance(SEntrySnapshot &sn)
 {
    double price  = sn.candle_close;
    double atr_h1 = sn.atr[TF_IDX_H1];
    if(atr_h1 <= 0) atr_h1 = sn.atr[TF_IDX_MAIN];
    if(atr_h1 <= 0) atr_h1 = 1.0;
-   // === Daily ===
+   // === Causal Daily (strictly closed bars <= sn.entry_time; zero future leak) ===
+   double d_open = 0.0, d_high = 0.0, d_low = 0.0;
+   bool day_causal_ok = ComputeCausalPeriodOHL(PERIOD_D1, sn.entry_time, d_open, d_high, d_low);
    int day_bar = iBarShift(_Symbol, PERIOD_D1, sn.entry_time, false);
-   if(day_bar >= 0)
+   if(day_causal_ok && d_open > 0.0)
    {
-      double d_open = iOpen(_Symbol, PERIOD_D1, day_bar);
-      double d_high = iHigh(_Symbol, PERIOD_D1, day_bar);
-      double d_low  = iLow(_Symbol, PERIOD_D1, day_bar);
       sn.dist_day_open_atr = (price - d_open) / atr_h1;
       sn.dist_day_high_atr = (price - d_high) / atr_h1;
       sn.dist_day_low_atr  = (price - d_low)  / atr_h1;
       double d_range = d_high - d_low;
-      sn.day_range_position = (d_range > 0) ?
+      sn.day_range_position = (d_range > 0.0) ?
          (price - d_low) / d_range : 0.5;
    }
-   // === Weekly ===
-   int week_bar = iBarShift(_Symbol, PERIOD_W1, sn.entry_time, false);
-   if(week_bar >= 0)
+   // === Causal Weekly (strictly closed bars <= sn.entry_time; zero future leak) ===
+   double w_open = 0.0, w_high = 0.0, w_low = 0.0;
+   bool week_causal_ok = ComputeCausalPeriodOHL(PERIOD_W1, sn.entry_time, w_open, w_high, w_low);
+   if(week_causal_ok && w_open > 0.0)
    {
-      double w_open = iOpen(_Symbol, PERIOD_W1, week_bar);
-      double w_high = iHigh(_Symbol, PERIOD_W1, week_bar);
-      double w_low  = iLow(_Symbol, PERIOD_W1, week_bar);
       sn.dist_week_open_atr = (price - w_open) / atr_h1;
       sn.dist_week_high_atr = (price - w_high) / atr_h1;
       sn.dist_week_low_atr  = (price - w_low)  / atr_h1;
       double w_range = w_high - w_low;
-      sn.week_range_position = (w_range > 0) ?
+      sn.week_range_position = (w_range > 0.0) ?
          (price - w_low) / w_range : 0.5;
    }
+   sn.qc_causal_dw_ok = (day_causal_ok && week_causal_ok);
    // === Round Level ===
    double round_step = 50.0;
    double round_lo = MathFloor(price / round_step) * round_step;
@@ -21609,13 +21698,14 @@ void Fill_Distance(SEntrySnapshot &sn)
       sn.nearest_round_level  = round_hi;
       sn.dist_round_level_atr = dist_hi / atr_h1;
    }
-   // === ADR (Average Daily Range) ===
+   // === ADR (strictly prior COMPLETED days relative to day_bar: day_bar+1 .. day_bar+20) ===
    double sum5 = 0, sum20 = 0;
    int valid5 = 0, valid20 = 0;
+   int base_day = (day_bar >= 0 ? day_bar : 0);
    for(int d = 1; d <= 20; d++)
    {
-      double dh = iHigh(_Symbol, PERIOD_D1, d);
-      double dl = iLow(_Symbol, PERIOD_D1, d);
+      double dh = iHigh(_Symbol, PERIOD_D1, base_day + d);
+      double dl = iLow(_Symbol, PERIOD_D1, base_day + d);
       if(dh > 0 && dl > 0)
       {
          double dr = dh - dl;
@@ -21626,11 +21716,10 @@ void Fill_Distance(SEntrySnapshot &sn)
    }
    sn.adr5  = (valid5 > 0)  ? (sum5 / valid5)  : 0.0;
    sn.adr20 = (valid20 > 0) ? (sum20 / valid20) : 0.0;
-   // Today range as % of ADR20
-   if(day_bar >= 0 && sn.adr20 > 0)
+   // Causal today range as % of ADR20 (uses strictly closed bars <= entry_time)
+   if(day_causal_ok && sn.adr20 > 0.0)
    {
-      double today_range = iHigh(_Symbol, PERIOD_D1, day_bar) -
-                          iLow(_Symbol, PERIOD_D1, day_bar);
+      double today_range = MathMax(0.0, d_high - d_low);
       sn.today_range_pct_adr = today_range / sn.adr20;
    }
 }
@@ -21658,6 +21747,9 @@ void Fill_Meta(SEntrySnapshot &sn, int setup_id, bool is_bull, datetime event_ti
    sn.model_mode     = (MQLInfoInteger(MQL_TESTER) ? "Backtest" : "Live");
    sn.main_timeframe = TFToStr(PERIOD_CURRENT);
    sn.spread_mode    = "Current";
+   sn.ref_atr_period_used  = inp_reference_atr_period;
+   sn.diag_atr_period_used = inp_atr_period;
+   sn.feature_shift0_detected = false;
 }
 void Fill_QC(SEntrySnapshot &sn)
 {
@@ -21709,7 +21801,24 @@ void Fill_QC(SEntrySnapshot &sn)
    sn.qc_all_tf_valid     = all_tf;
    sn.qc_all_indicators_ok = (sn.qc_has_rsi_data && sn.qc_has_adx_data &&
                                sn.qc_has_ema_data);
-   sn.qc_no_future_leak   = true;
+   // Real runtime causality verification (replaces legacy hardcoded true).
+   datetime now_t = TimeCurrent();
+   bool time_causal = (sn.entry_time > 0 && (now_t <= 0 || sn.entry_time <= now_t + 5));
+   bool bars_strictly_closed = true;
+   for(int tf = 0; tf < TF_COUNT; tf++)
+   {
+      datetime t0 = iTime(_Symbol, g_tf[tf].timeframe, 0);
+      datetime t1 = iTime(_Symbol, g_tf[tf].timeframe, 1);
+      if(t0 <= 0 || t1 <= 0 || t1 >= t0)
+      {
+         bars_strictly_closed = false;
+         break;
+      }
+   }
+   bool candle_ok = (sn.candle_close > 0.0 && sn.candle_high >= sn.candle_low);
+   sn.qc_no_future_leak = (time_causal && bars_strictly_closed && candle_ok &&
+                           sn.qc_causal_dw_ok && !sn.feature_shift0_detected);
+   if(!sn.qc_no_future_leak) ok = false;
    if(!all_tf) ok = false;
    sn.qc_valid = ok;
 }
@@ -45783,7 +45892,10 @@ int OnInit()
          "|BaseLot=",inp_reference_base_lot,"|LegacyMaxLossIgnored=YES");
    Print("DIVERGENCE_TXT_EXECUTION|Broker=FIRST_TRADABLE_TICK_AFTER_CONFIRMATION|TP=BROKER_LIMIT",
          "|TV_REPLAY=",(g_testing && inp_reference_tester_replay ? "SEPARATE_OHLC_JOURNAL" : "OFF"),
-         "|EstimatedBE=MODEL_PERCENT_NOT_BROKER_COSTS");
+         "|BE_Mode=",(inp_reference_be_use_real_costs ? "REAL_COMMISSION_SWAP_EXIT_COST" : "PINE_PERCENT_PARITY"),
+         "|StopCloseCost=",(inp_dollar_stop_include_close_cost ? "INCLUDED" : "PARITY_EXCLUDED"));
+   Print("INDICATOR_AUDIT|LadderATR=ATR(",inp_reference_atr_period,")x",DoubleToString(inp_reference_atr_multiplier,2),
+         "(Pine=ATR(14)x2.50)|DiagMtfATR=ATR(",inp_atr_period,")|DatasetFastEMA=EMA20|DiagPngFastEMA=EMA30|DatasetRSI=WILDER_IRSI");
    double ref_stop_active = (inp_reference_emergency_stop_dollars > 0.0)
                             ? inp_reference_emergency_stop_dollars : inp_max_loss_dollars;
    if(ref_stop_active > 0.0)
@@ -51145,7 +51257,7 @@ bool SS_RenderPureMql5StopChartPng(const string rel_path, const bool copy_common
    double sig_body_abs = MathAbs(rates[nbars - 1].close - rates[nbars - 1].open);
    double sig_body_atr = (atr_raw_v[0] > 1e-9) ? (sig_body_abs / atr_raw_v[0]) : 0.0;
    bool h4_against_hot = (h4_dist >= 1.8 || h4_gap >= 1.5);
-   string mac_line1 = StringFormat("H4 MACRO: EMA200 DIST = %s%.2f ATR (%s)  |  EMA20-200 GAP = %s%.2f ATR  |  H4 MACD HIST = %s%.2f  |  H4 EMA ORDER = %s",
+   string mac_line1 = StringFormat("H4 MACRO: EMA200 DIST = %s%.2f ATR (%s)  |  EMA20(DS)-200 GAP = %s%.2f ATR  |  H4 MACD HIST = %s%.2f  |  H4 EMA ORDER = %s",
                                    (h4_dist >= 0.0 ? "+" : ""), h4_dist,
                                    (h4_dist > 0.0 ? "AGAINST" : "WITH"),
                                    (h4_gap >= 0.0 ? "+" : ""), h4_gap,
@@ -53521,7 +53633,7 @@ bool SS_RenderStopMtfEmaPng(const string rel_path, const bool copy_common,
    if(TF_COUNT > 2) SS_ReadTfMacroStats(2, sig_time, has_sig_snap, sig_close, has_dir, is_bull, comp_m15, dmy1, dmy2, dmy3, dmy_o);
    if(TF_COUNT > 3) SS_ReadTfMacroStats(3, sig_time, has_sig_snap, sig_close, has_dir, is_bull, comp_m30, dmy1, dmy2, dmy3, dmy_o);
    bool h4_hot = (h4_dist >= 1.8 || h4_gap >= 1.5);
-   string mac1 = StringFormat("H4 MACRO AT SIGNAL:  EMA200 DIST = %s%.2f ATR (%s)  |  EMA20-200 GAP = %s%.2f ATR  |  H4 MACD HIST = %s%.2f  |  H4 EMA ORDER = %s",
+   string mac1 = StringFormat("H4 MACRO AT SIGNAL:  EMA200 DIST = %s%.2f ATR (%s)  |  EMA20(DS)-200 GAP = %s%.2f ATR  |  H4 MACD HIST = %s%.2f  |  H4 EMA ORDER = %s",
                               (h4_dist >= 0.0 ? "+" : ""), h4_dist, (h4_dist > 0.0 ? "AGAINST" : "WITH"),
                               (h4_gap >= 0.0 ? "+" : ""), h4_gap,
                               (h4_macd_h >= 0.0 ? "+" : ""), h4_macd_h, h4_ord);
