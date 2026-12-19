@@ -20252,7 +20252,7 @@ bool ReferenceSyncFirstFill(const int idx)
       if(g_tv_dash_focus_sid<0) g_tv_dash_focus_sid=id;
       TVVisualRegisterSetup(idx,price);
       TVLeftDashboardUpdate(true);
-      RecordPositionOpenBySetup(idx,1,position_id,price,fill_time);
+      RecordPositionOpenRowsForOrder(idx,1,ticket,position_id,price,fill_time);
       RX_CaptureStep1Snapshot(idx,position_id,price,fill_time);
       if(inp_export_on_signal) ExportToExcel(bullish,"ENTRY_STEP1",0,1,0,0);
    }
@@ -43878,6 +43878,65 @@ bool ReferenceGetOrderFillDetails(const ulong ticket, const datetime from_time,
    avg_price = weighted_price / filled_volume;
    return true;
 }
+void RecordPositionOpenRowsForOrder(const int setup_idx,const int step_no,
+                                       const ulong order_ticket,const ulong fallback_position_id,
+                                       const double fallback_price,const datetime fallback_time)
+{
+   if(setup_idx<0 || setup_idx>=g_setup_cnt || step_no<1 || step_no>5) return;
+   if(order_ticket==0 || order_ticket==REF_AWAITING_TICKET ||
+      !HistorySelect(g_setups[setup_idx].created_time>86400 ? g_setups[setup_idx].created_time-86400 : 0,
+                     TimeCurrent()+60))
+   {
+      RecordPositionOpenBySetup(setup_idx,step_no,fallback_position_id,fallback_price,fallback_time);
+      return;
+   }
+   ulong ids[];
+   double weighted_prices[];
+   double volumes[];
+   datetime first_times[];
+   int count=0;
+   for(int i=0;i<HistoryDealsTotal();i++)
+   {
+      ulong deal=HistoryDealGetTicket(i);
+      if(deal==0 || (ulong)HistoryDealGetInteger(deal,DEAL_ORDER)!=order_ticket) continue;
+      ENUM_DEAL_ENTRY entry=(ENUM_DEAL_ENTRY)HistoryDealGetInteger(deal,DEAL_ENTRY);
+      if(entry!=DEAL_ENTRY_IN && entry!=DEAL_ENTRY_INOUT) continue;
+      ulong pid=(ulong)HistoryDealGetInteger(deal,DEAL_POSITION_ID);
+      double vol=HistoryDealGetDouble(deal,DEAL_VOLUME);
+      double px=HistoryDealGetDouble(deal,DEAL_PRICE);
+      datetime dt=(datetime)HistoryDealGetInteger(deal,DEAL_TIME);
+      if(pid==0 || vol<=0.0 || px<=0.0 || dt<=0) continue;
+      int k=-1;
+      for(int j=0;j<count;j++) if(ids[j]==pid) { k=j; break; }
+      if(k<0)
+      {
+         int n=count+1;
+         if(ArrayResize(ids,n)!=n || ArrayResize(weighted_prices,n)!=n ||
+            ArrayResize(volumes,n)!=n || ArrayResize(first_times,n)!=n)
+         {
+            RecordPositionOpenBySetup(setup_idx,step_no,fallback_position_id,fallback_price,fallback_time);
+            return;
+         }
+         k=count++;
+         ids[k]=pid;
+         weighted_prices[k]=0.0;
+         volumes[k]=0.0;
+         first_times[k]=dt;
+      }
+      weighted_prices[k]+=px*vol;
+      volumes[k]+=vol;
+      if(dt<first_times[k]) first_times[k]=dt;
+   }
+   if(count<=0)
+   {
+      RecordPositionOpenBySetup(setup_idx,step_no,fallback_position_id,fallback_price,fallback_time);
+      return;
+   }
+   for(int k=0;k<count;k++)
+      if(volumes[k]>0.0)
+         RecordPositionOpenBySetup(setup_idx,step_no,ids[k],
+                                   weighted_prices[k]/volumes[k],first_times[k]);
+}
 void ReferenceRecordLegFill(const int idx, const int step, const double fill_price,
                             const datetime fill_time, const double filled_volume,
                             const ulong position_id, const bool is_partial_now)
@@ -43910,7 +43969,8 @@ void ReferenceRecordLegFill(const int idx, const int step, const double fill_pri
    g_current_setup_id=g_setups[idx].setup_id;
    SaveStepDataForSetup(idx,step);
    TVLeftDashboardUpdate(true);
-   RecordPositionOpenBySetup(idx,step,position_id,fill_price,fill_time);
+   RecordPositionOpenRowsForOrder(idx,step,g_setups[idx].reference_order_tickets[leg],
+                                   position_id,fill_price,fill_time);
    RX_RecordStepOpen(idx,step,fill_price);
    SaveStepBackup(idx);
    SaveSetupBackup(idx);
