@@ -869,7 +869,7 @@ input double inp_reference_emergency_stop_dollars = 0.0; // 0 = use inp_max_loss
 input bool   inp_reference_be_use_real_costs = false; // Live BE: false = Pine percent-fee BE (backtest parity); true = include real broker commission, swap & est. exit cost
 input bool   inp_dollar_stop_include_close_cost = false; // Basket $ stop: false = backtest parity (profit+swap+open_costs); true = also deduct est. close commission/fee
 input bool   inp_close_on_sl_install_fail = true; // Active only when inp_broker_protection_sl_atr > 0: emergency-close basket if broker SL remains unverified
-input bool   inp_reference_tester_replay = true; // Tester: also log isolated TV_REPLAY close/OHLC fills (not orders)
+input bool   inp_reference_tester_replay = false; // Optional diagnostic-only TV_REPLAY OHLC journal; OFF by default for faster tests (does not change broker orders)
 input group "=============== MT5 Divergence Research (Shadow Only) ==============="
 input bool   inp_div_research_export = true;       // Export confirmed triple-divergence candidates from all four scales; never changes orders
 input bool   inp_div_research_hidden = true;       // Also export hidden divergences as diagnostics only
@@ -48778,17 +48778,33 @@ void ProcessNewBar()
       { LogWarning("Failed to copy indicator buffers"); last_err = TimeCurrent(); }
       return;
    }
-   // VA-RSI برای TF اصلی
+   // The chart timeframe advances on every call to ProcessNewBar().
    CalculateVARSI(g_tf[0], copy_cnt);
+
+   // Higher/lower MTF buffers only change when their own timeframe opens a
+   // new bar. Re-copying all 5 MTFs on every chart bar was redundant and
+   // especially expensive on M1 multi-year tests. Keep each TF's last
+   // successfully refreshed bar time; retry automatically if data is not ready.
+   static datetime last_mtf_bar_time[TF_COUNT];
    for(int i = 1; i < TF_COUNT; i++)
    {
+      datetime tf_bar_time = iTime(_Symbol, g_tf[i].timeframe, 0);
+      if(tf_bar_time <= 0 || tf_bar_time == last_mtf_bar_time[i])
+         continue;
+
       int tf_bars = Bars(_Symbol, g_tf[i].timeframe);
       if(tf_bars < 50) continue;
       int tf_copy = MathMin(tf_bars - BUFFER_MARGIN, 100);
       if(tf_copy < 20) tf_copy = 20;
-      g_tf[i].CopyIndicatorBuffers(tf_copy);
-      CalculateVARSI(g_tf[i], tf_copy);
+
+      if(!g_tf[i].CopyIndicatorBuffers(tf_copy))
+         continue;
+      if(!CalculateVARSI(g_tf[i], tf_copy))
+         continue;
+
+      last_mtf_bar_time[i] = tf_bar_time;
    }
+
    static int bar_cnt = 0;
    int cleanup_interval = g_fast_mode_active ? 5000 : 2000;
    if(++bar_cnt % cleanup_interval == 0) CleanupOldData();
