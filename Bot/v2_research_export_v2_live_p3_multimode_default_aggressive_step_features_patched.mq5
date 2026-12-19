@@ -21868,7 +21868,7 @@ void Fill_QC(SEntrySnapshot &sn)
       datetime t0 = iTime(_Symbol, g_tf[tf].timeframe, 0);
       datetime t1 = iTime(_Symbol, g_tf[tf].timeframe, 1);
       int tf_seconds = PeriodSeconds(g_tf[tf].timeframe);
-      if(t0 <= 0 || t1 <= 0 || t1 >= t0 || tf_seconds <= 0 || (t1 + tf_seconds) > sn.entry_time)
+      if(t0 <= 0 || t1 <= 0 || t1 >= t0 || tf_seconds <= 0 || t0 > sn.entry_time)
       {
          bars_strictly_closed = false;
          break;
