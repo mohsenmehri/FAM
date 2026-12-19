@@ -16559,6 +16559,7 @@ double ReferenceResearchProminenceATR(const int index,const bool bullish,const i
                               : pivot-MathMax(left_extreme,right_extreme);
    return MathMax(0.0,prominence)/g_ref_atr14;
 }
+// Exploratory ranking only: fixed component weights are descriptive and never gate trading.
 double ReferenceResearchClamp01(const double v){return MathMax(0.0,MathMin(1.0,v));}
 struct SReferenceResearchCandidate
 {
@@ -53253,7 +53254,7 @@ void GannResearchExportAtSignal(const bool bullish,const datetime signal_time,co
       FileWrite(h,"SchemaVersion","RunId","Symbol","SignalTime","AsOfTime","Side","Timeframe","Valid","Reason",
          "AnchorMode","Preset","DirectionMode","LookbackBars","PivotLen","ATRMult","P2TimeRatio","UseWicks",
          "Anchor1Time","Anchor1Price","Anchor2Time","Anchor2Price",
-         "AnchorAgeBars","SlopePricePerBar","ATR14","SignedDistance1x1ATR","Above1x1","Zone","WaveBars","SignalClose","Main1x1");
+         "AnchorAgeBars","SlopePricePerBar","ATR14","SignedDistance1x1ATR","Above1x1","PrimaryFanBullish","Zone","WaveBars","SignalClose","Main1x1");
    ENUM_TIMEFRAMES tfs[6]={PERIOD_M1,PERIOD_M5,PERIOD_M15,PERIOD_M30,PERIOD_H1,PERIOD_H4};
    string names[6]={"M1","M5","M15","M30","H1","H4"};
    int req=(int)MathMin(4800,MathMax(60,inp_gann_lookback_bars)+60);
@@ -53314,7 +53315,7 @@ void GannResearchExportAtSignal(const bool bullish,const datetime signal_time,co
          (valid?TimeToString(t2,TIME_DATE|TIME_SECONDS):""),(valid?ReferenceResearchNum(p2,_Digits):""),
          (valid?age:-1),(valid?ReferenceResearchNum(slope,10):""),
          (valid?ReferenceResearchNum(gr.atr14_now,_Digits):""),(valid?ReferenceResearchNum(distance,8):""),
-         (valid && gr.above_1x1?1:0),(valid?gr.zone_lbl:""),(valid?gr.wave_bars:0),
+         (valid && gr.above_1x1?1:0),(valid && gr.primary_is_bull?1:0),(valid?gr.zone_lbl:""),(valid?gr.wave_bars:0),
          ReferenceResearchNum(signal_close,_Digits),(valid?ReferenceResearchNum(gr.main_1x1_now,_Digits):""));
    }
    FileClose(h);
