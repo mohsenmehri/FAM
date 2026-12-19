@@ -44002,10 +44002,16 @@ void ReferenceCancelFutureLegOrders(const int idx, const int partial_step)
       if(active)
       {
          bool deleted=g_trade.OrderDelete(ticket);
+         uint delete_code=g_trade.ResultRetcode();
+         if(!deleted || (delete_code!=TRADE_RETCODE_DONE && delete_code!=TRADE_RETCODE_NO_CHANGES))
+         {
+            g_setups[idx].basket_close_pending=true;
+            g_setups[idx].basket_close_reason="PARTIAL_FUTURE_ORDER_CANCEL_FAILED";
+         }
          Print("PARTIAL_LEG_CANCEL_FUTURE|Setup=",g_setups[idx].setup_id,
                "|PartialStep=",partial_step,"|FutureStep=",step,
                "|Ticket=",ticket,"|Deleted=",(deleted?"YES":"NO"),
-               "|Retcode=",g_trade.ResultRetcode());
+               "|Retcode=",delete_code);
       }
    }
 }
@@ -44044,6 +44050,14 @@ bool ReferenceSyncLegs(const int idx)
       ulong position_id=0;
       if(ReferenceGetOrderFillDetails(ticket,g_setups[idx].created_time,price,volume,when,position_id))
       {
+         bool earlier_leg_partial=false;
+         for(int prior=0;prior<leg;prior++)
+            if(g_setups[idx].reference_leg_partial[prior]) earlier_leg_partial=true;
+         if(earlier_leg_partial && volume>1e-8)
+         {
+            g_setups[idx].basket_close_pending=true;
+            g_setups[idx].basket_close_reason="FUTURE_LEG_FILLED_DURING_PARTIAL";
+         }
          double req_vol=(initial>0.0?initial:
             (g_setups[idx].reference_leg_requested_vol[leg]>0.0?
              g_setups[idx].reference_leg_requested_vol[leg]:ReferenceStepLot(step)));
