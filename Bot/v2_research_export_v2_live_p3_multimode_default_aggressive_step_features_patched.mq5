@@ -43989,8 +43989,16 @@ void ReferenceCancelFutureLegOrders(const int idx, const int partial_step)
       ulong ticket=g_setups[idx].reference_order_tickets[leg];
       if(ticket==0 || ticket==REF_AWAITING_TICKET)
       {
+         bool was_ambiguous=(ticket==REF_AWAITING_TICKET);
          ticket=ReferenceFindOrderForStep(idx,step,true);
          if(ticket>0) g_setups[idx].reference_order_tickets[leg]=ticket;
+         else if(was_ambiguous)
+         {
+            g_setups[idx].basket_close_pending=true;
+            g_setups[idx].basket_close_reason="PARTIAL_FUTURE_ORDER_STATE_UNVERIFIABLE";
+            Print("PARTIAL_FUTURE_ORDER_UNRESOLVED|Setup=",g_setups[idx].setup_id,
+                  "|Step=",step,"|Action=FAIL_CLOSED");
+         }
       }
       if(ticket==0 || ticket==REF_AWAITING_TICKET) continue;
       bool active=false;
