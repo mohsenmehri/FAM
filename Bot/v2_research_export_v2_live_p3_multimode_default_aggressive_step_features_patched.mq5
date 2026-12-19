@@ -43884,10 +43884,35 @@ void RecordPositionOpenRowsForOrder(const int setup_idx,const int step_no,
                                        const double fallback_price,const datetime fallback_time)
 {
    if(setup_idx<0 || setup_idx>=g_setup_cnt || step_no<1 || step_no>5) return;
-   if(order_ticket==0 || order_ticket==REF_AWAITING_TICKET ||
-      !HistorySelect(g_setups[setup_idx].created_time>86400 ? g_setups[setup_idx].created_time-86400 : 0,
-                     TimeCurrent()+60))
+   bool history_ready=(order_ticket>0 && order_ticket!=REF_AWAITING_TICKET &&
+      HistorySelect(g_setups[setup_idx].created_time>86400 ? g_setups[setup_idx].created_time-86400 : 0,
+                    TimeCurrent()+60));
+   if(!history_ready)
    {
+      // L1 is the only leg that can exist before a valid order ticket is recovered.
+      // Preserve every hedging position row rather than silently keeping only the first ID.
+      if(step_no==1)
+      {
+         int recorded_positions=0;
+         string setup_comment=BuildComment(g_setups[setup_idx].setup_id);
+         for(int pi=0;pi<PositionsTotal();pi++)
+         {
+            ulong pt=PositionGetTicket(pi);
+            if(pt==0 || !PositionSelectByTicket(pt)) continue;
+            if(PositionGetString(POSITION_SYMBOL)!=_Symbol ||
+               PositionGetInteger(POSITION_MAGIC)!=(long)inp_magic_number ||
+               PositionGetString(POSITION_COMMENT)!=setup_comment) continue;
+            ulong pid=(ulong)PositionGetInteger(POSITION_IDENTIFIER);
+            double px=PositionGetDouble(POSITION_PRICE_OPEN);
+            datetime ptm=(datetime)PositionGetInteger(POSITION_TIME);
+            if(pid>0 && px>0.0 && ptm>0)
+            {
+               RecordPositionOpenBySetup(setup_idx,step_no,pid,px,ptm);
+               recorded_positions++;
+            }
+         }
+         if(recorded_positions>0) return;
+      }
       RecordPositionOpenBySetup(setup_idx,step_no,fallback_position_id,fallback_price,fallback_time);
       return;
    }
