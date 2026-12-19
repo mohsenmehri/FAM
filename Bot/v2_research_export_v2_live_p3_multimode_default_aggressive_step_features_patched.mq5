@@ -2,7 +2,7 @@
 //|Version 8.1 - MTF + Tooltips|
 #property copyright "Divergence EA v9.0 - MTF + Full Research Dataset"
 #property version   "9.242"
-#property description "Divergence.txt v9 closed-bar strategy + optional legacy DIV3 research engine"
+#property description "MT5 native closed-bar triple-divergence strategy + independent shadow research instrumentation"
 // Frozen v9.23 source metadata (do not derive trading decisions from these).
 #define V923_BASELINE_COMMIT "5d926eed3daf312d7810863a3786293984c991b1"
 #define V923_BASELINE_SHA256 "34c7e44e89019e46fb4b93a3ac7e556c392839a536990c8508c8c4378fe5fdce"
@@ -819,7 +819,7 @@ enum ENUM_REFERENCE_RSI_SOURCE
 {
    REF_CLOSE, REF_OPEN, REF_HIGH, REF_LOW, REF_HL2, REF_HLC3, REF_OHLC4, REF_HLCC4
 };
-input group "=============== Divergence.txt Reference Strategy ==============="
+input group "=============== MT5 Native Triple Divergence Engine ==============="
 input bool   inp_reference_show_bull = true;
 input bool   inp_reference_show_bear = true;
 input bool   inp_reference_use_major = false;         // Major (8 left bars)
@@ -843,7 +843,7 @@ input bool   inp_reference_show_pivot_name = true;    // Divergence.txt showPivo
 input double inp_reference_pivot_name_offset = 0.65;  // Divergence.txt pivotNameOffset (ATR multiple)
 input int    inp_reference_keep_patterns = 20;        // Divergence.txt keepPatterns (per direction)
 // Zone 1/2/3 and 30/70 use the shared Pivot Zone Configuration and RSI Levels inputs.
-input group "=============== Divergence.txt SMA / higher RSI ==============="
+input group "=============== MT5 Divergence Context / Higher RSI ==============="
 input ENUM_TIMEFRAMES inp_reference_ma1_tf = PERIOD_D1;
 input int    inp_reference_ma1_period = 200;
 input ENUM_REFERENCE_MA_MODE inp_reference_ma1_mode = REF_MA_IGNORE;
@@ -856,7 +856,7 @@ input ENUM_REFERENCE_MA_MODE inp_reference_ma3_mode = REF_MA_IGNORE;
 input bool   inp_reference_ma_order_check = false;
 input bool   inp_reference_check_higher = false;
 input ENUM_TIMEFRAMES inp_reference_higher_tf = PERIOD_D1;
-input group "=============== Divergence.txt orders / estimated break-even ==============="
+input group "=============== MT5 Basket Orders / Estimated Break-Even ==============="
 input int    inp_reference_min_signal_bars = 0;
 input int    inp_reference_atr_period = 14;
 input double inp_reference_atr_multiplier = 2.5;
@@ -870,6 +870,10 @@ input bool   inp_reference_be_use_real_costs = false; // Live BE: false = Pine p
 input bool   inp_dollar_stop_include_close_cost = false; // Basket $ stop: false = backtest parity (profit+swap+open_costs); true = also deduct est. close commission/fee
 input bool   inp_close_on_sl_install_fail = true; // Active only when inp_broker_protection_sl_atr > 0: emergency-close basket if broker SL remains unverified
 input bool   inp_reference_tester_replay = true; // Tester: also log isolated TV_REPLAY close/OHLC fills (not orders)
+input group "=============== MT5 Divergence Research (Shadow Only) ==============="
+input bool   inp_div_research_export = true;       // Export confirmed triple-divergence candidates from all four scales; never changes orders
+input bool   inp_div_research_hidden = true;       // Also export hidden divergences as diagnostics only
+input bool   inp_gann_research_export = true;      // Export causal numeric Gann snapshots for each confirmed signal
 input group "=============== General Settings ==============="
 input ulong    inp_magic_number     = 123456;
 input int      inp_slippage_points  = 10;
@@ -16335,10 +16339,13 @@ struct SReferenceFilters
 };
 SReferenceBar        g_ref_history[REF_HISTORY];
 SReferencePivotState g_ref_bull[REF_SCALES], g_ref_bear[REF_SCALES];
+SReferencePivotState g_ref_research_bull[REF_SCALES], g_ref_research_bear[REF_SCALES];
 SReferenceRSI        g_ref_rsi, g_ref_higher;
-SReferenceRMA        g_ref_true_range, g_ref_step_range;
+SReferenceRMA        g_ref_true_range, g_ref_step_range, g_ref_research_atr4_state;
 int                  g_ref_index = -1, g_ref_last_signal = -1;
 double               g_ref_atr14 = EMPTY_VALUE, g_ref_step_atr = EMPTY_VALUE;
+double               g_ref_research_atr4 = EMPTY_VALUE;
+string               g_ref_research_run_id = "";
 datetime             g_ref_processed_open = 0;
 int                  g_rsi_handle = INVALID_HANDLE;   // optional on-chart RSI subwindow for the reference divergence RSI lines
 int                  g_rsi_window = -1;
@@ -16416,6 +16423,7 @@ void ReferencePushBar(const MqlRates &bar)
    // Pine uses a fixed ta.atr(14) for tolerance, not the configurable ladder ATR.
    g_ref_atr14 = ReferenceRMAUpdate(g_ref_true_range, tr, 14);
    g_ref_step_atr = ReferenceRMAUpdate(g_ref_step_range, tr, inp_reference_atr_period);
+   g_ref_research_atr4 = ReferenceRMAUpdate(g_ref_research_atr4_state, tr, (int)MathMax(1, inp_atr_period));
    g_ref_index++;
    int slot = g_ref_index % REF_HISTORY;
    g_ref_history[slot].time = bar.time;
@@ -16506,6 +16514,228 @@ bool ReferenceSegmentClear(const SReferencePair &a, const SReferencePair &b,
 {
    return ReferenceLineClear(a.pi, a.price, b.pi, b.price, bullish, false, price_tol) &&
           ReferenceLineClear(a.ri, a.rsi, b.ri, b.rsi, bullish, true, inp_reference_rsi_tolerance);
+}
+int ReferenceResearchScaleLeft(const int scale)
+{
+   if(scale == 0) return 8;
+   if(scale == 1) return 5;
+   if(scale == 2) return 3;
+   return 2;
+}
+int ReferenceResearchIndexForTime(const datetime pivot_time)
+{
+   if(pivot_time <= 0 || g_ref_index < 0) return -1;
+   for(int back=0; back<REF_HISTORY && back<=g_ref_index; back++)
+   {
+      int index=g_ref_index-back;
+      if(g_ref_history[index%REF_HISTORY].time==pivot_time) return index;
+   }
+   return -1;
+}
+double ReferenceResearchProminenceATR(const int index,const bool bullish,const int left)
+{
+   if(index<left || index+inp_reference_pivot_right>g_ref_index ||
+      !ReferenceValid(g_ref_atr14) || g_ref_atr14<=0.0) return EMPTY_VALUE;
+   double left_extreme=bullish ? -1e100 : 1e100;
+   double right_extreme=bullish ? -1e100 : 1e100;
+   for(int i=index-left;i<index;i++)
+   {
+      int slot=i%REF_HISTORY;
+      if(g_ref_history[slot].time<=0) return EMPTY_VALUE;
+      if(bullish) left_extreme=MathMax(left_extreme,g_ref_history[slot].high);
+      else left_extreme=MathMin(left_extreme,g_ref_history[slot].low);
+   }
+   for(int i=index+1;i<=index+inp_reference_pivot_right;i++)
+   {
+      int slot=i%REF_HISTORY;
+      if(g_ref_history[slot].time<=0) return EMPTY_VALUE;
+      if(bullish) right_extreme=MathMax(right_extreme,g_ref_history[slot].high);
+      else right_extreme=MathMin(right_extreme,g_ref_history[slot].low);
+   }
+   int slot=index%REF_HISTORY;
+   if(g_ref_history[slot].time<=0) return EMPTY_VALUE;
+   double pivot=bullish ? g_ref_history[slot].low : g_ref_history[slot].high;
+   double prominence=bullish ? MathMin(left_extreme,right_extreme)-pivot
+                              : pivot-MathMax(left_extreme,right_extreme);
+   return MathMax(0.0,prominence)/g_ref_atr14;
+}
+double ReferenceResearchClamp01(const double v){return MathMax(0.0,MathMin(1.0,v));}
+struct SReferenceResearchCandidate
+{
+   SReferencePair p1,p2,p3;
+   int gap12,gap23;
+   double price_atr4,price_atr14,rsi_spread,prom1,prom2,prom3,gap_symmetry;
+   double price_score,rsi_score,prominence_score,symmetry_score,zone_score,quality_score;
+   bool line_clear,zone_pass;
+};
+string ReferenceResearchRunId()
+{
+   if(g_ref_research_run_id=="")
+      g_ref_research_run_id=IntegerToString((int)TimeLocal())+"_"+IntegerToString((int)GetTickCount());
+   return g_ref_research_run_id;
+}
+string ReferenceResearchFileStem()
+{
+   string stem="FAM_MT5Research_"+(MQLInfoInteger(MQL_TESTER)?"TESTER":"LIVE")+
+               "_"+IntegerToString((int)inp_magic_number)+"_"+_Symbol+"_"+ReferenceResearchRunId();
+   StringReplace(stem,".","_"); StringReplace(stem,"/","_");
+   StringReplace(stem,"\\","_"); StringReplace(stem," ","_");
+   return stem;
+}
+int ReferenceResearchOpenCsv(const string suffix,bool &new_file)
+{
+   string filename=ReferenceResearchFileStem()+suffix;
+   int h=FileOpen(filename,FILE_READ|FILE_WRITE|FILE_CSV|FILE_ANSI|FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_COMMON,';',CP_UTF8);
+   if(h==INVALID_HANDLE){Print("MT5_RESEARCH_IO_ERROR|File=",filename,"|Error=",GetLastError());new_file=false;return INVALID_HANDLE;}
+   new_file=(FileSize(h)==0); FileSeek(h,0,SEEK_END); return h;
+}
+string ReferenceResearchNum(const double v,const int digits=8)
+{
+   if(!ReferenceValid(v)) return "";
+   return DoubleToString(v,digits);
+}
+bool ReferenceResearchFindBest(const SReferencePivotState &state,const bool bullish,const int scale,
+                               const bool hidden,SReferenceResearchCandidate &best)
+{
+   if(state.count<3) return false;
+   int k=state.count-1; SReferencePair c=state.pairs[k];
+   double pt=(ReferenceValid(g_ref_atr14)?g_ref_atr14*inp_reference_price_tolerance_atr:0.0);
+   double rt=inp_reference_rsi_tolerance;
+   double prominence[60]; ArrayInitialize(prominence,EMPTY_VALUE);
+   int left=ReferenceResearchScaleLeft(scale);
+   for(int n=0;n<=k;n++) prominence[n]=ReferenceResearchProminenceATR(state.pairs[n].pi,bullish,left);
+   bool found=false; double best_score=-1e100;
+   for(int i=0;i<k-1;i++)
+   {
+      SReferencePair a=state.pairs[i];
+      if(c.pi<=a.pi || c.pi-a.pi>inp_reference_max_span) continue;
+      for(int j=i+1;j<k;j++)
+      {
+         SReferencePair b=state.pairs[j];
+         int gap12=b.pi-a.pi, gap23=c.pi-b.pi;
+         if(gap12<inp_reference_min_gap || gap12>inp_reference_max_gap ||
+            gap23<inp_reference_min_gap || gap23>inp_reference_max_gap) continue;
+         bool price_ok=false,rsi_ok=false;
+         if(!hidden)
+         {
+            price_ok=bullish
+               ? (ReferenceCompare(b.price,a.price+pt)<=0 && ReferenceCompare(c.price,b.price+pt)<=0 && ReferenceCompare(c.price,a.price)<0)
+               : (ReferenceCompare(b.price,a.price-pt)>=0 && ReferenceCompare(c.price,b.price-pt)>=0 && ReferenceCompare(c.price,a.price)>0);
+            rsi_ok=bullish
+               ? (ReferenceCompare(b.rsi,a.rsi-rt)>=0 && ReferenceCompare(c.rsi,b.rsi-rt)>=0 && ReferenceCompare(c.rsi,a.rsi)>0)
+               : (ReferenceCompare(b.rsi,a.rsi+rt)<=0 && ReferenceCompare(c.rsi,b.rsi+rt)<=0 && ReferenceCompare(c.rsi,a.rsi)<0);
+         }
+         else
+         {
+            price_ok=bullish
+               ? (ReferenceCompare(b.price,a.price-pt)>=0 && ReferenceCompare(c.price,b.price-pt)>=0 && ReferenceCompare(c.price,a.price)>0)
+               : (ReferenceCompare(b.price,a.price+pt)<=0 && ReferenceCompare(c.price,b.price+pt)<=0 && ReferenceCompare(c.price,a.price)<0);
+            rsi_ok=bullish
+               ? (ReferenceCompare(b.rsi,a.rsi+rt)<=0 && ReferenceCompare(c.rsi,b.rsi+rt)<=0 && ReferenceCompare(c.rsi,a.rsi)<0)
+               : (ReferenceCompare(b.rsi,a.rsi-rt)>=0 && ReferenceCompare(c.rsi,b.rsi-rt)>=0 && ReferenceCompare(c.rsi,a.rsi)>0);
+         }
+         if(!price_ok || !rsi_ok) continue;
+         double price14=(ReferenceValid(g_ref_atr14)&&g_ref_atr14>0.0)?MathAbs(c.price-a.price)/g_ref_atr14:EMPTY_VALUE;
+         double price4=(ReferenceValid(g_ref_research_atr4)&&g_ref_research_atr4>0.0)?MathAbs(c.price-a.price)/g_ref_research_atr4:EMPTY_VALUE;
+         double rsi_spread=MathAbs(c.rsi-a.rsi);
+         double min_prom=EMPTY_VALUE;
+         if(ReferenceValid(prominence[i])&&ReferenceValid(prominence[j])&&ReferenceValid(prominence[k]))
+            min_prom=MathMin(prominence[i],MathMin(prominence[j],prominence[k]));
+         double gap_sym=(MathMax(gap12,gap23)>0)?(double)MathMin(gap12,gap23)/(double)MathMax(gap12,gap23):0.0;
+         double zone=bullish?ReferenceResearchClamp01((50.0-c.rsi)/25.0):ReferenceResearchClamp01((c.rsi-50.0)/25.0);
+         double ps=ReferenceValid(price14)?28.0*ReferenceResearchClamp01(price14/2.0):0.0;
+         double rs=22.0*ReferenceResearchClamp01(rsi_spread/20.0);
+         double prs=ReferenceValid(min_prom)?22.0*ReferenceResearchClamp01(min_prom/2.0):0.0;
+         double gs=17.0*gap_sym, zs=11.0*zone, score=ps+rs+prs+gs+zs;
+         if(!found || score>best_score)
+         {
+            found=true; best_score=score;
+            best.p1=a;best.p2=b;best.p3=c;best.gap12=gap12;best.gap23=gap23;
+            best.price_atr4=price4;best.price_atr14=price14;best.rsi_spread=rsi_spread;
+            best.prom1=prominence[i];best.prom2=prominence[j];best.prom3=prominence[k];best.gap_symmetry=gap_sym;
+            best.price_score=ps;best.rsi_score=rs;best.prominence_score=prs;
+            best.symmetry_score=gs;best.zone_score=zs;best.quality_score=score;
+         }
+      }
+   }
+   if(found)
+   {
+      best.line_clear=ReferenceSegmentClear(best.p1,best.p2,bullish,pt)&&ReferenceSegmentClear(best.p2,best.p3,bullish,pt);
+      int kind=bullish?1:0;
+      best.zone_pass=CheckZoneConfig(kind,best.p1.rsi,inp_pivot_zone_config_1)&&
+                     CheckZoneConfig(kind,best.p2.rsi,inp_pivot_zone_config_2)&&
+                     CheckZoneConfig(kind,best.p3.rsi,inp_pivot_zone_config_3);
+   }
+   return found;
+}
+void ReferenceResearchWriteCandidate(const int h,const bool bullish,const bool hidden,const int scale,
+                                     const datetime confirmation_time,const bool legacy_filters_pass,
+                                     const SReferenceResearchCandidate &c)
+{
+   int left=ReferenceResearchScaleLeft(scale);
+   datetime p1t=g_ref_history[c.p1.pi%REF_HISTORY].time;
+   datetime p2t=g_ref_history[c.p2.pi%REF_HISTORY].time;
+   datetime p3t=g_ref_history[c.p3.pi%REF_HISTORY].time;
+   datetime r1t=g_ref_history[c.p1.ri%REF_HISTORY].time;
+   datetime r2t=g_ref_history[c.p2.ri%REF_HISTORY].time;
+   datetime r3t=g_ref_history[c.p3.ri%REF_HISTORY].time;
+   double min_prom=(ReferenceValid(c.prom1)&&ReferenceValid(c.prom2)&&ReferenceValid(c.prom3))
+                   ?MathMin(c.prom1,MathMin(c.prom2,c.prom3)):EMPTY_VALUE;
+   FileWrite(h,"MT5_DIV_CANDIDATE_V1",ReferenceResearchRunId(),_Symbol,EnumToString((ENUM_TIMEFRAMES)_Period),
+      TimeToString(p3t,TIME_DATE|TIME_SECONDS),TimeToString(confirmation_time,TIME_DATE|TIME_SECONDS),
+      (bullish?"BUY":"SELL"),(hidden?"HIDDEN":"REGULAR"),ReferenceScaleName(scale),left,inp_reference_pivot_right,
+      TimeToString(p1t,TIME_DATE|TIME_SECONDS),TimeToString(p2t,TIME_DATE|TIME_SECONDS),TimeToString(p3t,TIME_DATE|TIME_SECONDS),
+      TimeToString(r1t,TIME_DATE|TIME_SECONDS),TimeToString(r2t,TIME_DATE|TIME_SECONDS),TimeToString(r3t,TIME_DATE|TIME_SECONDS),
+      ReferenceResearchNum(c.p1.price,_Digits),ReferenceResearchNum(c.p2.price,_Digits),ReferenceResearchNum(c.p3.price,_Digits),
+      ReferenceResearchNum(c.p1.rsi,6),ReferenceResearchNum(c.p2.rsi,6),ReferenceResearchNum(c.p3.rsi,6),
+      c.p1.pi-c.p1.ri,c.p2.pi-c.p2.ri,c.p3.pi-c.p3.ri,c.gap12,c.gap23,c.p3.pi-c.p1.pi,
+      ReferenceResearchNum(c.price_atr4,8),ReferenceResearchNum(c.price_atr14,8),ReferenceResearchNum(c.rsi_spread,6),
+      ReferenceResearchNum(c.prom1,8),ReferenceResearchNum(c.prom2,8),ReferenceResearchNum(c.prom3,8),
+      ReferenceResearchNum(min_prom,8),ReferenceResearchNum(c.gap_symmetry,8),
+      (c.line_clear?1:0),(legacy_filters_pass?1:0),(c.zone_pass?1:0),
+      ReferenceResearchNum(c.quality_score,4),ReferenceResearchNum(c.price_score,4),
+      ReferenceResearchNum(c.rsi_score,4),ReferenceResearchNum(c.prominence_score,4),
+      ReferenceResearchNum(c.symmetry_score,4),ReferenceResearchNum(c.zone_score,4));
+}
+void ReferenceResearchLogCandidates(const SReferencePivotState &state,const bool bullish,const int scale,
+                                    const datetime confirmation_time,const bool legacy_filters_pass)
+{
+   SReferenceResearchCandidate regular,hidden;
+   bool has_regular=ReferenceResearchFindBest(state,bullish,scale,false,regular);
+   bool has_hidden=inp_div_research_hidden&&ReferenceResearchFindBest(state,bullish,scale,true,hidden);
+   if(!has_regular&&!has_hidden) return;
+   bool new_file=false; int h=ReferenceResearchOpenCsv("_DivergenceCandidates.csv",new_file);
+   if(h==INVALID_HANDLE) return;
+   if(new_file)
+      FileWrite(h,"SchemaVersion","RunId","Symbol","ChartTF","SignalTime","ConfirmationTime","Side","PatternType",
+         "PivotScale","LeftBars","RightBars","P1Time","P2Time","P3Time","P1RSITime","P2RSITime","P3RSITime",
+         "P1Price","P2Price","P3Price","P1RSI","P2RSI","P3RSI","RSILag1","RSILag2","RSILag3",
+         "Gap12","Gap23","Span","PriceSpreadATR4","PriceSpreadATR14","RSISpread","PromP1ATR14","PromP2ATR14",
+         "PromP3ATR14","MinPromATR14","GapSymmetry","LineClearPass","LegacyFiltersPass","LegacyZonePass",
+         "QualityScore","PriceScore","RSIScore","ProminenceScore","SymmetryScore","ZoneScore");
+   if(has_regular) ReferenceResearchWriteCandidate(h,bullish,false,scale,confirmation_time,legacy_filters_pass,regular);
+   if(has_hidden) ReferenceResearchWriteCandidate(h,bullish,true,scale,confirmation_time,legacy_filters_pass,hidden);
+   FileClose(h);
+}
+void ReferenceResearchProcessPivot(SReferencePivotState &state,const int scale,const bool bullish,
+                                   const datetime confirmation_time,const bool legacy_filters_pass,
+                                   const bool log_allowed)
+{
+   int left=ReferenceResearchScaleLeft(scale), center=g_ref_index-inp_reference_pivot_right;
+   if(center<left) return;
+   if(ReferenceIsPivot(center,left,bullish,true)) state.latest_rsi=center;
+   if(!ReferenceIsPivot(center,left,bullish,false)||!ReferenceAddPair(state,center,bullish)) return;
+   if(log_allowed) ReferenceResearchLogCandidates(state,bullish,scale,confirmation_time,legacy_filters_pass);
+}
+void ReferenceResearchProcessClosedBar(const bool long_filters_pass,const bool short_filters_pass,
+                                       const datetime confirmation_time,const bool log_allowed)
+{
+   if(!inp_div_research_export) return;
+   for(int scale=0;scale<REF_SCALES;scale++)
+   {
+      ReferenceResearchProcessPivot(g_ref_research_bull[scale],scale,true,confirmation_time,long_filters_pass,log_allowed);
+      ReferenceResearchProcessPivot(g_ref_research_bear[scale],scale,false,confirmation_time,short_filters_pass,log_allowed);
+   }
 }
 bool ReferenceFindPattern(const SReferencePivotState &state, const bool bullish, SReferencePattern &pattern)
 {
@@ -16832,9 +17062,11 @@ void ReferenceReset()
 {
    g_ref_index = g_ref_last_signal = -1;
    g_ref_processed_open = 0;
-   g_ref_atr14 = g_ref_step_atr = EMPTY_VALUE;
+   g_ref_atr14 = g_ref_step_atr = g_ref_research_atr4 = EMPTY_VALUE;
+   g_ref_research_run_id = "";
    ZeroMemory(g_ref_true_range);
    ZeroMemory(g_ref_step_range);
+   ZeroMemory(g_ref_research_atr4_state);
    ZeroMemory(g_ref_rsi);
    ZeroMemory(g_ref_higher);
    ZeroMemory(g_ref_replay);
@@ -16844,6 +17076,9 @@ void ReferenceReset()
       g_ref_bull[i].count = g_ref_bear[i].count = 0;
       g_ref_bull[i].latest_rsi = g_ref_bear[i].latest_rsi = -1;
       g_ref_bull[i].active_end = g_ref_bear[i].active_end = -1;
+      g_ref_research_bull[i].count = g_ref_research_bear[i].count = 0;
+      g_ref_research_bull[i].latest_rsi = g_ref_research_bear[i].latest_rsi = -1;
+      g_ref_research_bull[i].active_end = g_ref_research_bear[i].active_end = -1;
    }
 }
 // Ensure an on-chart RSI subwindow exists so the reference divergence can draw its
@@ -17061,9 +17296,15 @@ bool ReferenceCanOpenNewSetup(const bool bullish, string &reason)
    }
    return true;
 }
-void ReferenceHandleSignal(const bool bullish, const SReferencePattern &pattern, const MqlRates &bar)
+void GannResearchExportAtSignal(const bool bullish,const datetime signal_time,const datetime asof_time,const double signal_close);
+void ReferenceHandleSignal(const bool bullish,const SReferencePattern &pattern,const MqlRates &bar,const datetime next_open)
 {
    string source = "DIVERGENCE_TXT_" + ReferenceScaleName(pattern.scale);
+   if(inp_gann_research_export && inp_gann_enable)
+   {
+      datetime asof_time=(next_open>0 ? next_open-1 : bar.time+PeriodSeconds(_Period)-1);
+      GannResearchExportAtSignal(bullish,bar.time,asof_time,bar.close);
+   }
    Print("DIVERGENCE_TXT_SIGNAL|Side=",(bullish ? "BUY" : "SELL"),"|Source=",source,
          "|Bar=",TimeToString(bar.time,TIME_DATE|TIME_MINUTES),"|Close=",DoubleToString(bar.close,_Digits),
          "|P1=",pattern.points[0].price,"|P2=",pattern.points[1].price,"|P3=",pattern.points[2].price,
@@ -17098,8 +17339,10 @@ void ReferenceHandleSignal(const bool bullish, const SReferencePattern &pattern,
       g_live_div_rsi_time[p] = g_ref_history[point.ri % REF_HISTORY].time;
       int shift = 1 + g_ref_index - point.pi;
       int rsi_shift = 1 + g_ref_index - point.ri;
-      if(bullish) g_bull_pivots[p].Set(point.price,point.rsi,g_live_div_time[p],shift,1,bar.time,rsi_shift,0.0);
-      else        g_bear_pivots[p].Set(point.price,point.rsi,g_live_div_time[p],shift,0,bar.time,rsi_shift,0.0);
+      double prominence_atr=ReferenceResearchProminenceATR(point.pi,bullish,ReferenceResearchScaleLeft(pattern.scale));
+      if(!ReferenceValid(prominence_atr)) prominence_atr=-1.0;
+      if(bullish) g_bull_pivots[p].Set(point.price,point.rsi,g_live_div_time[p],shift,1,bar.time,rsi_shift,prominence_atr);
+      else        g_bear_pivots[p].Set(point.price,point.rsi,g_live_div_time[p],shift,0,bar.time,rsi_shift,prominence_atr);
    }
    if(bullish) { g_bull_piv_cnt = 3; g_last_bull_sig_time = bar.time; }
    else        { g_bear_piv_cnt = 3; g_last_bear_sig_time = bar.time; }
@@ -17128,7 +17371,7 @@ void ReferenceHandleSignal(const bool bullish, const SReferencePattern &pattern,
    g_live_div_geometry_ready = false;
 }
 void ReferenceProcessClosedBar(const MqlRates &bar, const datetime next_open,
-                               const bool may_trade, const bool replay)
+                               const bool may_trade, const bool replay,const bool research_log_allowed)
 {
    if(replay) ReferenceReplayBar(bar); // previously working orders only
    ReferencePushBar(bar);
@@ -17136,6 +17379,7 @@ void ReferenceProcessClosedBar(const MqlRates &bar, const datetime next_open,
    ReferenceReadFilters(bar.time, next_open, may_trade && !g_testing, filters);
    bool long_ok = ReferenceFiltersOK(filters, bar.close, true);
    bool short_ok = ReferenceFiltersOK(filters, bar.close, false);
+   ReferenceResearchProcessClosedBar(long_ok,short_ok,bar.time,research_log_allowed);
    SReferencePattern selected, pattern;
    ZeroMemory(selected); // MetaEditor: silence "possible use of uninitialized variable 'selected'"
    bool bull = false, bear = false;
@@ -17158,7 +17402,7 @@ void ReferenceProcessClosedBar(const MqlRates &bar, const datetime next_open,
    }
    if(!ReferenceNewSignal(bull, bear)) return;
    if(replay && (bull ? inp_trade_long_positions : inp_trade_short_positions)) ReferenceReplayStart(bull, bar);
-   if(may_trade) ReferenceHandleSignal(bull, selected, bar);
+   if(may_trade) ReferenceHandleSignal(bull, selected, bar, next_open);
 }
 void ReferenceProcessNewBar(const datetime current_open)
 {
@@ -17177,7 +17421,8 @@ void ReferenceProcessNewBar(const datetime current_open)
       bool latest = i == count - 1;
       datetime boundary = latest ? current_open : bars[i+1].time;
       ReferenceProcessClosedBar(bars[i], boundary, !warmup && latest,
-                                !warmup && g_testing && inp_reference_tester_replay);
+                                 !warmup && g_testing && inp_reference_tester_replay,
+                                 !warmup);
    }
    g_ref_processed_open = current_open;
    if(warmup) Print("DIVERGENCE_TXT_ENGINE|WarmupBars=",count,"|TradingOnWarmup=NO");
@@ -18185,7 +18430,9 @@ void PO_CaptureDivergenceGeometry(SPositionOpenRecord &rec, const datetime fill_
       rec.div_rsi_spread=MathAbs(rec.div_p3_rsi-rec.div_p1_rsi);
       double atr_ref=rec.atr[TF_IDX_MAIN];
       if(atr_ref>0.0) rec.div_price_spread_atr=MathAbs(rec.div_p3_price-rec.div_p1_price)/atr_ref;
-      rec.div_prom_atr_p3=0.0;
+      int p3_index=ReferenceResearchIndexForTime(g_live_div_time[2]);
+      double p3_prominence=ReferenceResearchProminenceATR(p3_index,rec.is_buy,ReferenceResearchScaleLeft(g_live_div_scale));
+      rec.div_prom_atr_p3=(ReferenceValid(p3_prominence)?p3_prominence:-1.0);
       return;
    }
    int cnt = rec.is_buy ? g_bull_piv_cnt : g_bear_piv_cnt;
@@ -51632,17 +51879,15 @@ bool SS_DrawStopEmaTfPanel(uchar &raw[], const int W, const int H, const int str
    // Fetch up to 470 chronological bars rewound to exact SIGNAL moment (zero look-ahead!)
    const int VIS_BARS = 70;
    const int REQ_BARS = 470;
-   int start_sh = 0;
-   if(is_signal_snap && sig_time > 0)
+   int start_sh=0;
+   if(is_signal_snap)
    {
-      int sh = iBarShift(_Symbol, tf, sig_time, false);
-      if(sh >= 0) start_sh = sh;
+      int sh=(sig_time>0?iBarShift(_Symbol,tf,sig_time,false):-1);
+      if(sh<0){SS_DrawText(raw,W,H,stride,bx+10,by+10,tf_name+"  |  HISTORICAL BAR UNAVAILABLE",1,255,160,120);return false;}
+      start_sh=sh;
    }
-   MqlRates all_rates[];
-   ArraySetAsSeries(all_rates, false);
-   int copied = CopyRates(_Symbol, tf, start_sh, REQ_BARS, all_rates);
-   if(copied < 10 && start_sh > 0)
-      copied = CopyRates(_Symbol, tf, 0, REQ_BARS, all_rates);
+   MqlRates all_rates[]; ArraySetAsSeries(all_rates,false);
+   int copied=CopyRates(_Symbol,tf,start_sh,REQ_BARS,all_rates);
    if(copied < 10)
    {
       SS_DrawText(raw, W, H, stride, bx + 10, by + 10, tf_name + "  |  INSUFFICIENT HISTORY", 1, 255, 160, 120);
@@ -51687,11 +51932,10 @@ bool SS_DrawStopEmaTfPanel(uchar &raw[], const int W, const int H, const int str
                rebuilt = true;
             }
          }
-         if(!rebuilt && sig_close > 0.0)
+         if(!rebuilt)
          {
-            all_rates[li].close = sig_close;
-            all_rates[li].high  = MathMax(all_rates[li].open, sig_close);
-            all_rates[li].low   = MathMin(all_rates[li].open, sig_close);
+            SS_DrawText(raw,W,H,stride,bx+10,by+10,tf_name+"  |  M1 REBUILD FAILED - SNAPSHOT INVALID",1,255,160,120);
+            return false;
          }
       }
    }
@@ -52516,6 +52760,7 @@ struct SGannFanResult
    bool   above_1x1;
    double main_1x1_now;
    double close_now;
+   double atr14_now;
    int    wave_bars;
    string wave_lbl;
    string zone_lbl;
@@ -52525,7 +52770,7 @@ struct SGannFanResult
       u_valid = false; u_b1 = 0; u_b2 = 0; u_p1 = 0.0; u_p2 = 0.0;
       d_valid = false; d_b1 = 0; d_b2 = 0; d_p1 = 0.0; d_p2 = 0.0;
       has_1x1 = false; primary_is_bull = true; above_1x1 = false;
-      main_1x1_now = 0.0; close_now = 0.0; wave_bars = 0;
+      main_1x1_now = 0.0; close_now = 0.0; atr14_now = 0.0; wave_bars = 0;
       wave_lbl = "N/A"; zone_lbl = "--";
    }
 };
@@ -52615,6 +52860,7 @@ void GannComputeFanForRates(const MqlRates &rates[], const int n, SGannFanResult
       atr14[i] = (avg_tr > 1e-9 ? avg_tr : fallback_atr);
    }
    if(n > 1) atr14[0] = atr14[1];
+   res.atr14_now = atr14[n - 1];
    // Pivot Highs & Pivot Lows (exact Pine ta.pivothigh / ta.pivotlow with left=right=plen)
    int phB[], plB[];
    double phP[], plP[];
@@ -52994,6 +53240,78 @@ void GannComputeFanForRates(const MqlRates &rates[], const int n, SGannFanResult
       }
    }
 }
+void GannResearchExportAtSignal(const bool bullish,const datetime signal_time,const datetime asof_time,const double signal_close)
+{
+   if(!inp_gann_enable || !inp_gann_research_export || signal_time<=0 || asof_time<=0) return;
+   bool new_file=false; int h=ReferenceResearchOpenCsv("_GannSignal.csv",new_file);
+   if(h==INVALID_HANDLE) return;
+   if(new_file)
+      FileWrite(h,"SchemaVersion","RunId","Symbol","SignalTime","AsOfTime","Side","Timeframe","Valid","Reason",
+         "AnchorMode","Preset","DirectionMode","Anchor1Time","Anchor1Price","Anchor2Time","Anchor2Price",
+         "AnchorAgeBars","SlopePricePerBar","ATR14","SignedDistance1x1ATR","Above1x1","Zone","WaveBars","SignalClose","Main1x1");
+   ENUM_TIMEFRAMES tfs[6]={PERIOD_M1,PERIOD_M5,PERIOD_M15,PERIOD_M30,PERIOD_H1,PERIOD_H4};
+   string names[6]={"M1","M5","M15","M30","H1","H4"};
+   int req=(int)MathMin(4800,MathMax(60,inp_gann_lookback_bars)+60);
+   for(int k=0;k<6;k++)
+   {
+      ENUM_TIMEFRAMES tf=tfs[k]; int start_sh=iBarShift(_Symbol,tf,asof_time,false);
+      string reason="OK"; MqlRates rates[]; ArraySetAsSeries(rates,false);
+      int copied=(start_sh>=0?CopyRates(_Symbol,tf,start_sh,req,rates):-1);
+      if(start_sh<0) reason="NO_SIGNAL_BAR_SHIFT";
+      else if(copied<25) reason="INSUFFICIENT_HISTORY";
+      else if(rates[copied-1].time>asof_time) reason="HISTORICAL_BAR_AFTER_CUTOFF";
+      bool data_ok=(reason=="OK");
+      if(data_ok)
+      {
+         int li=copied-1, tf_sec=PeriodSeconds(tf); datetime bar_open=rates[li].time;
+         if(tf_sec>60 && asof_time>=bar_open && asof_time<bar_open+tf_sec)
+         {
+            int m1_end=iBarShift(_Symbol,PERIOD_M1,asof_time,false);
+            int m1_start=iBarShift(_Symbol,PERIOD_M1,bar_open,false);
+            if(m1_end<0 || m1_start<m1_end) data_ok=false;
+            else
+            {
+               int m1_cnt=(int)MathMin(500,m1_start-m1_end+1);
+               MqlRates m1r[]; ArraySetAsSeries(m1r,false);
+               int got=CopyRates(_Symbol,PERIOD_M1,m1_end,m1_cnt,m1r);
+               double f_open=0.0,f_high=-1e100,f_low=1e100,f_close=0.0; bool any_m1=false;
+               for(int j=0;j<got;j++)
+               {
+                  if(m1r[j].time<bar_open || m1r[j].time>asof_time) continue;
+                  if(!any_m1){f_open=m1r[j].open;any_m1=true;}
+                  f_high=MathMax(f_high,m1r[j].high);f_low=MathMin(f_low,m1r[j].low);f_close=m1r[j].close;
+               }
+               if(!any_m1 || f_close<=0.0) data_ok=false;
+               else {rates[li].open=f_open;rates[li].high=f_high;rates[li].low=f_low;rates[li].close=f_close;}
+            }
+            if(!data_ok) reason="M1_REBUILD_FAILED";
+         }
+      }
+      SGannFanResult gr; gr.Reset();
+      if(data_ok) GannComputeFanForRates(rates,copied,gr);
+      bool valid=(data_ok && gr.valid && gr.has_1x1 && gr.atr14_now>0.0);
+      if(data_ok && !valid) reason="NO_VALID_FAN";
+      int b1=-1,b2=-1,age=-1; double p1=0.0,p2=0.0,slope=0.0,distance=0.0; datetime t1=0,t2=0;
+      if(valid)
+      {
+         b1=gr.primary_is_bull?gr.u_b1:gr.d_b1; b2=gr.primary_is_bull?gr.u_b2:gr.d_b2;
+         p1=gr.primary_is_bull?gr.u_p1:gr.d_p1; p2=gr.primary_is_bull?gr.u_p2:gr.d_p2;
+         if(b1<0 || b2<=b1 || b2>=copied || b1>=copied) valid=false;
+         else {t1=rates[b1].time;t2=rates[b2].time;age=(copied-1)-b1;slope=(p2-p1)/(double)(b2-b1);distance=(gr.close_now-gr.main_1x1_now)/gr.atr14_now;}
+      }
+      if(!valid && reason=="OK") reason="INVALID_ANCHOR";
+      FileWrite(h,"MT5_GANN_SIGNAL_V1",ReferenceResearchRunId(),_Symbol,
+         TimeToString(signal_time,TIME_DATE|TIME_SECONDS),TimeToString(asof_time,TIME_DATE|TIME_SECONDS),
+         (bullish?"BUY":"SELL"),names[k],(valid?1:0),reason,GannShortMethodName(),GannShortPresetName(),GannShortDirName(),
+         (valid?TimeToString(t1,TIME_DATE|TIME_SECONDS):""),(valid?ReferenceResearchNum(p1,_Digits):""),
+         (valid?TimeToString(t2,TIME_DATE|TIME_SECONDS):""),(valid?ReferenceResearchNum(p2,_Digits):""),
+         (valid?age:-1),(valid?ReferenceResearchNum(slope,10):""),
+         (valid?ReferenceResearchNum(gr.atr14_now,_Digits):""),(valid?ReferenceResearchNum(distance,8):""),
+         (valid && gr.above_1x1?1:0),(valid?gr.zone_lbl:""),(valid?gr.wave_bars:0),
+         ReferenceResearchNum(signal_close,_Digits),(valid?ReferenceResearchNum(gr.main_1x1_now,_Digits):""));
+   }
+   FileClose(h);
+}
 // Exact Liang-Barsky clipped line segment inside [cx0, cy0] .. [cx1, cy1]
 bool SS_DrawClippedLine(uchar &raw[], const int W, const int H, const int stride,
                         const double x0, const double y0, const double x1, const double y1,
@@ -53141,18 +53459,16 @@ bool SS_DrawGannFanTfPanel(uchar &raw[], const int W, const int H, const int str
    SS_FillRect(raw, W, H, stride, bx + 1, by + 30, bw - 2, 18, 21, 27, 36);
    SS_DrawHLine(raw, W, H, stride, bx + 1, bx + bw - 2, by + 48, false, 36, 46, 60);
    // Rewind timeframe history to exact sig_time (zero look-ahead)
-   int start_sh = 0;
-   if(is_signal_snap && sig_time > 0)
+   int start_sh=0;
+   if(is_signal_snap)
    {
-      int sh = iBarShift(_Symbol, tf, sig_time, false);
-      if(sh >= 0) start_sh = sh;
+      int sh=(sig_time>0?iBarShift(_Symbol,tf,sig_time,false):-1);
+      if(sh<0){SS_DrawText(raw,W,H,stride,bx+10,by+10,tf_name+" GANN FAN  |  HISTORICAL BAR UNAVAILABLE",1,255,160,120);return false;}
+      start_sh=sh;
    }
-   int req = MathMin(4800, MathMax(60, inp_gann_lookback_bars) + 60);
-   MqlRates all_rates[];
-   ArraySetAsSeries(all_rates, false);
-   int copied = CopyRates(_Symbol, tf, start_sh, req, all_rates);
-   if(copied < 25 && start_sh > 0)
-      copied = CopyRates(_Symbol, tf, 0, req, all_rates);
+   int req=(int)MathMin(4800,MathMax(60,inp_gann_lookback_bars)+60);
+   MqlRates all_rates[]; ArraySetAsSeries(all_rates,false);
+   int copied=CopyRates(_Symbol,tf,start_sh,req,all_rates);
    if(copied < 25)
    {
       SS_DrawText(raw, W, H, stride, bx + 10, by + 10, tf_name + " GANN FAN  |  INSUFFICIENT HISTORY", 1, 255, 160, 120);
@@ -53193,11 +53509,10 @@ bool SS_DrawGannFanTfPanel(uchar &raw[], const int W, const int H, const int str
                rebuilt = true;
             }
          }
-         if(!rebuilt && sig_close > 0.0)
+         if(!rebuilt)
          {
-            all_rates[li].close = sig_close;
-            all_rates[li].high  = MathMax(all_rates[li].open, sig_close);
-            all_rates[li].low   = MathMin(all_rates[li].open, sig_close);
+            SS_DrawText(raw,W,H,stride,bx+10,by+10,tf_name+"  |  M1 REBUILD FAILED - SNAPSHOT INVALID",1,255,160,120);
+            return false;
          }
       }
    }
