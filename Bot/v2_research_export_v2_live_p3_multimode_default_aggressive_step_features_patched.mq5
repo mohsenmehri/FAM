@@ -43730,7 +43730,8 @@ bool GetNetBasketCostData(int idx,
       s_cost_cnt[idx] == position_count &&
       s_cost_sig[idx] == pos_sig &&
       MathAbs(s_cost_vol[idx] - total_volume) < 1e-8 &&
-      (s_cost_complete[idx] || (!g_testing && (now_t - s_cost_ts[idx]) < 2)))
+      ((s_cost_complete[idx] && (now_t - s_cost_ts[idx]) < 60) ||
+       (!s_cost_complete[idx] && !g_testing && (now_t - s_cost_ts[idx]) < 2)))
    {
       open_costs_signed = s_cost_open[idx];
       double max_rate = MathMax(s_cost_rate[idx],GetObservedCloseCostPerLot());
