@@ -1,7 +1,7 @@
 //|     DivergenceOB_EA.mq5|
 //|Version 8.1 - MTF + Tooltips|
 #property copyright "Divergence EA v9.0 - MTF + Full Research Dataset"
-#property version   "9.242"
+#property version   "9.243"
 #property description "MT5 native closed-bar triple-divergence strategy + independent shadow research instrumentation"
 // Frozen v9.23 source metadata (do not derive trading decisions from these).
 #define V923_BASELINE_COMMIT "5d926eed3daf312d7810863a3786293984c991b1"
@@ -16684,6 +16684,9 @@ void ReferenceResearchWriteCandidate(const int h,const bool bullish,const bool h
    FileWrite(h,"MT5_DIV_CANDIDATE_V1",ReferenceResearchRunId(),_Symbol,EnumToString((ENUM_TIMEFRAMES)_Period),
       TimeToString(p3t,TIME_DATE|TIME_SECONDS),TimeToString(confirmation_time,TIME_DATE|TIME_SECONDS),
       (bullish?"BUY":"SELL"),(hidden?"HIDDEN":"REGULAR"),ReferenceScaleName(scale),left,inp_reference_pivot_right,
+      (inp_reference_price_wick?1:0),EnumToString(inp_reference_rsi_source),inp_reference_rsi_period,
+      inp_reference_match_bars,ReferenceResearchNum(inp_reference_price_tolerance_atr,6),
+      ReferenceResearchNum(inp_reference_rsi_tolerance,6),inp_reference_min_gap,inp_reference_max_gap,inp_reference_max_span,
       TimeToString(p1t,TIME_DATE|TIME_SECONDS),TimeToString(p2t,TIME_DATE|TIME_SECONDS),TimeToString(p3t,TIME_DATE|TIME_SECONDS),
       TimeToString(r1t,TIME_DATE|TIME_SECONDS),TimeToString(r2t,TIME_DATE|TIME_SECONDS),TimeToString(r3t,TIME_DATE|TIME_SECONDS),
       ReferenceResearchNum(c.p1.price,_Digits),ReferenceResearchNum(c.p2.price,_Digits),ReferenceResearchNum(c.p3.price,_Digits),
@@ -16707,8 +16710,9 @@ void ReferenceResearchLogCandidates(const SReferencePivotState &state,const bool
    bool new_file=false; int h=ReferenceResearchOpenCsv("_DivergenceCandidates.csv",new_file);
    if(h==INVALID_HANDLE) return;
    if(new_file)
-      FileWrite(h,"SchemaVersion","RunId","Symbol","ChartTF","SignalTime","ConfirmationTime","Side","PatternType",
-         "PivotScale","LeftBars","RightBars","P1Time","P2Time","P3Time","P1RSITime","P2RSITime","P3RSITime",
+      FileWrite(h,"SchemaVersion","RunId","Symbol","ChartTF","P3PivotTime","ConfirmationTime","Side","PatternType",
+         "PivotScale","LeftBars","RightBars","PriceWick","RSISource","RSIPeriod","MatchBars","PriceToleranceATR",
+         "RSITolerance","MinGap","MaxGap","MaxSpan","P1Time","P2Time","P3Time","P1RSITime","P2RSITime","P3RSITime",
          "P1Price","P2Price","P3Price","P1RSI","P2RSI","P3RSI","RSILag1","RSILag2","RSILag3",
          "Gap12","Gap23","Span","PriceSpreadATR4","PriceSpreadATR14","RSISpread","PromP1ATR14","PromP2ATR14",
          "PromP3ATR14","MinPromATR14","GapSymmetry","LineClearPass","LegacyFiltersPass","LegacyZonePass",
@@ -53247,7 +53251,8 @@ void GannResearchExportAtSignal(const bool bullish,const datetime signal_time,co
    if(h==INVALID_HANDLE) return;
    if(new_file)
       FileWrite(h,"SchemaVersion","RunId","Symbol","SignalTime","AsOfTime","Side","Timeframe","Valid","Reason",
-         "AnchorMode","Preset","DirectionMode","Anchor1Time","Anchor1Price","Anchor2Time","Anchor2Price",
+         "AnchorMode","Preset","DirectionMode","LookbackBars","PivotLen","ATRMult","P2TimeRatio","UseWicks",
+         "Anchor1Time","Anchor1Price","Anchor2Time","Anchor2Price",
          "AnchorAgeBars","SlopePricePerBar","ATR14","SignedDistance1x1ATR","Above1x1","Zone","WaveBars","SignalClose","Main1x1");
    ENUM_TIMEFRAMES tfs[6]={PERIOD_M1,PERIOD_M5,PERIOD_M15,PERIOD_M30,PERIOD_H1,PERIOD_H4};
    string names[6]={"M1","M5","M15","M30","H1","H4"};
@@ -53281,7 +53286,7 @@ void GannResearchExportAtSignal(const bool bullish,const datetime signal_time,co
                   if(!any_m1){f_open=m1r[j].open;any_m1=true;}
                   f_high=MathMax(f_high,m1r[j].high);f_low=MathMin(f_low,m1r[j].low);f_close=m1r[j].close;
                }
-               if(!any_m1 || f_close<=0.0) data_ok=false;
+               if(got<m1_cnt || !any_m1 || f_close<=0.0) data_ok=false;
                else {rates[li].open=f_open;rates[li].high=f_high;rates[li].low=f_low;rates[li].close=f_close;}
             }
             if(!data_ok) reason="M1_REBUILD_FAILED";
@@ -53303,6 +53308,8 @@ void GannResearchExportAtSignal(const bool bullish,const datetime signal_time,co
       FileWrite(h,"MT5_GANN_SIGNAL_V1",ReferenceResearchRunId(),_Symbol,
          TimeToString(signal_time,TIME_DATE|TIME_SECONDS),TimeToString(asof_time,TIME_DATE|TIME_SECONDS),
          (bullish?"BUY":"SELL"),names[k],(valid?1:0),reason,GannShortMethodName(),GannShortPresetName(),GannShortDirName(),
+         inp_gann_lookback_bars,inp_gann_pivot_len,ReferenceResearchNum(inp_gann_atr_mult,4),
+         ReferenceResearchNum(inp_gann_p2_time_ratio,4),(inp_gann_use_wicks?1:0),
          (valid?TimeToString(t1,TIME_DATE|TIME_SECONDS):""),(valid?ReferenceResearchNum(p1,_Digits):""),
          (valid?TimeToString(t2,TIME_DATE|TIME_SECONDS):""),(valid?ReferenceResearchNum(p2,_Digits):""),
          (valid?age:-1),(valid?ReferenceResearchNum(slope,10):""),
