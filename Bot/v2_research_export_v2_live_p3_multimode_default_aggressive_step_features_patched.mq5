@@ -1035,8 +1035,8 @@ input double   inp_lot_for_tier_5   = 0.05;
 input double   inp_lot_for_tier_6   = 0.06;
 input double   inp_lot_for_tier_7   = 0.07;
 input group "=============== Step Lots (per-step volumes) ==============="
-input bool     inp_use_custom_step_lots = false; // true: steps 1..5 use the five lots below
-input double   inp_step1_lot = 0.01;             // e.g. 0.01 for XAUUSD step 1
+input bool     inp_use_custom_step_lots = false; // Legacy compatibility only; true is rejected by canonical 1x..5x validation.
+input double   inp_step1_lot = 0.01;             // Legacy compatibility fields; canonical reference ladder uses base lot x 1,2,3,4,5.
 input double   inp_step2_lot = 0.02;
 input double   inp_step3_lot = 0.03;
 input double   inp_step4_lot = 0.04;
@@ -14455,6 +14455,19 @@ bool ReferenceMAValid(const ENUM_TIMEFRAMES tf, const int length, const ENUM_REF
    if(mode == REF_MA_IGNORE && !inp_reference_ma_order_check) return true;
    return PeriodSeconds(tf) >= PeriodSeconds(_Period);
 }
+int ReferenceStepMultiplier(const int step)
+{
+   // Canonical reference-ladder sizing: L1..L5 = 1x, 2x, 3x, 4x, 5x.
+   switch(step)
+   {
+      case 1: return 1;
+      case 2: return 2;
+      case 3: return 3;
+      case 4: return 4;
+      case 5: return 5;
+      default: return 0;
+   }
+}
 bool ReferenceInputsValid()
 {
    if(!ReferenceMAValid(inp_reference_ma1_tf, inp_reference_ma1_period, inp_reference_ma1_mode) ||
@@ -14488,6 +14501,11 @@ bool ValidateInputs()
 {
    bool ok = true;
    int err = 0;
+   if(inp_use_custom_step_lots)
+   {
+      LogError("Custom per-step lots are disabled: canonical reference ladder is fixed at 1x,2x,3x,4x,5x of inp_reference_base_lot.");
+      ok = false; err++;
+   }
    if(inp_rsi_period < 2 || inp_rsi_period > 100) { LogError("RSI period invalid"); ok = false; err++; }
    if(inp_rsi_oversold >= inp_rsi_overbought) { LogError("RSI oversold >= overbought"); ok = false; err++; }
    if(inp_rsi_low_gate >= inp_rsi_high_gate) { LogError("RSI low gate >= high gate"); ok = false; err++; }
@@ -14507,19 +14525,8 @@ bool ValidateInputs()
    double stepl = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_STEP);
    double liml  = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_LIMIT);
    double req_step_lots[5];
-   if(inp_use_custom_step_lots)
-   {
-      req_step_lots[0] = inp_step1_lot;
-      req_step_lots[1] = inp_step2_lot;
-      req_step_lots[2] = inp_step3_lot;
-      req_step_lots[3] = inp_step4_lot;
-      req_step_lots[4] = inp_step5_lot;
-   }
-   else
-   {
-      for(int s = 0; s < 5; s++)
-         req_step_lots[s] = inp_reference_base_lot * (s + 1);
-   }
+   for(int s = 0; s < 5; s++)
+      req_step_lots[s] = inp_reference_base_lot * ReferenceStepMultiplier(s + 1);
    double total_5step_vol = 0.0;
    for(int s = 0; s < 5; s++)
    {
@@ -16615,13 +16622,16 @@ void ReferenceBuildLadder(const bool bullish, const double first_fill, const dou
    // offsets instead use rounded BE and rounded L1/L2, exactly as in Pine.
    double sign = bullish ? 1.0 : -1.0;
    double raw = first_fill, weighted = raw;
+   int cumulative_multiplier = ReferenceStepMultiplier(1);
    ladder.levels[0] = ReferenceRoundToTick(raw);
    for(int leg = 1; leg < 5; leg++)
    {
       raw -= sign * (leg == 4 ? 5 : leg) * distance;
       ladder.levels[leg] = ReferenceRoundToTick(raw);
-      weighted += (leg + 1) * raw;
-      ladder.break_evens[leg-1] = ReferenceRoundToTick(weighted / ((leg + 1) * (leg + 2) / 2.0));
+      int step_multiplier = ReferenceStepMultiplier(leg + 1);
+      weighted += step_multiplier * raw;
+      cumulative_multiplier += step_multiplier;
+      ladder.break_evens[leg-1] = ReferenceRoundToTick(weighted / cumulative_multiplier);
    }
    double d = MathAbs(ladder.levels[1] - ladder.levels[0]);
    ladder.targets[0] = ReferenceRoundToTick(ladder.levels[0] + sign * d);
@@ -18021,16 +18031,6 @@ bool OpenReferenceTrade(const bool bullish, const MqlRates &bar, const string so
    g_current_snapshot.recommended_target = g_current_prediction.recommended_target;
    return CreateSetupWithPrediction(bullish, preview.levels, preview.break_evens, preview.targets,
                                     distance, bar.time);
-}
-// Custom per-step lots (inp_use_custom_step_lots): direct EA-input control of each grid
-// step volume, e.g. step 1 = 0.01 on XAUUSD, instead of base-lot/fixed-lot x step.
-double GetCustomStepLot(const int step)
-{
-   if(step <= 1) return inp_step1_lot;
-   if(step == 2) return inp_step2_lot;
-   if(step == 3) return inp_step3_lot;
-   if(step == 4) return inp_step4_lot;
-   return inp_step5_lot;
 }
 // Strictly validate broker min/max/step. Never silently floor a requested ladder leg.
 // A tiny tolerance handles binary floating-point representation of valid decimal steps.
@@ -20371,9 +20371,9 @@ void StoreSignal(datetime t, bool is_bull, double &ent[], double &be[], double &
 }
 double ReferenceStepLot(const int step)
 {
-   int leg = MathMax(1, MathMin(5, step));
-   double lot = inp_use_custom_step_lots ? GetCustomStepLot(leg) : inp_reference_base_lot * leg;
-   return NormalizeBrokerLot(lot);
+   int multiplier = ReferenceStepMultiplier(step);
+   if(multiplier <= 0) return 0.0;
+   return NormalizeBrokerLot(inp_reference_base_lot * multiplier);
 }
 // Single frozen basket disaster SL placed beyond Step 5: L5 - sign * N * D
 // where D = g_setups[idx].atr_distance (frozen step distance = atr_mult * ATR).
@@ -46168,6 +46168,7 @@ int OnInit()
          "|TV_REPLAY=",(g_testing && inp_reference_tester_replay ? "SEPARATE_OHLC_JOURNAL" : "OFF"),
          "|BE_Mode=",(inp_reference_be_use_real_costs ? "REAL_COMMISSION_SWAP_EXIT_COST" : "PINE_PERCENT_PARITY"),
          "|StopCloseCost=",(inp_dollar_stop_include_close_cost ? "INCLUDED" : "PARITY_EXCLUDED"));
+   Print("STEP_LOT_SCHEDULE|Multipliers=1,2,3,4,5|TotalMultiplier=15|BaseLot=",DoubleToString(inp_reference_base_lot,4));
    Print("INDICATOR_AUDIT|LadderATR=ATR(",inp_reference_atr_period,")x",DoubleToString(inp_reference_atr_multiplier,2),
          "|PineDefaultATR=14|DiagMtfATR=ATR(",inp_atr_period,")|DatasetFastEMA=EMA20|DiagPngFastEMA=EMA30|DatasetRSI=WILDER_IRSI");
    double ref_stop_active = (inp_reference_emergency_stop_dollars > 0.0)
