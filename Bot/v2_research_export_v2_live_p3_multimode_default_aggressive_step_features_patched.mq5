@@ -858,7 +858,7 @@ input bool   inp_reference_check_higher = false;
 input ENUM_TIMEFRAMES inp_reference_higher_tf = PERIOD_D1;
 input group "=============== Divergence.txt orders / estimated break-even ==============="
 input int    inp_reference_min_signal_bars = 0;
-input int    inp_reference_atr_period = 14;
+input int    inp_reference_atr_period = 4;
 input double inp_reference_atr_multiplier = 2.5;
 input double inp_reference_base_lot = 0.01; // MT5 lots; Pine contract units are not interchangeable with broker lots.
 input double inp_reference_entry_fee_percent = 0.0008; // Pine strategy.commission.percent (%)
@@ -15696,36 +15696,36 @@ void SaveSetupBackup(int idx)
    }
    FileClose(h);
 }
-void SaveStepBackup(int step)
+void SaveStepBackup(const int setup_idx)
 {
-   if(g_testing) return;
-   if(step < 1|| step > 5) return;
-   string fn = StepBackupFileName(g_current_setup_id);
-   //✅ FIX: استفاده از FILE_TXT به جای FILE_ANSI
-   int h = FileOpen(fn, FILE_WRITE| FILE_TXT| FILE_COMMON);
+   if(g_testing || setup_idx < 0 || setup_idx >= g_setup_cnt) return;
+   int step = g_setups[setup_idx].current_step;
+   if(step < 1 || step > 5) return;
+   string fn = StepBackupFileName(g_setups[setup_idx].setup_id);
+   int h = FileOpen(fn, FILE_WRITE | FILE_TXT | FILE_COMMON);
    if(h == INVALID_HANDLE) return;
    FileWriteString(h, "CurrentStep=" + IntegerToString(step) + "\n");
    FileWriteString(h, "Magic=" + IntegerToString(inp_magic_number) + "\n");
    for(int s = 0; s < step; s++)
    {
       FileWriteString(h, "[Step" + IntegerToString(s + 1) + "]\n");
-      FileWriteString(h, "Time=" + IntegerToString((long)g_step[s].step_time) + "\n");
-      FileWriteString(h, "DateStr=" + g_step[s].step_date_str + "\n");
-      FileWriteString(h, "TimeStr=" + g_step[s].step_time_str + "\n");
-      FileWriteString(h, "DayName=" + g_step[s].day_name + "\n");
-      FileWriteString(h, "TPStatus=" + g_step[s].tp_status + "\n");
+      FileWriteString(h, "Time=" + IntegerToString((long)g_setups[setup_idx].setup_steps[s].step_time) + "\n");
+      FileWriteString(h, "DateStr=" + g_setups[setup_idx].setup_steps[s].step_date_str + "\n");
+      FileWriteString(h, "TimeStr=" + g_setups[setup_idx].setup_steps[s].step_time_str + "\n");
+      FileWriteString(h, "DayName=" + g_setups[setup_idx].setup_steps[s].day_name + "\n");
+      FileWriteString(h, "TPStatus=" + g_setups[setup_idx].setup_steps[s].tp_status + "\n");
       for(int tf = 0; tf < TF_COUNT; tf++)
       {
-         if(!g_step[s].is_valid[tf]) continue;
+         if(!g_setups[setup_idx].setup_steps[s].is_valid[tf]) continue;
          string pf = "TF" + IntegerToString(tf) + "_";
          FileWriteString(h, pf + "Valid=1\n");
-         FileWriteString(h, pf + "RSI=" + DoubleToString(g_step[s].rsi_value[tf], 2) + "\n");
-         FileWriteString(h, pf + "ADX=" + DoubleToString(g_step[s].adx_value[tf], 2) + "\n");
-         FileWriteString(h, pf + "CCI=" + DoubleToString(g_step[s].cci_value[tf], 2) + "\n");
-         FileWriteString(h, pf + "ATR=" + DoubleToString(g_step[s].atr_value[tf], _Digits) + "\n");
-         FileWriteString(h, pf + "DI=" + g_step[s].di_status[tf] + "\n");
-         FileWriteString(h, pf + "Pos=" + g_step[s].position_status[tf] + "\n");
-         FileWriteString(h, pf + "EMA=" + g_step[s].ema_order[tf] + "\n");
+         FileWriteString(h, pf + "RSI=" + DoubleToString(g_setups[setup_idx].setup_steps[s].rsi_value[tf], 2) + "\n");
+         FileWriteString(h, pf + "ADX=" + DoubleToString(g_setups[setup_idx].setup_steps[s].adx_value[tf], 2) + "\n");
+         FileWriteString(h, pf + "CCI=" + DoubleToString(g_setups[setup_idx].setup_steps[s].cci_value[tf], 2) + "\n");
+         FileWriteString(h, pf + "ATR=" + DoubleToString(g_setups[setup_idx].setup_steps[s].atr_value[tf], _Digits) + "\n");
+         FileWriteString(h, pf + "DI=" + g_setups[setup_idx].setup_steps[s].di_status[tf] + "\n");
+         FileWriteString(h, pf + "Pos=" + g_setups[setup_idx].setup_steps[s].position_status[tf] + "\n");
+         FileWriteString(h, pf + "EMA=" + g_setups[setup_idx].setup_steps[s].ema_order[tf] + "\n");
       }
    }
    FileClose(h);
@@ -15745,7 +15745,7 @@ void SaveAllSetups()
       {
          g_current_setup_id = g_setups[i].setup_id;
          SaveSetupBackup(i);
-         SaveStepBackup(g_setups[i].current_step);
+         SaveStepBackup(i);
       }
 }
 //|LOAD SETUP BACKUP - ENHANCED|
@@ -16005,7 +16005,7 @@ bool LoadSetupBackup(string fn, int &idx)
          has_sl = true;
          break;
       }
-   if(!has_sl && temp.current_step > 0)
+   if(!has_sl && temp.current_step > 0 && !temp.basket_close_pending)
    {
       FileDelete(fn, FILE_COMMON);
       LogWarning("No SL levels, deleted: " + fn);
@@ -16077,8 +16077,9 @@ bool LoadSetupBackup(string fn, int &idx)
    }
    return true;
 }
-bool LoadStepBackup(int id)
+bool LoadStepBackup(const int id, const int setup_idx)
 {
+   if(setup_idx < 0 || setup_idx >= g_setup_cnt || g_setups[setup_idx].setup_id != id) return false;
    string fn = StepBackupFileName(id);
    if(!FileIsExist(fn, FILE_COMMON))
       fn = "StepBackup_" + _Symbol + "_" + IntegerToString(id) + ".txt";
@@ -16118,7 +16119,7 @@ bool LoadStepBackup(int id)
       {
          cur_sec = (int)StringToInteger(StringSubstr(line, 5, 1)) - 1;
          if(cur_sec >= 0 && cur_sec < 5)
-            g_step[cur_sec].Reset();
+            g_setups[setup_idx].setup_steps[cur_sec].Reset();
          continue;
       }
       int eq = StringFind(line, "=");
@@ -16128,36 +16129,36 @@ bool LoadStepBackup(int id)
       StringTrimRight(val);
       StringTrimLeft(val);
       if(key == "Time")
-         g_step[cur_sec].step_time = (datetime)StringToInteger(val);
+         g_setups[setup_idx].setup_steps[cur_sec].step_time = (datetime)StringToInteger(val);
       else if(key == "DateStr")
-         g_step[cur_sec].step_date_str = val;
+         g_setups[setup_idx].setup_steps[cur_sec].step_date_str = val;
       else if(key == "TimeStr")
-         g_step[cur_sec].step_time_str = val;
+         g_setups[setup_idx].setup_steps[cur_sec].step_time_str = val;
       else if(key == "DayName")
-         g_step[cur_sec].day_name = val;
+         g_setups[setup_idx].setup_steps[cur_sec].day_name = val;
       else if(key == "TPStatus")
-         g_step[cur_sec].tp_status = val;
+         g_setups[setup_idx].setup_steps[cur_sec].tp_status = val;
       else if(StringFind(key, "TF") == 0)
       {
          int tf = (int)StringToInteger(StringSubstr(key, 2, 1));
          if(tf < 0|| tf >= TF_COUNT) continue;
          string sk = StringSubstr(key, 4);
          if(sk == "Valid")
-            g_step[cur_sec].is_valid[tf] = true;
+            g_setups[setup_idx].setup_steps[cur_sec].is_valid[tf] = true;
          else if(sk == "RSI")
-            g_step[cur_sec].rsi_value[tf] = StringToDouble(val);
+            g_setups[setup_idx].setup_steps[cur_sec].rsi_value[tf] = StringToDouble(val);
          else if(sk == "ADX")
-            g_step[cur_sec].adx_value[tf] = StringToDouble(val);
+            g_setups[setup_idx].setup_steps[cur_sec].adx_value[tf] = StringToDouble(val);
          else if(sk == "CCI")
-            g_step[cur_sec].cci_value[tf] = StringToDouble(val);
+            g_setups[setup_idx].setup_steps[cur_sec].cci_value[tf] = StringToDouble(val);
          else if(sk == "ATR")
-            g_step[cur_sec].atr_value[tf] = StringToDouble(val);
+            g_setups[setup_idx].setup_steps[cur_sec].atr_value[tf] = StringToDouble(val);
          else if(sk == "DI")
-            g_step[cur_sec].di_status[tf] = val;
+            g_setups[setup_idx].setup_steps[cur_sec].di_status[tf] = val;
          else if(sk == "Pos")
-            g_step[cur_sec].position_status[tf] = val;
+            g_setups[setup_idx].setup_steps[cur_sec].position_status[tf] = val;
          else if(sk == "EMA")
-            g_step[cur_sec].ema_order[tf] = val;
+            g_setups[setup_idx].setup_steps[cur_sec].ema_order[tf] = val;
       }
    }
    FileClose(h);
@@ -16170,7 +16171,8 @@ int ParseSetupIdFromComment(const string comment)
    string tail = StringSubstr(comment, StringLen(prefix));
    if(tail == "") return -1;
    int sid = (int)StringToInteger(tail);
-   return (sid > 0) ? sid : -1;
+   if(sid <= 0 || IntegerToString(sid) != tail) return -1;
+   return sid;
 }
 void AdoptOrphanPositionsOnInit()
 {
@@ -16180,14 +16182,14 @@ void AdoptOrphanPositionsOnInit()
    {
       ulong ptk = PositionGetTicket(i);
       if(ptk == 0 || !PositionSelectByTicket(ptk)) continue;
-      if(PositionGetString(POSITION_SYMBOL) != _Symbol) continue;
-      if(PositionGetInteger(POSITION_MAGIC) != (long)inp_magic_number) continue;
+      if(PositionGetString(POSITION_SYMBOL) != _Symbol ||
+         PositionGetInteger(POSITION_MAGIC) != (long)inp_magic_number) continue;
       string cmt = PositionGetString(POSITION_COMMENT);
       int sid = ParseSetupIdFromComment(cmt);
       if(sid <= 0)
       {
-         Print("ORPHAN_POSITION_UNPARSEABLE_COMMENT|Ticket=", ptk, "|Comment=", cmt,
-               "|Magic=", inp_magic_number, "|ManualReviewRequired=YES");
+         Print("ORPHAN_POSITION_UNPARSEABLE_COMMENT|Ticket=",ptk,"|Comment=",cmt,
+               "|Magic=",inp_magic_number,"|ManualReviewRequired=YES");
          continue;
       }
       if(FindSetupIndexById(sid) >= 0) continue;
@@ -16196,14 +16198,15 @@ void AdoptOrphanPositionsOnInit()
          if(!g_setups[s].is_active) { idx = s; break; }
       if(idx < 0)
       {
-         if(g_setup_cnt >= MAX_SETUPS) { LogError("Max setups reached during orphan adoption"); break; }
+         if(g_setup_cnt >= MAX_SETUPS) { LogError("Max setups reached during orphan recovery"); break; }
          idx = g_setup_cnt++;
       }
       bool is_bull = ((ENUM_POSITION_TYPE)PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY);
       datetime earliest_time = (datetime)PositionGetInteger(POSITION_TIME);
       double earliest_price = PositionGetDouble(POSITION_PRICE_OPEN);
-      int leg_cnt = 0;
       double total_vol = 0.0;
+      int matching_positions = 0;
+      bool mixed_sides = false;
       for(int j = 0; j < PositionsTotal(); j++)
       {
          ulong tk2 = PositionGetTicket(j);
@@ -16211,68 +16214,40 @@ void AdoptOrphanPositionsOnInit()
          if(PositionGetString(POSITION_SYMBOL) != _Symbol ||
             PositionGetInteger(POSITION_MAGIC) != (long)inp_magic_number ||
             PositionGetString(POSITION_COMMENT) != cmt) continue;
+         bool side2 = ((ENUM_POSITION_TYPE)PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY);
+         if(side2 != is_bull) mixed_sides = true;
          datetime t2 = (datetime)PositionGetInteger(POSITION_TIME);
-         double   p2 = PositionGetDouble(POSITION_PRICE_OPEN);
-         double   v2 = PositionGetDouble(POSITION_VOLUME);
-         if(t2 > 0 && t2 < earliest_time) { earliest_time = t2; earliest_price = p2; }
+         double p2 = PositionGetDouble(POSITION_PRICE_OPEN);
+         double v2 = PositionGetDouble(POSITION_VOLUME);
+         if(t2 > 0 && (earliest_time <= 0 || t2 < earliest_time)) { earliest_time=t2; earliest_price=p2; }
          total_vol += v2;
-         leg_cnt++;
+         matching_positions++;
       }
-      int clamped_step = MathMax(1, MathMin(5, leg_cnt));
-      double atr_est = g_tf[0].GetBufferValue(g_tf[0].buffer_atr, 1);
-      double dist = (atr_est > 0.0) ? (atr_est * inp_reference_atr_multiplier) : (100.0 * _Point);
+      // Exact signal ATR, per-leg fills and targets are unrecoverable without the original backup.
+      // Never infer the ladder step from the number of hedging position tickets.
       g_setups[idx].Reset();
       g_setups[idx].setup_id = sid;
       g_setups[idx].is_bullish = is_bull;
       g_setups[idx].is_active = true;
       g_setups[idx].created_time = (earliest_time > 0 ? earliest_time : TimeCurrent());
       g_setups[idx].signal_time = g_setups[idx].created_time;
-      g_setups[idx].current_step = clamped_step;
-      g_setups[idx].max_step_reached = clamped_step;
-      g_setups[idx].atr_distance = dist;
-      g_setups[idx].ema200_at_entry = g_tf[0].GetBufferValue(g_tf[0].buffer_ema_200, 1);
-      g_setups[idx].is_above_ema200 = (g_setups[idx].ema200_at_entry > 0.0 && earliest_price > g_setups[idx].ema200_at_entry);
-      double sign = is_bull ? 1.0 : -1.0;
-      double mults[5] = {0.0, 1.0, 3.0, 6.0, 11.0};
-      for(int k = 0; k < 5; k++)
-      {
-         g_setups[idx].stop_levels[k] = NormalizeDouble(earliest_price - sign * mults[k] * dist, _Digits);
-         g_setups[idx].target_levels[k] = NormalizeDouble(earliest_price + sign * dist, _Digits);
-         if(k < clamped_step)
-         {
-            g_setups[idx].reference_leg_filled[k] = true;
-            g_setups[idx].reference_leg_recorded[k] = true;
-            g_setups[idx].step_prices[k] = earliest_price;
-            g_setups[idx].step_times[k] = earliest_time;
-         }
-      }
-      for(int oi = 0; oi < OrdersTotal(); oi++)
-      {
-         ulong otk = OrderGetTicket(oi);
-         if(otk == 0) continue;
-         if(OrderGetString(ORDER_SYMBOL) != _Symbol ||
-            OrderGetInteger(ORDER_MAGIC) != (long)inp_magic_number ||
-            OrderGetString(ORDER_COMMENT) != cmt) continue;
-         for(int k = clamped_step; k < 5; k++)
-         {
-            if(g_setups[idx].reference_order_tickets[k] == 0)
-            {
-               g_setups[idx].reference_order_tickets[k] = otk;
-               g_setups[idx].stop_levels[k] = OrderGetDouble(ORDER_PRICE_OPEN);
-               g_setups[idx].reference_leg_requested_vol[k] = OrderGetDouble(ORDER_VOLUME_INITIAL);
-               g_setups[idx].reference_leg_remaining_vol[k] = OrderGetDouble(ORDER_VOLUME_CURRENT);
-               break;
-            }
-         }
-      }
+      g_setups[idx].current_step = 1;
+      g_setups[idx].max_step_reached = 1;
+      g_setups[idx].reference_leg_filled[0] = true;
+      g_setups[idx].reference_leg_recorded[0] = true;
+      g_setups[idx].step_times[0] = g_setups[idx].created_time;
+      g_setups[idx].step_prices[0] = earliest_price;
+      g_setups[idx].basket_close_pending = true;
+      g_setups[idx].basket_close_reason = "ORPHAN_STATE_UNVERIFIABLE";
       if(sid >= g_next_setup_id) g_next_setup_id = sid + 1;
       SaveSetupBackup(idx);
       adopted++;
-      Print("ORPHAN_POSITION_ADOPTED|Setup=", sid, "|Side=", (is_bull ? "BUY" : "SELL"),
-            "|Legs=", clamped_step, "|TotalVol=", DoubleToString(total_vol, 4),
-            "|AnchorPrice=", DoubleToString(earliest_price, _Digits));
+      Print("ORPHAN_POSITION_FAIL_CLOSED|Setup=",sid,"|Side=",(is_bull?"BUY":"SELL"),
+            "|Positions=",matching_positions,"|TotalVol=",DoubleToString(total_vol,4),
+            "|MixedSides=",(mixed_sides?"YES":"NO"),
+            "|Action=CANCEL_PENDING_AND_CLOSE_BASKET");
    }
-   if(adopted > 0) Print("Adopted ", adopted, " orphaned live setup(s) from broker positions.");
+   if(adopted > 0) Print("ORPHAN_RECOVERY|Adopted=",adopted,"|Mode=FAIL_CLOSED_NO_SYNTHETIC_LADDER");
 }
 void LoadAllSetupBackups()
 {
@@ -16288,7 +16263,7 @@ void LoadAllSetupBackups()
          if(LoadSetupBackup(found, idx))
          {
             int id = g_setups[idx].setup_id;
-            LoadStepBackup(id);
+            LoadStepBackup(id, idx);
             if(id >= g_next_setup_id) g_next_setup_id = id + 1;
             restored++;
          }
@@ -18057,8 +18032,8 @@ double GetCustomStepLot(const int step)
    if(step == 4) return inp_step4_lot;
    return inp_step5_lot;
 }
-// Clamp/floor any requested volume to the broker min/max/step (the epsilon guards the
-// classic 0.03/0.01 = 2.999... floor-to-2 rounding trap for literal step lots).
+// Strictly validate broker min/max/step. Never silently floor a requested ladder leg.
+// A tiny tolerance handles binary floating-point representation of valid decimal steps.
 bool ValidateBrokerLotStrict(const double requested_lot, double &out_lot, string &err_reason)
 {
    out_lot = 0.0;
@@ -18078,7 +18053,16 @@ bool ValidateBrokerLotStrict(const double requested_lot, double &out_lot, string
    }
    double lot = requested_lot;
    if(lot_step > 0.0)
-      lot = MathFloor(requested_lot / lot_step + 1e-9) * lot_step;
+   {
+      double units = requested_lot / lot_step;
+      double nearest_units = MathRound(units);
+      if(MathAbs(units - nearest_units) > 1e-6)
+      {
+         err_reason = "NOT_ALIGNED_TO_VOLUME_STEP";
+         return false;
+      }
+      lot = nearest_units * lot_step;
+   }
    if(min_lot > 0.0 && lot < min_lot - 1e-12)
    {
       err_reason = "FLOORED_BELOW_VOLUME_MIN";
@@ -18445,7 +18429,7 @@ void RecordPositionOpenBySetup(int setup_idx,
    rec.is_buy      = g_setups[setup_idx].is_bullish;
    rec.signal_source = (step_no == 1 ? g_current_signal_source : "LADDER");
    rec.fill_price  = fill_price;
-   rec.indicator_shift_used = 0;
+   rec.indicator_shift_used = 1;
    rec.planned_entry_level = g_setups[setup_idx].stop_levels[step_no - 1];
    rec.dollar_stop_usd = (inp_reference_emergency_stop_dollars > 0.0)
                          ? inp_reference_emergency_stop_dollars : inp_max_loss_dollars;
@@ -18462,8 +18446,7 @@ void RecordPositionOpenBySetup(int setup_idx,
    rec.open_day_of_week = dt.day_of_week;
    rec.open_month       = dt.mon;
    PO_GetSessionNameAndId(fill_time, rec.session_name, rec.session_id);
-   double atr_main_live = g_tf[TF_IDX_MAIN].GetBufferValue(g_tf[TF_IDX_MAIN].buffer_atr, 0);
-   if(atr_main_live <= 0.0) atr_main_live = g_tf[TF_IDX_MAIN].GetBufferValue(g_tf[TF_IDX_MAIN].buffer_atr, 1);
+   double atr_main_live = g_tf[TF_IDX_MAIN].GetBufferValue(g_tf[TF_IDX_MAIN].buffer_atr, 1);
    rec.base_atr_distance = g_setups[setup_idx].atr_distance;
    rec.remaining_steps = 5 - step_no;
    rec.ladder_progress_ratio = ((double)step_no) / 5.0;
@@ -20371,7 +20354,10 @@ void ReferenceLogDisasterSLCheck(const int idx)
    double max_ea_stop = MathMax(ref_stop, inp_account_stop_dollars);
    if(calc_ok && max_ea_stop > 0.0 && est_loss < max_ea_stop)
       LogWarning("BROKER_DISASTER_SL tighter than EA dollar stop ($" + DoubleToString(est_loss, 2) +
-                 " < $" + DoubleToString(max_ea_stop, 2) + "); increase inp_broker_protection_sl_atr.");
+                 " < $" + DoubleToString(max_ea_stop, 2) + "); review N if this prematurely cuts the ladder.");
+   if(calc_ok && ref_stop > 0.0 && est_loss > ref_stop)
+      LogWarning("BROKER_DISASTER_SL wider than basket dollar stop ($" + DoubleToString(est_loss, 2) +
+                 " > $" + DoubleToString(ref_stop, 2) + "); VPS/terminal outage can exceed the $ stop before server SL executes.");
 }
 bool ApplyBrokerProtectionSLForSetup(const int idx)
 {
@@ -20630,10 +20616,10 @@ void FillStepDataRecord(SStepData &dst)
       if(ArraySize(g_tf[tf].buffer_rsi) < 2)
          continue;
       dst.is_valid[tf] = true;
-      // استفاده از VA-RSI اگر موجود باشد، وگرنه RSI معمولی
+      // Pine parity: standard Wilder RSI is primary; legacy VA-RSI is fallback only.
+      double raw_rsi = g_tf[tf].GetBufferValue(g_tf[tf].buffer_rsi, 1);
       double varsi_val = g_tf[tf].GetBufferValue(g_tf[tf].buffer_varsi, 1);
-      dst.rsi_value[tf] = (varsi_val > 0 && varsi_val <= 100) ? varsi_val
-                            : g_tf[tf].GetBufferValue(g_tf[tf].buffer_rsi, 1);
+      dst.rsi_value[tf] = (raw_rsi > 0.0 && raw_rsi <= 100.0) ? raw_rsi : varsi_val;
       dst.adx_value[tf] = g_tf[tf].GetBufferValue(g_tf[tf].buffer_adx, 1);
       dst.cci_value[tf] = g_tf[tf].GetBufferValue(g_tf[tf].buffer_cci, 1);
       dst.atr_value[tf] = g_tf[tf].GetBufferValue(g_tf[tf].buffer_atr, 1);
@@ -21749,7 +21735,7 @@ void Fill_Meta(SEntrySnapshot &sn, int setup_id, bool is_bull, datetime event_ti
    sn.spread_mode    = "Current";
    sn.ref_atr_period_used  = inp_reference_atr_period;
    sn.diag_atr_period_used = inp_atr_period;
-   sn.feature_shift0_detected = false;
+   sn.feature_shift0_detected = true; // fail closed until Fill_QC verifies all Shift-1 bars against event time
 }
 void Fill_QC(SEntrySnapshot &sn)
 {
@@ -21809,13 +21795,18 @@ void Fill_QC(SEntrySnapshot &sn)
    {
       datetime t0 = iTime(_Symbol, g_tf[tf].timeframe, 0);
       datetime t1 = iTime(_Symbol, g_tf[tf].timeframe, 1);
-      if(t0 <= 0 || t1 <= 0 || t1 >= t0)
+      int tf_seconds = PeriodSeconds(g_tf[tf].timeframe);
+      if(t0 <= 0 || t1 <= 0 || t1 >= t0 || tf_seconds <= 0 || (t1 + tf_seconds) > sn.entry_time)
       {
          bars_strictly_closed = false;
          break;
       }
    }
-   bool candle_ok = (sn.candle_close > 0.0 && sn.candle_high >= sn.candle_low);
+   double expected_closed_close = iClose(_Symbol, PERIOD_CURRENT, 1);
+   bool candle_ok = (sn.candle_close > 0.0 && sn.candle_high >= sn.candle_low &&
+                     expected_closed_close > 0.0 &&
+                     MathAbs(sn.candle_close - expected_closed_close) <= MathMax(_Point * 0.5, 1e-8));
+   sn.feature_shift0_detected = !bars_strictly_closed || !candle_ok;
    sn.qc_no_future_leak = (time_causal && bars_strictly_closed && candle_ok &&
                            sn.qc_causal_dw_ok && !sn.feature_shift0_detected);
    if(!sn.qc_no_future_leak) ok = false;
@@ -43818,7 +43809,7 @@ void ReferenceRecordLegFill(const int idx, const int step, const double fill_pri
    TVLeftDashboardUpdate(true);
    RecordPositionOpenBySetup(idx, step, position_id, fill_price, fill_time);
    RX_RecordStepOpen(idx, step, fill_price);
-   SaveStepBackup(g_setups[idx].current_step);
+   SaveStepBackup(idx);
    SaveSetupBackup(idx);
    Print("DIVERGENCE_TXT_LEG_FILLED|Setup=",g_setups[idx].setup_id,
          "|Step=",step,"|Volume=",DoubleToString(filled_volume,8),
@@ -44187,8 +44178,22 @@ void ManageReferenceSetup(const int idx)
 {
    if(idx < 0 || idx >= g_setup_cnt || !g_setups[idx].is_active) return;
    g_current_setup_id = g_setups[idx].setup_id;
-   if(!ReferenceSyncFirstFill(idx)) return;
+   if(g_setups[idx].basket_close_pending && g_setups[idx].basket_close_reason == "ORPHAN_STATE_UNVERIFIABLE")
+   {
+      CloseSetupWithReason(idx, g_setups[idx].basket_close_reason);
+      return;
+   }
+   if(!ReferenceSyncFirstFill(idx))
+   {
+      if(g_setups[idx].basket_close_pending) CloseSetupWithReason(idx, g_setups[idx].basket_close_reason);
+      return;
+   }
    bool changed = ReferenceSyncLegs(idx);
+   if(g_setups[idx].basket_close_pending)
+   {
+      CloseSetupWithReason(idx, g_setups[idx].basket_close_reason);
+      return;
+   }
    if(CountPositions(g_current_setup_id) == 0)
    {
       CancelReferencePendingOrders(idx);
@@ -44254,9 +44259,22 @@ void ManageReferenceSetup(const int idx)
    }
    bool have_avg = ReferenceBasketAverage(idx, average);
    double real_be = 0.0;
+   bool real_be_ok = true;
    if(have_avg && inp_reference_be_use_real_costs)
-      ReferenceRealCostBreakEven(idx, average, real_be);
-   bool ready = have_avg &&
+      real_be_ok = ReferenceRealCostBreakEven(idx, average, real_be);
+   if(have_avg && inp_reference_be_use_real_costs && !real_be_ok)
+   {
+      Print("REAL_COST_BE_UNAVAILABLE|Setup=",g_setups[idx].setup_id,
+            "|Action=REMOVE_TP_CANCEL_PENDING_RETRY_OR_CLOSE");
+      ReferenceSetPositionTargets(idx, 0.0);
+      ReferenceSetPendingTargets(idx, 0.0);
+      CancelReferencePendingOrders(idx);
+      bool server_sl_ok = (inp_broker_protection_sl_atr > 0.0) && ApplyBrokerProtectionSLForSetup(idx);
+      SaveSetupBackup(idx);
+      if(!server_sl_ok) CloseSetupWithReason(idx, "REAL_COST_BE_UNAVAILABLE");
+      return;
+   }
+   bool ready = have_avg && real_be_ok &&
       ReferenceActiveTarget(g_setups[idx].is_bullish, step, g_setups[idx].target_levels[step-1],
                             average, target, ema200_counter_target, real_be);
    TVVisualUpdateLiveSetup(idx, average, target, ready);
@@ -44381,14 +44399,17 @@ void CloseSetupWithReason(int idx, string reason)
    // RX audit only: EXIT_REQUESTED is never a final label.
    RX_RecordExitRequested(idx, reason);
    int sid = g_setups[idx].setup_id;
-   CancelReferencePendingOrders(idx);
+   bool orphan_recovery_close = (reason == "ORPHAN_STATE_UNVERIFIABLE");
+   if(orphan_recovery_close) CancelPendingOrdersForSetup(sid);
+   else CancelReferencePendingOrders(idx);
    bool positions_closed = CloseAllPositions(sid);
    bool pending_orders_gone = (CountPendingOrdersForSetup(sid) == 0);
    // Close-race follow-up pass: if a pending limit filled mid-close or a cancel
    // was still clearing, re-cancel and close any newly filled leg BEFORE finalizing.
    if(CountPendingOrdersForSetup(sid) > 0 || CountPositions(sid) > 0)
    {
-      CancelReferencePendingOrders(idx);
+      if(orphan_recovery_close) CancelPendingOrdersForSetup(sid);
+      else CancelReferencePendingOrders(idx);
       positions_closed = CloseAllPositions(sid);
       pending_orders_gone = (CountPendingOrdersForSetup(sid) == 0);
    }
@@ -45895,7 +45916,7 @@ int OnInit()
          "|BE_Mode=",(inp_reference_be_use_real_costs ? "REAL_COMMISSION_SWAP_EXIT_COST" : "PINE_PERCENT_PARITY"),
          "|StopCloseCost=",(inp_dollar_stop_include_close_cost ? "INCLUDED" : "PARITY_EXCLUDED"));
    Print("INDICATOR_AUDIT|LadderATR=ATR(",inp_reference_atr_period,")x",DoubleToString(inp_reference_atr_multiplier,2),
-         "(Pine=ATR(14)x2.50)|DiagMtfATR=ATR(",inp_atr_period,")|DatasetFastEMA=EMA20|DiagPngFastEMA=EMA30|DatasetRSI=WILDER_IRSI");
+         "|PineDefaultATR=4|DiagMtfATR=ATR(",inp_atr_period,")|DatasetFastEMA=EMA20|DiagPngFastEMA=EMA30|DatasetRSI=WILDER_IRSI");
    double ref_stop_active = (inp_reference_emergency_stop_dollars > 0.0)
                             ? inp_reference_emergency_stop_dollars : inp_max_loss_dollars;
    if(ref_stop_active > 0.0)
@@ -46031,7 +46052,11 @@ int OnInit()
    //Load setup backups (live only: the strategy tester shares Common\Files with
    //the live terminal, and LoadSetupBackup would DELETE live backups it cannot
    //match against tester positions).
-   if(!g_testing) LoadAllSetupBackups();
+   if(!g_testing)
+   {
+      LoadAllSetupBackups();
+      RestoreActiveSetupToGlobalSteps();
+   }
    Print("=== ANALYSIS LOADING START ===");
    InitAllAnalysis();
    // NEW: Initialize Research Framework
@@ -48284,7 +48309,7 @@ void ExportUnexportedSetups(const int deinit_reason = REASON_PROGRAM)
          if(open_positions > 0 || pending_orders > 0)
          {
             SaveSetupBackup(i);
-            SaveStepBackup(g_setups[i].current_step);
+            SaveStepBackup(i);
             Print("LIVE_SETUP_BACKUP_PRESERVED|Setup=",g_setups[i].setup_id,
                   "|Positions=",open_positions,"|PendingOrders=",pending_orders,
                   "|ReattachRequiredForManagement=YES");
