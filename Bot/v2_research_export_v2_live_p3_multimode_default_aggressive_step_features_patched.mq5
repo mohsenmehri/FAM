@@ -20134,8 +20134,10 @@ bool ReferenceSyncFirstFill(const int idx)
       if(hi>0.0) requested=hi;
       history_filled=MathMax(0.0,hi-hc);
    }
+   double previous_filled = g_setups[idx].reference_leg_filled_vol[0];
    double filled=MathMax(deal_volume,pos_volume);
    if(order_active && initial>0.0) filled=MathMax(filled,MathMax(0.0,initial-remaining));
+   bool s1_volume_increased = (filled > previous_filled + 1e-8);
    if(history_filled>filled+1e-8)
    {
       Print("STEP1_WAIT_DEAL_HISTORY|Setup=",id,
@@ -20222,7 +20224,10 @@ bool ReferenceSyncFirstFill(const int idx)
             "|OrderActive=",(order_active?"YES":"NO"),
             "|FailClosed=",(g_setups[idx].basket_close_pending?"YES":"NO"));
       if(inp_broker_protection_sl_atr>0.0)
-      { ReferenceLogDisasterSLCheck(idx); ApplyBrokerProtectionSLForSetup(idx); }
+      {
+         if(s1_volume_increased) ReferenceLogDisasterSLCheck(idx);
+         ApplyBrokerProtectionSLForSetup(idx);
+      }
       SaveSetupBackup(idx);
       return true;
    }
@@ -43683,8 +43688,10 @@ bool GetNetBasketCostData(int idx,
    total_volume = 0.0;
    position_count = 0;
    cost_data_complete = false;
+   if(idx < 0 || idx >= g_setup_cnt) return false;
    string cf = BuildComment(g_setups[idx].setup_id);
    ulong position_ids[];
+   double position_volumes[];
    ulong pos_sig = 0;
    for(int i = 0; i < PositionsTotal(); i++)
    {
@@ -43694,18 +43701,20 @@ bool GetNetBasketCostData(int idx,
       if(PositionGetInteger(POSITION_MAGIC) != (long)inp_magic_number) continue;
       if(PositionGetString(POSITION_COMMENT) != cf) continue;
       ulong pid = (ulong)PositionGetInteger(POSITION_IDENTIFIER);
+      double pvol = PositionGetDouble(POSITION_VOLUME);
       ArrayResize(position_ids, position_count + 1);
+      ArrayResize(position_volumes, position_count + 1);
       position_ids[position_count] = pid;
+      position_volumes[position_count] = pvol;
       pos_sig ^= (pid * (ulong)2654435761u);
       pos_sig += pid;
       position_count++;
-      total_volume += PositionGetDouble(POSITION_VOLUME);
+      total_volume += pvol;
       swap_total += PositionGetDouble(POSITION_SWAP);
    }
-   if(position_count == 0 || total_volume <= 0.0)
-      return false;
-   // Cache opening commission/fee by (setup_id, position_count, pos_sig, total_volume):
-   // opening deal costs are immutable once positions are open, eliminating per-tick HistorySelect.
+   if(position_count == 0 || total_volume <= 0.0) return false;
+   // Completeness is keyed to the exact live position set and its net deal volume.
+   // A mere "one deal seen" flag can miss later partial fills on the same position ID.
    static int      s_cost_sid[MAX_SETUPS];
    static int      s_cost_cnt[MAX_SETUPS];
    static ulong    s_cost_sig[MAX_SETUPS];
@@ -43715,7 +43724,7 @@ bool GetNetBasketCostData(int idx,
    static bool     s_cost_complete[MAX_SETUPS];
    static datetime s_cost_ts[MAX_SETUPS];
    datetime now_t = TimeCurrent();
-   if(idx >= 0 && idx < MAX_SETUPS &&
+   if(idx < MAX_SETUPS &&
       s_cost_sid[idx] == g_setups[idx].setup_id &&
       s_cost_cnt[idx] == position_count &&
       s_cost_sig[idx] == pos_sig &&
@@ -43723,59 +43732,69 @@ bool GetNetBasketCostData(int idx,
       (s_cost_complete[idx] || (!g_testing && (now_t - s_cost_ts[idx]) < 2)))
    {
       open_costs_signed = s_cost_open[idx];
-      double max_rate = MathMax(s_cost_rate[idx], GetObservedCloseCostPerLot());
+      double max_rate = MathMax(s_cost_rate[idx],GetObservedCloseCostPerLot());
       estimated_close_cost = max_rate * total_volume;
       cost_data_complete = s_cost_complete[idx];
       return true;
    }
    datetime from_time = g_setups[idx].created_time - 86400;
    if(from_time < 0) from_time = 0;
-   if(!HistorySelect(from_time, now_t + 60))
-      return false;
+   if(!HistorySelect(from_time,now_t+60)) return false;
    double max_cost_per_lot = 0.0;
    bool pos_seen[];
-   ArrayResize(pos_seen, position_count);
-   ArrayInitialize(pos_seen, false);
+   double net_deal_volume[];
+   ArrayResize(pos_seen,position_count);
+   ArrayResize(net_deal_volume,position_count);
+   ArrayInitialize(pos_seen,false);
+   ArrayInitialize(net_deal_volume,0.0);
    int deals_total = HistoryDealsTotal();
    for(int i = 0; i < deals_total; i++)
    {
       ulong deal = HistoryDealGetTicket(i);
       if(deal == 0) continue;
-      ulong position_id = (ulong)HistoryDealGetInteger(deal, DEAL_POSITION_ID);
+      ulong position_id = (ulong)HistoryDealGetInteger(deal,DEAL_POSITION_ID);
       int match_k = -1;
       for(int k = 0; k < position_count; k++)
          if(position_ids[k] == position_id) { match_k = k; break; }
-      if(match_k < 0)
-         continue;
+      if(match_k < 0) continue;
       pos_seen[match_k] = true;
-      double commission = HistoryDealGetDouble(deal, DEAL_COMMISSION);
-      double fee = HistoryDealGetDouble(deal, DEAL_FEE);
+      double commission = HistoryDealGetDouble(deal,DEAL_COMMISSION);
+      double fee = HistoryDealGetDouble(deal,DEAL_FEE);
       open_costs_signed += commission + fee;
-      double deal_volume = HistoryDealGetDouble(deal, DEAL_VOLUME);
+      double deal_volume = HistoryDealGetDouble(deal,DEAL_VOLUME);
+      ENUM_DEAL_ENTRY entry = (ENUM_DEAL_ENTRY)HistoryDealGetInteger(deal,DEAL_ENTRY);
       if(deal_volume > 0.0)
       {
+         if(entry == DEAL_ENTRY_IN || entry == DEAL_ENTRY_INOUT)
+            net_deal_volume[match_k] += deal_volume;
+         else if(entry == DEAL_ENTRY_OUT || entry == DEAL_ENTRY_OUT_BY)
+            net_deal_volume[match_k] -= deal_volume;
          double cost_per_lot = (MathAbs(commission) + MathAbs(fee)) / deal_volume;
-         if(cost_per_lot > max_cost_per_lot)
-            max_cost_per_lot = cost_per_lot;
+         if(cost_per_lot > max_cost_per_lot) max_cost_per_lot = cost_per_lot;
       }
    }
+   double volume_tolerance = MathMax(SymbolInfoDouble(_Symbol,SYMBOL_VOLUME_STEP)*0.51,1e-8);
    bool all_seen = true;
    for(int k = 0; k < position_count; k++)
-      if(!pos_seen[k]) { all_seen = false; break; }
-   if(idx >= 0 && idx < MAX_SETUPS)
    {
-      s_cost_sid[idx]      = g_setups[idx].setup_id;
-      s_cost_cnt[idx]      = position_count;
-      s_cost_sig[idx]      = pos_sig;
-      s_cost_vol[idx]      = total_volume;
-      s_cost_open[idx]     = open_costs_signed;
-      s_cost_rate[idx]     = max_cost_per_lot;
-      s_cost_complete[idx] = all_seen;
-      s_cost_ts[idx]       = now_t;
+      if(!pos_seen[k] || MathAbs(net_deal_volume[k]-position_volumes[k]) > volume_tolerance)
+      {
+         all_seen = false;
+         break;
+      }
    }
-   // Also use the cached same-Symbol/same-Magic historical rate, which covers
-   // brokers that book commission only on closing deals.
-   max_cost_per_lot = MathMax(max_cost_per_lot, GetObservedCloseCostPerLot());
+   if(idx < MAX_SETUPS)
+   {
+      s_cost_sid[idx] = g_setups[idx].setup_id;
+      s_cost_cnt[idx] = position_count;
+      s_cost_sig[idx] = pos_sig;
+      s_cost_vol[idx] = total_volume;
+      s_cost_open[idx] = open_costs_signed;
+      s_cost_rate[idx] = max_cost_per_lot;
+      s_cost_complete[idx] = all_seen;
+      s_cost_ts[idx] = now_t;
+   }
+   max_cost_per_lot = MathMax(max_cost_per_lot,GetObservedCloseCostPerLot());
    estimated_close_cost = max_cost_per_lot * total_volume;
    cost_data_complete = all_seen;
    return true;
