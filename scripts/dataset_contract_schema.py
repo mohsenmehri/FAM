@@ -1,8 +1,10 @@
-"""Ground-truth FAM v9.243 (7adff72) Dataset Contract Schema (Phase 2.1.2).
+"""Ground-truth FAM v9.243 (7adff72) Dataset Contract Schema (Versioned: Phase 2.1.2 & Phase 2.2).
 
-Independent schema authority for scripts/verify_dataset_contract.py.
+Independent schema authority for scripts/verify_dataset_contract.py and
+scripts/compare_backtest_runs.py.
 Never blindly trust FAM_RunManifest_<RunID>.json — every mandatory dataset,
-exact 219 EA input names, exact Profiler 17 FUNCTION + 6 OP contract,
+exact 219 EA input names, versioned Profiler contracts (Phase 2.1.2 V1:
+17 FUNCTION + 6 OP; Phase 2.2 V2: 26 FUNCTION + 6 OP + 9 COUNTER),
 exact run_completion_status allowlist, CSV dialects, and exact column names +
 column order for all 14 CSV datasets are verified against this independent contract.
 """
@@ -26,7 +28,7 @@ ALL_VALID_RUN_COMPLETION_STATUSES = (
     VALID_PASS_RUN_COMPLETION_STATUSES | KNOWN_NONPASS_RUN_COMPLETION_STATUSES
 )
 
-# Exact 17 FUNCTION + 6 OP Profiler rows emitted by FAMPerfReport (7adff72 L17-64)
+# Phase 2.1.1 / 2.1.2 (PERF_AUDIT_V1): Exact 17 FUNCTION + 6 OP rows (7adff72 L17-64)
 PERF_AUDIT_FUNCTION_NAMES = (
     "OnTick",
     "ProcessNewBar",
@@ -46,6 +48,22 @@ PERF_AUDIT_FUNCTION_NAMES = (
     "CalculateVARSI",
     "GannFanUpdateChartOverlay",
 )
+# Phase 2.2 (PERF_AUDIT_V2): 9 additional DivStream independent timers
+# (first 8 are mutually disjoint exclusive leaves; 9th is inclusive parent in OnDeinit)
+PERF_AUDIT_DIVSTREAM_FUNCTION_NAMES = (
+    "DivStream_FormatCandidate",
+    "DivStream_StringToUTF8",
+    "DivStream_FileOpen",
+    "DivStream_FileSeek",
+    "DivStream_BufferAppend",
+    "DivStream_FileWriteArray",
+    "DivStream_FileFlush",
+    "DivStream_FileClose",
+    "DivStream_FinalBufferDrain",
+)
+PERF_AUDIT_FUNCTION_NAMES_V2 = (
+    PERF_AUDIT_FUNCTION_NAMES + PERF_AUDIT_DIVSTREAM_FUNCTION_NAMES
+)
 PERF_AUDIT_OP_NAMES = (
     "CopyBuffer",
     "CopyRates",
@@ -54,9 +72,77 @@ PERF_AUDIT_OP_NAMES = (
     "FileWrite",
     "FileClose",
 )
+PERF_AUDIT_COUNTER_NAMES_V2 = (
+    "DivStream_RowsGenerated",
+    "DivStream_RowsBuffered",
+    "DivStream_RowsSuccessfullyWritten",
+    "DivStream_RowsFailed",
+    "DivStream_BytesGenerated",
+    "DivStream_BytesWritten",
+    "DivStream_FlushCount",
+    "DivStream_PeakBufferUsageBytes",
+    "DivStream_MaxRowSizeBytes",
+)
+PERF_AUDIT_COUNTER_TO_MANIFEST_KEY = {
+    "DivStream_RowsGenerated": "rows_generated",
+    "DivStream_RowsBuffered": "rows_buffered",
+    "DivStream_RowsSuccessfullyWritten": "rows_successfully_written",
+    "DivStream_RowsFailed": "rows_failed",
+    "DivStream_BytesGenerated": "bytes_generated",
+    "DivStream_BytesWritten": "bytes_written",
+    "DivStream_FlushCount": "flush_count",
+    "DivStream_PeakBufferUsageBytes": "peak_buffer_usage_bytes",
+    "DivStream_MaxRowSizeBytes": "max_row_size_bytes",
+}
+DIV_STREAM_MANIFEST_KEYS = (
+    "enabled",
+    "buffer_threshold_bytes",
+    "max_batch_rows",
+    "rows_generated",
+    "rows_buffered",
+    "rows_successfully_written",
+    "rows_failed",
+    "bytes_generated",
+    "bytes_written",
+    "flush_count",
+    "peak_buffer_usage_bytes",
+    "max_row_size_bytes",
+)
 PERF_AUDIT_HIST_BINS = 18
 
-# Complete 17-dataset catalog emitted by FAM v9.243 Phase 2.1.2
+PERF_AUDIT_PROFILES = {
+    "V1": {
+        "version": "V1",
+        "functions": PERF_AUDIT_FUNCTION_NAMES,
+        "ops": PERF_AUDIT_OP_NAMES,
+        "counters": (),
+        "allowed_record_types": frozenset({"FUNCTION", "OP"}),
+        "expected_rows": len(PERF_AUDIT_FUNCTION_NAMES) + len(PERF_AUDIT_OP_NAMES),
+    },
+    "V2": {
+        "version": "V2",
+        "functions": PERF_AUDIT_FUNCTION_NAMES_V2,
+        "ops": PERF_AUDIT_OP_NAMES,
+        "counters": PERF_AUDIT_COUNTER_NAMES_V2,
+        "allowed_record_types": frozenset({"FUNCTION", "OP", "COUNTER"}),
+        "expected_rows": (
+            len(PERF_AUDIT_FUNCTION_NAMES_V2)
+            + len(PERF_AUDIT_OP_NAMES)
+            + len(PERF_AUDIT_COUNTER_NAMES_V2)
+        ),
+    },
+}
+
+
+def resolve_perf_audit_profile(contract_phase: str):
+    """Return the versioned PERF_AUDIT profile for a given contract_phase string."""
+    p = (contract_phase or "").strip()
+    if p == "2.2" or p.startswith("2.2."):
+        return PERF_AUDIT_PROFILES["V2"]
+    return PERF_AUDIT_PROFILES["V1"]
+
+
+# Complete 17-dataset catalog emitted by FAM v9.243 (Phase 2.1.x & Phase 2.2)
 DATASET_CATALOG = {
     "DS-02":  {"name": "DivergenceCandidates",            "kind": "csv",  "delimiter": ";", "bom": False, "excel_sep": False, "cols": 55,  "runid_col": "RunId",  "runid_mode": "exact"},
     "DS-03":  {"name": "GannSignal",                      "kind": "csv",  "delimiter": ";", "bom": False, "excel_sep": False, "cols": 31,  "runid_col": "RunId",  "runid_mode": "exact"},

@@ -1,0 +1,672 @@
+diff --git a/Bot/v2_research_export_v2_live_p3_multimode_default_aggressive_step_features_patched.mq5 b/Bot/v2_research_export_v2_live_p3_multimode_default_aggressive_step_features_patched.mq5
+index 34af9fc..00aa7f9 100644
+--- a/Bot/v2_research_export_v2_live_p3_multimode_default_aggressive_step_features_patched.mq5
++++ b/Bot/v2_research_export_v2_live_p3_multimode_default_aggressive_step_features_patched.mq5
+@@ -14,8 +14,11 @@
+ #define V923_TARGET_ATR_MULTIPLE 1.0
+ #include <Trade\Trade.mqh>
+ 
+-// FAM PERF_AUDIT_V1: diagnostic-only, Strategy Tester. Inclusive ranges:
+-// instrumented child times are included in their parents. Do not sum rows.
++// FAM PERF_AUDIT_V2 (Phase 2.2): diagnostic-only, Strategy Tester.
++// Parent timers (OnTick..GannFanUpdateChartOverlay, DivStream_FinalBufferDrain) are INCLUSIVE
++// (child times are included in their parents; do not sum inclusive rows).
++// The 8 DivStream leaf timers (DivStream_FormatCandidate..DivStream_FileClose) are mutually
++// disjoint EXCLUSIVE leaf timers with zero overlap among themselves.
+ enum ENUM_FAM_PERF_FN
+ {
+    FAM_PF_TICK, FAM_PF_NEW_BAR, FAM_PF_REF_NEW_BAR, FAM_PF_REF_CLOSED_BAR,
+@@ -23,14 +26,20 @@ enum ENUM_FAM_PERF_FN
+    FAM_PF_GANN_EXPORT, FAM_PF_GANN_COMPUTE,
+    FAM_PF_BASKET_COST, FAM_PF_OBSERVED_COST, FAM_PF_MANAGE,
+    FAM_PF_SYNC_LEGS, FAM_PF_CANCEL_FUTURE, FAM_PF_COPY_BUFFERS,
+-   FAM_PF_VARSI, FAM_PF_GANN_OVERLAY, FAM_PF_FN_COUNT
++   FAM_PF_VARSI, FAM_PF_GANN_OVERLAY,
++   FAM_PF_DIV_FORMAT, FAM_PF_DIV_UTF8, FAM_PF_DIV_OPEN, FAM_PF_DIV_SEEK,
++   FAM_PF_DIV_BUF_APPEND, FAM_PF_DIV_WRITE_ARRAY, FAM_PF_DIV_FLUSH,
++   FAM_PF_DIV_CLOSE, FAM_PF_DIV_FINAL_DRAIN,
++   FAM_PF_FN_COUNT
+ };
+ enum ENUM_FAM_PERF_OP
+ {
+    FAM_PO_COPY_BUFFER, FAM_PO_COPY_RATES, FAM_PO_HISTORY_SELECT,
+    FAM_PO_FILE_OPEN, FAM_PO_FILE_WRITE, FAM_PO_FILE_CLOSE, FAM_PO_OP_COUNT
+ };
+-#define FAM_PERF_BUCKETS 18
++#define FAM_PERF_BUCKETS            18
++#define FAM_DIV_BUF_THRESHOLD_BYTES 131072
++#define FAM_DIV_BUF_MAX_ROWS        256
+ 
+ bool   g_fam_perf_enabled=false;
+ int    g_fam_perf_research_depth=0;
+@@ -53,15 +62,65 @@ string g_fam_perf_fn_names[FAM_PF_FN_COUNT]=
+    "ReferenceResearchProcessClosedBar","ReferenceResearchFindBest","ReferenceResearchLogCandidates",
+    "GannResearchExportAtSignal","GannComputeFanForRates","GetNetBasketCostData",
+    "GetObservedCloseCostPerLot","ManageReferenceSetup","ReferenceSyncLegs",
+-   "ReferenceCancelFutureLegOrders","CopyIndicatorBuffers","CalculateVARSI","GannFanUpdateChartOverlay"
++   "ReferenceCancelFutureLegOrders","CopyIndicatorBuffers","CalculateVARSI","GannFanUpdateChartOverlay",
++   "DivStream_FormatCandidate","DivStream_StringToUTF8","DivStream_FileOpen","DivStream_FileSeek",
++   "DivStream_BufferAppend","DivStream_FileWriteArray","DivStream_FileFlush",
++   "DivStream_FileClose","DivStream_FinalBufferDrain"
+ };
+ string g_fam_perf_op_names[FAM_PO_OP_COUNT]=
+ {
+    "CopyBuffer","CopyRates","HistorySelect","FileOpen","FileWrite","FileClose"
+ };
+ 
++// Phase 2.2: DivergenceCandidates Strategy Tester buffered persistent stream state & counters
++int    g_fam_div_handle          = INVALID_HANDLE;
++string g_fam_div_target_path     = "";
++bool   g_fam_div_open_attempted  = false;
++bool   g_fam_div_is_open         = false;
++bool   g_fam_div_finalized       = false;
++bool   g_fam_div_stream_failed   = false;
++uchar  g_fam_div_buf[];
++int    g_fam_div_buf_used        = 0;
++int    g_fam_div_buf_rows        = 0;
++ulong  g_fam_div_rows_generated  = 0;
++ulong  g_fam_div_rows_buffered   = 0;
++ulong  g_fam_div_rows_written    = 0;
++ulong  g_fam_div_rows_failed     = 0;
++ulong  g_fam_div_bytes_generated = 0;
++ulong  g_fam_div_bytes_written   = 0;
++ulong  g_fam_div_flush_count     = 0;
++ulong  g_fam_div_peak_buf_bytes  = 0;
++ulong  g_fam_div_max_row_bytes   = 0;
++
++void DivStream_ResetState()
++{
++   if(g_fam_div_handle != INVALID_HANDLE)
++   {
++      FileClose(g_fam_div_handle);
++      g_fam_div_handle = INVALID_HANDLE;
++   }
++   ArrayResize(g_fam_div_buf, 0);
++   g_fam_div_target_path     = "";
++   g_fam_div_open_attempted  = false;
++   g_fam_div_is_open         = false;
++   g_fam_div_finalized       = false;
++   g_fam_div_stream_failed   = false;
++   g_fam_div_buf_used        = 0;
++   g_fam_div_buf_rows        = 0;
++   g_fam_div_rows_generated  = 0;
++   g_fam_div_rows_buffered   = 0;
++   g_fam_div_rows_written    = 0;
++   g_fam_div_rows_failed     = 0;
++   g_fam_div_bytes_generated = 0;
++   g_fam_div_bytes_written   = 0;
++   g_fam_div_flush_count     = 0;
++   g_fam_div_peak_buf_bytes  = 0;
++   g_fam_div_max_row_bytes   = 0;
++}
++
+ void FAMPerfStart(const bool tester)
+ {
++   DivStream_ResetState();
+    g_fam_perf_enabled=tester;
+    g_fam_perf_executed=false;
+    g_fam_perf_last_csv="";
+@@ -185,7 +244,7 @@ void FAMPerfReport(const int reason)
+    string hist_key="";
+    for(int b=0;b<FAM_PERF_BUCKETS;b++)
+       hist_key+=(b==0 ? "" : "|")+FAMPerfBucketLabel(b);
+-   Print("PERF_AUDIT|BEGIN|version=1|clock=GetMicrosecondCount|timing=inclusive|unit=us|hist_bins=",hist_key,
++   Print("PERF_AUDIT|BEGIN|version=2|clock=GetMicrosecondCount|timing=inclusive_parents_exclusive_divstream_leaves|unit=us|hist_bins=",hist_key,
+          "|ops_scope=research_only|ops_semantics=attempted|reason=",reason,"|symbol=",_Symbol,"|period=",EnumToString(_Period));
+    int perf_attempted=0, perf_written=0, perf_failed=0;
+    bool perf_hdr_ok=false;
+@@ -226,6 +285,34 @@ void FAMPerfReport(const int reason)
+       }
+       else perf_failed++;
+    }
++   string div_cnt_names[9]=
++   {
++      "DivStream_RowsGenerated","DivStream_RowsBuffered","DivStream_RowsSuccessfullyWritten",
++      "DivStream_RowsFailed","DivStream_BytesGenerated","DivStream_BytesWritten",
++      "DivStream_FlushCount","DivStream_PeakBufferUsageBytes","DivStream_MaxRowSizeBytes"
++   };
++   ulong div_cnt_vals[9];
++   div_cnt_vals[0]=g_fam_div_rows_generated;
++   div_cnt_vals[1]=g_fam_div_rows_buffered;
++   div_cnt_vals[2]=g_fam_div_rows_written;
++   div_cnt_vals[3]=g_fam_div_rows_failed;
++   div_cnt_vals[4]=g_fam_div_bytes_generated;
++   div_cnt_vals[5]=g_fam_div_bytes_written;
++   div_cnt_vals[6]=g_fam_div_flush_count;
++   div_cnt_vals[7]=g_fam_div_peak_buf_bytes;
++   div_cnt_vals[8]=g_fam_div_max_row_bytes;
++   for(int ci=0;ci<9;ci++)
++   {
++      Print("PERF_AUDIT|COUNTER|name=",div_cnt_names[ci],"|value=",div_cnt_vals[ci]);
++      perf_attempted++;
++      if(h!=INVALID_HANDLE)
++      {
++         if(FileWrite(h,"COUNTER",div_cnt_names[ci],div_cnt_vals[ci],"","","","","",
++                      _Symbol,EnumToString(_Period),reason)==0) { csv_errors++; perf_failed++; }
++         else perf_written++;
++      }
++      else perf_failed++;
++   }
+    bool perf_closed=false;
+    if(h!=INVALID_HANDLE)
+    {
+@@ -1348,7 +1435,7 @@ input bool  inp_tester_screenshot_enable = false; // Opt in to STOP/WIN PNGs in
+ #define FAM_BUILD_COMMIT          "UNKNOWN"
+ #endif
+ #define FAM_MANIFEST_SCHEMA_VER   "FAM_RUN_MANIFEST_V1"
+-#define FAM_CONTRACT_PHASE        "2.1.2"
++#define FAM_CONTRACT_PHASE        "2.2"
+ #define FAM_CLAIM_LOCK_FILENAME   ".fam_run_claim.lock"
+ 
+ struct SFAMDatasetWriteStats
+@@ -17724,6 +17811,460 @@ bool ReferenceResearchWriteCandidate(const int h,const bool bullish,const bool h
+       ReferenceResearchNum(c.rsi_score,4),ReferenceResearchNum(c.prominence_score,4),
+       ReferenceResearchNum(c.symmetry_score,4),ReferenceResearchNum(c.zone_score,4)) > 0);
+ }
++// =========================================================================
++// Phase 2.2: Strategy Tester Persistent Buffered Writer for DivergenceCandidates
++// - Scope: Strategy Tester ONLY (Live path remains 100% unchanged).
++// - Lazy Open, 128 KB byte threshold, 256-row max batch, Periodic Flush,
++//   Oversized-row safe bypass, Partial-write continuation without duplicate
++//   bytes, Zero-NUL UTF-8 encoding, Idempotent Final Drain before FAMPerfReport.
++// =========================================================================
++int DivStream_StringToUtf8NoNul(const string text, uchar &out_bytes[])
++{
++   CFAMPerfScope sc_utf8(FAM_PF_DIV_UTF8, false);
++   int slen = StringLen(text);
++   if(slen <= 0)
++   {
++      ArrayResize(out_bytes, 0);
++      return 0;
++   }
++   int n = StringToCharArray(text, out_bytes, 0, -1, CP_UTF8);
++   if(n <= 0) return -1;
++   while(n > 0 && out_bytes[n - 1] == 0)
++      n--;
++   for(int i = 0; i < n; i++)
++   {
++      if(out_bytes[i] == 0)
++         return -1;
++   }
++   if(ArrayResize(out_bytes, n) != n) return -1;
++   return n;
++}
++
++bool DivStream_WriteBytesAll(const int h, const uchar &src[], const int total_len, int &out_written_bytes)
++{
++   out_written_bytes = 0;
++   if(h == INVALID_HANDLE || total_len <= 0) return (total_len == 0);
++   int offset = 0;
++   int attempts = 0;
++   // Advance strictly from `offset` so partial writes NEVER re-write already committed bytes.
++   while(offset < total_len && attempts < 4)
++   {
++      int remaining = total_len - offset;
++      uint w = 0;
++      {
++         CFAMPerfScope sc_wr(FAM_PF_DIV_WRITE_ARRAY, false);
++         w = FileWriteArray(FAMPerfInt(FAM_PO_FILE_WRITE, h), src, offset, remaining);
++      }
++      if(w == 0) break;
++      offset += (int)w;
++      attempts++;
++   }
++   out_written_bytes = offset;
++   return (offset == total_len);
++}
++
++void DivStream_AbortStream(const int extra_failed_rows)
++{
++   int total_failed = g_fam_div_buf_rows + extra_failed_rows;
++   if(total_failed > 0)
++   {
++      g_fam_div_rows_failed    += (ulong)total_failed;
++      g_fam_st_div.rows_failed += total_failed;
++   }
++   g_fam_st_div.write_errors++;
++   g_fam_run_write_errors++;
++   g_fam_div_stream_failed         = true;
++   g_fam_st_div.flushed_and_closed = false;
++   g_fam_div_buf_used              = 0;
++   g_fam_div_buf_rows              = 0;
++   if(g_fam_div_handle != INVALID_HANDLE)
++   {
++      {
++         CFAMPerfScope sc_cl(FAM_PF_DIV_CLOSE, false);
++         FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE, g_fam_div_handle));
++      }
++      g_fam_div_handle  = INVALID_HANDLE;
++      g_fam_div_is_open = false;
++   }
++}
++
++bool DivStream_FlushBuffer(const bool do_file_flush)
++{
++   if(g_fam_div_buf_used <= 0)
++   {
++      if(do_file_flush && g_fam_div_handle != INVALID_HANDLE && !g_fam_div_stream_failed)
++      {
++         {
++            CFAMPerfScope sc_fl(FAM_PF_DIV_FLUSH, false);
++            FileFlush(g_fam_div_handle);
++         }
++         g_fam_div_flush_count++;
++      }
++      return (!g_fam_div_stream_failed);
++   }
++   if(g_fam_div_handle == INVALID_HANDLE || g_fam_div_stream_failed)
++   {
++      DivStream_AbortStream(0);
++      return false;
++   }
++   int bytes_to_write = g_fam_div_buf_used;
++   int rows_in_batch  = g_fam_div_buf_rows;
++   int written_bytes  = 0;
++   bool write_ok = DivStream_WriteBytesAll(g_fam_div_handle, g_fam_div_buf, bytes_to_write, written_bytes);
++   g_fam_div_bytes_written += (ulong)written_bytes;
++   if(!write_ok)
++   {
++      DivStream_AbortStream(0);
++      return false;
++   }
++   if(do_file_flush)
++   {
++      {
++         CFAMPerfScope sc_fl(FAM_PF_DIV_FLUSH, false);
++         FileFlush(g_fam_div_handle);
++      }
++      g_fam_div_flush_count++;
++   }
++   g_fam_div_rows_written    += (ulong)rows_in_batch;
++   g_fam_st_div.rows_written += rows_in_batch;
++   g_fam_div_buf_used         = 0;
++   g_fam_div_buf_rows         = 0;
++   return true;
++}
++
++bool DivStream_EnsureOpen()
++{
++   if(g_fam_div_is_open && g_fam_div_handle != INVALID_HANDLE && !g_fam_div_stream_failed)
++      return true;
++   if(g_fam_div_stream_failed || g_fam_div_finalized)
++      return false;
++   g_fam_div_open_attempted = true;
++   if(!FAMRun_StorageAllowed())
++   {
++      FAMRun_RecordOpenFail(g_fam_st_div);
++      g_fam_div_stream_failed = true;
++      Print("FAM_RUN_STORAGE_BLOCKED|Refusing DivergenceCandidates stream open to root FILE_COMMON");
++      return false;
++   }
++   string filename = ReferenceResearchFileStem() + "_DivergenceCandidates.csv";
++   g_fam_st_div.filename = filename;
++   g_fam_div_target_path = FAMRun_CommonPath(filename);
++
++   int h = INVALID_HANDLE;
++   for(int attempt = 0; attempt < 2 && h == INVALID_HANDLE; attempt++)
++   {
++      ResetLastError();
++      CFAMPerfScope sc_open(FAM_PF_DIV_OPEN, false);
++      h = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN, g_fam_div_target_path),
++                   FILE_READ | FILE_WRITE | FILE_BIN | FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_COMMON);
++   }
++   if(h == INVALID_HANDLE)
++   {
++      FAMRun_RecordOpenFail(g_fam_st_div);
++      g_fam_div_stream_failed = true;
++      Print("MT5_RESEARCH_IO_ERROR|File=", g_fam_div_target_path, "|Error=", GetLastError());
++      return false;
++   }
++
++   ulong existing_sz = FileSize(h);
++   bool seek_ok = false;
++   {
++      CFAMPerfScope sc_seek(FAM_PF_DIV_SEEK, false);
++      seek_ok = FileSeek(h, 0, SEEK_END);
++   }
++   if(!seek_ok)
++   {
++      {
++         CFAMPerfScope sc_cl(FAM_PF_DIV_CLOSE, false);
++         FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE, h));
++      }
++      FAMRun_RecordOpenFail(g_fam_st_div);
++      g_fam_div_stream_failed = true;
++      return false;
++   }
++
++   if(ArrayResize(g_fam_div_buf, FAM_DIV_BUF_THRESHOLD_BYTES) < FAM_DIV_BUF_THRESHOLD_BYTES)
++   {
++      {
++         CFAMPerfScope sc_cl(FAM_PF_DIV_CLOSE, false);
++         FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE, h));
++      }
++      FAMRun_RecordOpenFail(g_fam_st_div);
++      g_fam_div_stream_failed = true;
++      return false;
++   }
++
++   g_fam_div_handle                = h;
++   g_fam_div_is_open               = true;
++   g_fam_div_buf_used              = 0;
++   g_fam_div_buf_rows              = 0;
++   g_fam_st_div.flushed_and_closed = false;
++
++   if(existing_sz == 0)
++   {
++      string hdr =
++         "SchemaVersion;RunId;Symbol;ChartTF;P3PivotTime;ConfirmationTime;Side;PatternType;" +
++         "PivotScale;LeftBars;RightBars;PriceWick;RSISource;RSIPeriod;MatchBars;PriceToleranceATR;" +
++         "RSITolerance;MinGap;MaxGap;MaxSpan;P1Time;P2Time;P3Time;P1RSITime;P2RSITime;P3RSITime;" +
++         "P1Price;P2Price;P3Price;P1RSI;P2RSI;P3RSI;RSILag1;RSILag2;RSILag3;" +
++         "Gap12;Gap23;Span;PriceSpreadATR4;PriceSpreadATR14;RSISpread;PromP1ATR14;PromP2ATR14;" +
++         "PromP3ATR14;MinPromATR14;GapSymmetry;LineClearPass;LegacyFiltersPass;LegacyZonePass;" +
++         "QualityScore;PriceScore;RSIScore;ProminenceScore;SymmetryScore;ZoneScore\r\n";
++      uchar hdr_bytes[];
++      int hdr_len = DivStream_StringToUtf8NoNul(hdr, hdr_bytes);
++      if(hdr_len <= 0)
++      {
++         FAMRun_RecordHeaderWrite(g_fam_st_div, false);
++         DivStream_AbortStream(0);
++         return false;
++      }
++      g_fam_div_bytes_generated += (ulong)hdr_len;
++      int hdr_written = 0;
++      bool hdr_ok = DivStream_WriteBytesAll(h, hdr_bytes, hdr_len, hdr_written);
++      g_fam_div_bytes_written += (ulong)hdr_written;
++      FAMRun_RecordHeaderWrite(g_fam_st_div, hdr_ok);
++      if(!hdr_ok)
++      {
++         DivStream_AbortStream(0);
++         return false;
++      }
++   }
++   else
++   {
++      g_fam_st_div.header_written = true;
++      g_fam_div_bytes_written     = existing_sz;
++   }
++   return true;
++}
++
++string DivStream_FormatCandidateLine(const bool bullish,const bool hidden,const int scale,
++                                     const datetime confirmation_time,const bool legacy_filters_pass,
++                                     const SReferenceResearchCandidate &c)
++{
++   CFAMPerfScope sc_fmt(FAM_PF_DIV_FORMAT, false);
++   int left = ReferenceResearchScaleLeft(scale);
++   datetime p1t = g_ref_history[c.p1.pi % REF_HISTORY].time;
++   datetime p2t = g_ref_history[c.p2.pi % REF_HISTORY].time;
++   datetime p3t = g_ref_history[c.p3.pi % REF_HISTORY].time;
++   datetime r1t = g_ref_history[c.p1.ri % REF_HISTORY].time;
++   datetime r2t = g_ref_history[c.p2.ri % REF_HISTORY].time;
++   datetime r3t = g_ref_history[c.p3.ri % REF_HISTORY].time;
++   double min_prom = (ReferenceValid(c.prom1) && ReferenceValid(c.prom2) && ReferenceValid(c.prom3))
++                     ? MathMin(c.prom1, MathMin(c.prom2, c.prom3)) : EMPTY_VALUE;
++
++   string s = "MT5_DIV_CANDIDATE_V1;" + ReferenceResearchRunId() + ";" + _Symbol + ";" +
++      EnumToString((ENUM_TIMEFRAMES)_Period) + ";" +
++      TimeToString(p3t, TIME_DATE | TIME_SECONDS) + ";" +
++      TimeToString(confirmation_time, TIME_DATE | TIME_SECONDS) + ";" +
++      (bullish ? "BUY" : "SELL") + ";" +
++      (hidden ? "HIDDEN" : "REGULAR") + ";" +
++      ReferenceScaleName(scale) + ";" +
++      IntegerToString(left) + ";" +
++      IntegerToString(inp_reference_pivot_right) + ";" +
++      (inp_reference_price_wick ? "1" : "0") + ";" +
++      EnumToString(inp_reference_rsi_source) + ";" +
++      IntegerToString(inp_reference_rsi_period) + ";" +
++      IntegerToString(inp_reference_match_bars) + ";" +
++      ReferenceResearchNum(inp_reference_price_tolerance_atr, 6) + ";" +
++      ReferenceResearchNum(inp_reference_rsi_tolerance, 6) + ";" +
++      IntegerToString(inp_reference_min_gap) + ";" +
++      IntegerToString(inp_reference_max_gap) + ";" +
++      IntegerToString(inp_reference_max_span) + ";" +
++      TimeToString(p1t, TIME_DATE | TIME_SECONDS) + ";" +
++      TimeToString(p2t, TIME_DATE | TIME_SECONDS) + ";" +
++      TimeToString(p3t, TIME_DATE | TIME_SECONDS) + ";" +
++      TimeToString(r1t, TIME_DATE | TIME_SECONDS) + ";" +
++      TimeToString(r2t, TIME_DATE | TIME_SECONDS) + ";" +
++      TimeToString(r3t, TIME_DATE | TIME_SECONDS) + ";" +
++      ReferenceResearchNum(c.p1.price, _Digits) + ";" +
++      ReferenceResearchNum(c.p2.price, _Digits) + ";" +
++      ReferenceResearchNum(c.p3.price, _Digits) + ";" +
++      ReferenceResearchNum(c.p1.rsi, 6) + ";" +
++      ReferenceResearchNum(c.p2.rsi, 6) + ";" +
++      ReferenceResearchNum(c.p3.rsi, 6) + ";" +
++      IntegerToString(c.p1.pi - c.p1.ri) + ";" +
++      IntegerToString(c.p2.pi - c.p2.ri) + ";" +
++      IntegerToString(c.p3.pi - c.p3.ri) + ";" +
++      IntegerToString(c.gap12) + ";" +
++      IntegerToString(c.gap23) + ";" +
++      IntegerToString(c.p3.pi - c.p1.pi) + ";" +
++      ReferenceResearchNum(c.price_atr4, 8) + ";" +
++      ReferenceResearchNum(c.price_atr14, 8) + ";" +
++      ReferenceResearchNum(c.rsi_spread, 6) + ";" +
++      ReferenceResearchNum(c.prom1, 8) + ";" +
++      ReferenceResearchNum(c.prom2, 8) + ";" +
++      ReferenceResearchNum(c.prom3, 8) + ";" +
++      ReferenceResearchNum(min_prom, 8) + ";" +
++      ReferenceResearchNum(c.gap_symmetry, 8) + ";" +
++      (c.line_clear ? "1" : "0") + ";" +
++      (legacy_filters_pass ? "1" : "0") + ";" +
++      (c.zone_pass ? "1" : "0") + ";" +
++      ReferenceResearchNum(c.quality_score, 4) + ";" +
++      ReferenceResearchNum(c.price_score, 4) + ";" +
++      ReferenceResearchNum(c.rsi_score, 4) + ";" +
++      ReferenceResearchNum(c.prominence_score, 4) + ";" +
++      ReferenceResearchNum(c.symmetry_score, 4) + ";" +
++      ReferenceResearchNum(c.zone_score, 4) + "\r\n";
++   return s;
++}
++
++bool DivStream_AppendCandidate(const bool bullish,const bool hidden,const int scale,
++                               const datetime confirmation_time,const bool legacy_filters_pass,
++                               const SReferenceResearchCandidate &c)
++{
++   g_fam_div_rows_generated++;
++   g_fam_st_div.rows_attempted++;
++
++   if(!DivStream_EnsureOpen())
++   {
++      g_fam_div_rows_failed++;
++      g_fam_st_div.rows_failed++;
++      return false;
++   }
++
++   string line = DivStream_FormatCandidateLine(bullish, hidden, scale, confirmation_time, legacy_filters_pass, c);
++   uchar row_bytes[];
++   int row_len = DivStream_StringToUtf8NoNul(line, row_bytes);
++   if(row_len <= 0)
++   {
++      DivStream_AbortStream(1);
++      return false;
++   }
++
++   g_fam_div_bytes_generated += (ulong)row_len;
++   if((ulong)row_len > g_fam_div_max_row_bytes)
++      g_fam_div_max_row_bytes = (ulong)row_len;
++
++   // Safe handling for any oversized row exceeding buffer capacity:
++   // drain existing buffer first, then stream the oversized row directly without truncation.
++   if(row_len > FAM_DIV_BUF_THRESHOLD_BYTES)
++   {
++      if(g_fam_div_buf_used > 0)
++      {
++         if(!DivStream_FlushBuffer(true))
++         {
++            g_fam_div_rows_failed++;
++            g_fam_st_div.rows_failed++;
++            return false;
++         }
++      }
++      g_fam_div_rows_buffered++;
++      int written_b = 0;
++      bool direct_ok = DivStream_WriteBytesAll(g_fam_div_handle, row_bytes, row_len, written_b);
++      g_fam_div_bytes_written += (ulong)written_b;
++      if(!direct_ok)
++      {
++         DivStream_AbortStream(1);
++         return false;
++      }
++      {
++         CFAMPerfScope sc_fl(FAM_PF_DIV_FLUSH, false);
++         FileFlush(g_fam_div_handle);
++      }
++      g_fam_div_flush_count++;
++      g_fam_div_rows_written++;
++      g_fam_st_div.rows_written++;
++      return true;
++   }
++
++   // Flush before appending if adding this row would overflow the 128 KB threshold
++   if(g_fam_div_buf_used + row_len > FAM_DIV_BUF_THRESHOLD_BYTES)
++   {
++      if(!DivStream_FlushBuffer(true))
++      {
++         g_fam_div_rows_failed++;
++         g_fam_st_div.rows_failed++;
++         return false;
++      }
++   }
++
++   int copied = 0;
++   {
++      CFAMPerfScope sc_app(FAM_PF_DIV_BUF_APPEND, false);
++      copied = ArrayCopy(g_fam_div_buf, row_bytes, g_fam_div_buf_used, 0, row_len);
++   }
++   if(copied != row_len)
++   {
++      DivStream_AbortStream(1);
++      return false;
++   }
++
++   g_fam_div_buf_used += row_len;
++   g_fam_div_buf_rows++;
++   g_fam_div_rows_buffered++;
++   if((ulong)g_fam_div_buf_used > g_fam_div_peak_buf_bytes)
++      g_fam_div_peak_buf_bytes = (ulong)g_fam_div_buf_used;
++
++   if(g_fam_div_buf_used >= FAM_DIV_BUF_THRESHOLD_BYTES || g_fam_div_buf_rows >= FAM_DIV_BUF_MAX_ROWS)
++   {
++      if(!DivStream_FlushBuffer(true))
++         return false;
++   }
++   return true;
++}
++
++void DivStream_FinalizeAndClose()
++{
++   // Strict idempotency guard: prevent double buffer drain and double FileClose.
++   if(g_fam_div_finalized) return;
++   g_fam_div_finalized = true;
++   if(!g_testing) return;
++   if(!g_fam_div_is_open && g_fam_div_handle == INVALID_HANDLE)
++   {
++      if(g_fam_div_buf_rows > 0)
++         DivStream_AbortStream(0);
++      ArrayResize(g_fam_div_buf, 0);
++      return;
++   }
++
++   bool drain_ok = true;
++   {
++      CFAMPerfScope sc_drain(FAM_PF_DIV_FINAL_DRAIN, true);
++      if(g_fam_div_buf_used > 0)
++      {
++         drain_ok = DivStream_FlushBuffer(true);
++      }
++      else if(g_fam_div_handle != INVALID_HANDLE && !g_fam_div_stream_failed)
++      {
++         {
++            CFAMPerfScope sc_fl(FAM_PF_DIV_FLUSH, false);
++            FileFlush(g_fam_div_handle);
++         }
++         g_fam_div_flush_count++;
++      }
++      if(g_fam_div_handle != INVALID_HANDLE)
++      {
++         {
++            CFAMPerfScope sc_cl(FAM_PF_DIV_CLOSE, false);
++            FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE, g_fam_div_handle));
++         }
++         g_fam_div_handle  = INVALID_HANDLE;
++         g_fam_div_is_open = false;
++      }
++   }
++
++   bool disk_ex = false;
++   ulong disk_sz = FAMRun_QueryFileSize(g_fam_div_target_path, true, disk_ex);
++   if(!g_fam_div_stream_failed && drain_ok && disk_ex &&
++      disk_sz == g_fam_div_bytes_written &&
++      g_fam_div_rows_failed == 0 &&
++      g_fam_div_rows_written == g_fam_div_rows_generated &&
++      g_fam_div_buf_used == 0 && g_fam_div_buf_rows == 0)
++   {
++      g_fam_st_div.flushed_and_closed = true;
++   }
++   else
++   {
++      g_fam_st_div.flushed_and_closed = false;
++      if(!g_fam_div_stream_failed)
++      {
++         g_fam_st_div.write_errors++;
++         g_fam_run_write_errors++;
++      }
++   }
++   ArrayResize(g_fam_div_buf, 0);
++}
++
+ void ReferenceResearchLogCandidates(const SReferencePivotState &state,const bool bullish,const int scale,
+                                     const datetime confirmation_time,const bool legacy_filters_pass)
+ {
+@@ -17733,6 +18274,12 @@ void ReferenceResearchLogCandidates(const SReferencePivotState &state,const bool
+    bool has_hidden=inp_div_research_hidden&&ReferenceResearchFindBest(state,bullish,scale,true,hidden);
+    if(!has_regular&&!has_hidden) return;
+    g_fam_st_div.filename=ReferenceResearchFileStem()+"_DivergenceCandidates.csv";
++   if(g_testing)
++   {
++      if(has_regular) DivStream_AppendCandidate(bullish,false,scale,confirmation_time,legacy_filters_pass,regular);
++      if(has_hidden)  DivStream_AppendCandidate(bullish,true,scale,confirmation_time,legacy_filters_pass,hidden);
++      return;
++   }
+    bool new_file=false; int h=ReferenceResearchOpenCsv("_DivergenceCandidates.csv",new_file);
+    if(h==INVALID_HANDLE)
+    {
+@@ -47690,6 +48237,20 @@ bool FAMRun_WriteManifestFile(const bool is_final, const int deinit_reason,
+    ok = ok && FAMRun_WriteChecked(h, "    \"csv_write_errors\": " + IntegerToString(g_fam_perf_last_csv_errors) + ",\n", bytes_written);
+    ok = ok && FAMRun_WriteChecked(h, "    \"copy_error\": \"" + FAMRun_EscapeJson(g_fam_run_perf_copy_err) + "\"\n", bytes_written);
+    ok = ok && FAMRun_WriteChecked(h, "  },\n", bytes_written);
++   ok = ok && FAMRun_WriteChecked(h, "  \"div_stream_metrics\": {\n", bytes_written);
++   ok = ok && FAMRun_WriteChecked(h, "    \"enabled\": " + (g_testing ? "true" : "false") + ",\n", bytes_written);
++   ok = ok && FAMRun_WriteChecked(h, "    \"buffer_threshold_bytes\": " + IntegerToString(FAM_DIV_BUF_THRESHOLD_BYTES) + ",\n", bytes_written);
++   ok = ok && FAMRun_WriteChecked(h, "    \"max_batch_rows\": " + IntegerToString(FAM_DIV_BUF_MAX_ROWS) + ",\n", bytes_written);
++   ok = ok && FAMRun_WriteChecked(h, "    \"rows_generated\": " + StringFormat("%I64u", g_fam_div_rows_generated) + ",\n", bytes_written);
++   ok = ok && FAMRun_WriteChecked(h, "    \"rows_buffered\": " + StringFormat("%I64u", g_fam_div_rows_buffered) + ",\n", bytes_written);
++   ok = ok && FAMRun_WriteChecked(h, "    \"rows_successfully_written\": " + StringFormat("%I64u", g_fam_div_rows_written) + ",\n", bytes_written);
++   ok = ok && FAMRun_WriteChecked(h, "    \"rows_failed\": " + StringFormat("%I64u", g_fam_div_rows_failed) + ",\n", bytes_written);
++   ok = ok && FAMRun_WriteChecked(h, "    \"bytes_generated\": " + StringFormat("%I64u", g_fam_div_bytes_generated) + ",\n", bytes_written);
++   ok = ok && FAMRun_WriteChecked(h, "    \"bytes_written\": " + StringFormat("%I64u", g_fam_div_bytes_written) + ",\n", bytes_written);
++   ok = ok && FAMRun_WriteChecked(h, "    \"flush_count\": " + StringFormat("%I64u", g_fam_div_flush_count) + ",\n", bytes_written);
++   ok = ok && FAMRun_WriteChecked(h, "    \"peak_buffer_usage_bytes\": " + StringFormat("%I64u", g_fam_div_peak_buf_bytes) + ",\n", bytes_written);
++   ok = ok && FAMRun_WriteChecked(h, "    \"max_row_size_bytes\": " + StringFormat("%I64u", g_fam_div_max_row_bytes) + "\n", bytes_written);
++   ok = ok && FAMRun_WriteChecked(h, "  },\n", bytes_written);
+    ok = ok && FAMRun_WriteChecked(h, "  \"screenshots\": {\n", bytes_written);
+    ok = ok && FAMRun_WriteChecked(h, "    \"tester_screenshots_enabled\": " + (inp_tester_screenshot_enable ? "true" : "false") + ",\n", bytes_written);
+    ok = ok && FAMRun_WriteChecked(h, "    \"stop_png_saved\": " + IntegerToString(g_fam_run_stop_png_saved) + ",\n", bytes_written);
+@@ -47892,6 +48453,7 @@ void FAMRun_MarkInitFailed(const string reason_code)
+ void FAMRun_Init()
+ {
+    CF_Reset();
++   DivStream_ResetState();
+    g_fam_run_active            = false;
+    g_fam_run_storage_blocked   = false;
+    g_fam_run_init_succeeded    = false;
+@@ -48867,6 +49429,7 @@ void OnDeinit(const int reason)
+    ExportProfileStatisticsCSV();
+    RX_ExportAll();
+    CF_Close();
++   DivStream_FinalizeAndClose();
+    FAMRun_SnapshotPreCleanupStats();
+    GannFanDeleteChartObjects();
+    S2D_FinalCleanupOnly(reason);

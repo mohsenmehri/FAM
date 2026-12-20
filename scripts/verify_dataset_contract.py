@@ -44,8 +44,10 @@ import csv
 import json
 import math
 import sqlite3
+import struct
 import sys
 import tempfile
+import zlib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
@@ -57,14 +59,18 @@ if str(SCRIPT_DIR) not in sys.path:
 from dataset_contract_schema import (  # noqa: E402
     CSV_COLUMN_SCHEMAS,
     DATASET_CATALOG,
+    DIV_STREAM_MANIFEST_KEYS,
     KNOWN_NONPASS_RUN_COMPLETION_STATUSES,
+    PERF_AUDIT_COUNTER_TO_MANIFEST_KEY,
     PERF_AUDIT_FUNCTION_NAMES,
     PERF_AUDIT_HIST_BINS,
     PERF_AUDIT_OP_NAMES,
+    PERF_AUDIT_PROFILES,
     REQUIRED_INPUT_NAMES,
     SCHEMA_VERSION,
     VALID_PASS_RUN_COMPLETION_STATUSES,
     resolve_expected_columns,
+    resolve_perf_audit_profile,
 )
 
 REQUIRED_INPUT_SET = frozenset(REQUIRED_INPUT_NAMES)
@@ -72,6 +78,23 @@ PERF_FN_SET = frozenset(PERF_AUDIT_FUNCTION_NAMES)
 PERF_OP_SET = frozenset(PERF_AUDIT_OP_NAMES)
 BATCH_SIZE = 5000
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+PNG_VALID_BIT_DEPTHS = {
+    0: (1, 2, 4, 8, 16),  # Grayscale
+    2: (8, 16),           # Truecolour (RGB)
+    3: (1, 2, 4, 8),      # Indexed-colour
+    4: (8, 16),           # Grayscale + Alpha
+    6: (8, 16),           # Truecolour + Alpha (RGBA)
+}
+PNG_SAMPLES_PER_PIXEL = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}
+PNG_ADAM7_PASSES = (
+    (0, 0, 8, 8),
+    (4, 0, 8, 8),
+    (0, 4, 4, 8),
+    (2, 0, 4, 4),
+    (0, 2, 2, 4),
+    (1, 0, 2, 2),
+    (0, 1, 1, 2),
+)
 
 
 # ---------------------------------------------------------------------------
@@ -197,9 +220,11 @@ class StreamedCSVStats:
     rx_non_eot_count: int = 0
     rx_realized_pnl_sum: float = 0.0
     rx_invalid_profit_rows: int = 0
-    # Streaming PERF_AUDIT (DS-09) row metadata (exact 23 rows)
+    # Streaming PERF_AUDIT (DS-09) row metadata (Versioned: V1=23 rows, V2=41 rows)
     perf_function_names: List[str] = field(default_factory=list)
     perf_op_names: List[str] = field(default_factory=list)
+    perf_counter_names: List[str] = field(default_factory=list)
+    perf_counter_values: Dict[str, int] = field(default_factory=dict)
     perf_invalid_record_types: List[str] = field(default_factory=list)
     perf_duplicate_keys: List[str] = field(default_factory=list)
     perf_metric_errors: List[str] = field(default_factory=list)
@@ -293,6 +318,7 @@ def _validate_perf_audit_row(
     expected_timeframe: Optional[str],
     seen_perf_keys: Set[Tuple[str, str]],
     stats: StreamedCSVStats,
+    perf_profile: Dict[str, Any],
 ) -> None:
     rt = row[col_idx["record_type"]].strip()
     name = row[col_idx["name"]].strip()
@@ -309,7 +335,7 @@ def _validate_perf_audit_row(
     if expected_timeframe and tf != expected_timeframe:
         stats.perf_symbol_tf_mismatches += 1
 
-    if rt not in ("FUNCTION", "OP"):
+    if rt not in perf_profile["allowed_record_types"]:
         if len(stats.perf_invalid_record_types) < 10:
             stats.perf_invalid_record_types.append(f"row#{row_no}: record_type={rt!r} (name={name!r})")
         return
@@ -324,7 +350,7 @@ def _validate_perf_audit_row(
     try:
         calls = int(calls_s)
         if calls < 0:
-            raise ValueError("negative calls")
+            raise ValueError("negative calls/value")
     except ValueError:
         if len(stats.perf_metric_errors) < 10:
             stats.perf_metric_errors.append(f"row#{row_no} ({rt}:{name}): invalid calls={calls_s!r}")
@@ -368,12 +394,28 @@ def _validate_perf_audit_row(
         else:
             if len(stats.perf_metric_errors) < 10:
                 stats.perf_metric_errors.append(f"row#{row_no} (FUNCTION:{name}): empty hist_counts")
-    else:
+    elif rt == "OP":
         stats.perf_op_names.append(name)
+    elif rt == "COUNTER":
+        stats.perf_counter_names.append(name)
+        if calls >= 0:
+            stats.perf_counter_values[name] = calls
 
 
-def validate_perf_audit_stats(stats: StreamedCSVStats, res: VerificationResult) -> None:
-    expected_total = len(PERF_AUDIT_FUNCTION_NAMES) + len(PERF_AUDIT_OP_NAMES)
+def validate_perf_audit_stats(
+    stats: StreamedCSVStats,
+    res: VerificationResult,
+    perf_profile: Optional[Dict[str, Any]] = None,
+) -> None:
+    prof = perf_profile or PERF_AUDIT_PROFILES["V1"]
+    exp_fns: Tuple[str, ...] = prof["functions"]
+    exp_ops: Tuple[str, ...] = prof["ops"]
+    exp_cnts: Tuple[str, ...] = prof["counters"]
+    exp_fn_set = frozenset(exp_fns)
+    exp_op_set = frozenset(exp_ops)
+    exp_cnt_set = frozenset(exp_cnts)
+    expected_total = prof["expected_rows"]
+
     if stats.perf_invalid_record_types:
         res.fail(
             "PERF_AUDIT_INVALID_RECORD_TYPE",
@@ -397,38 +439,55 @@ def validate_perf_audit_stats(stats: StreamedCSVStats, res: VerificationResult) 
 
     fn_set = set(stats.perf_function_names)
     op_set = set(stats.perf_op_names)
-    if fn_set != PERF_FN_SET or len(stats.perf_function_names) != len(PERF_AUDIT_FUNCTION_NAMES):
-        missing_fn = sorted(PERF_FN_SET - fn_set)
-        extra_fn = sorted(fn_set - PERF_FN_SET)
+    cnt_set = set(stats.perf_counter_names)
+    if fn_set != exp_fn_set or len(stats.perf_function_names) != len(exp_fns):
+        missing_fn = sorted(exp_fn_set - fn_set)
+        extra_fn = sorted(fn_set - exp_fn_set)
         res.fail(
             "PERF_AUDIT_FUNCTION_SET_MISMATCH",
-            f"DS-09 ({stats.filename}): expected exact {len(PERF_AUDIT_FUNCTION_NAMES)} FUNCTION rows, "
+            f"DS-09 ({stats.filename}): expected exact {len(exp_fns)} FUNCTION rows ({prof['version']}), "
             f"got {len(stats.perf_function_names)} (missing={missing_fn[:6]}, extra={extra_fn[:6]})",
         )
-    elif tuple(stats.perf_function_names) != PERF_AUDIT_FUNCTION_NAMES:
+    elif tuple(stats.perf_function_names) != exp_fns:
         res.fail(
             "PERF_AUDIT_FUNCTION_ORDER_MISMATCH",
-            f"DS-09 ({stats.filename}): FUNCTION rows are not in canonical FAMPerfReport order",
+            f"DS-09 ({stats.filename}): FUNCTION rows are not in canonical FAMPerfReport ({prof['version']}) order",
         )
 
-    if op_set != PERF_OP_SET or len(stats.perf_op_names) != len(PERF_AUDIT_OP_NAMES):
-        missing_op = sorted(PERF_OP_SET - op_set)
-        extra_op = sorted(op_set - PERF_OP_SET)
+    if op_set != exp_op_set or len(stats.perf_op_names) != len(exp_ops):
+        missing_op = sorted(exp_op_set - op_set)
+        extra_op = sorted(op_set - exp_op_set)
         res.fail(
             "PERF_AUDIT_OP_SET_MISMATCH",
-            f"DS-09 ({stats.filename}): expected exact {len(PERF_AUDIT_OP_NAMES)} OP rows, "
+            f"DS-09 ({stats.filename}): expected exact {len(exp_ops)} OP rows, "
             f"got {len(stats.perf_op_names)} (missing={missing_op[:6]}, extra={extra_op[:6]})",
         )
-    elif tuple(stats.perf_op_names) != PERF_AUDIT_OP_NAMES:
+    elif tuple(stats.perf_op_names) != exp_ops:
         res.fail(
             "PERF_AUDIT_OP_ORDER_MISMATCH",
             f"DS-09 ({stats.filename}): OP rows are not in canonical FAMPerfReport order",
         )
 
+    if exp_cnts:
+        if cnt_set != exp_cnt_set or len(stats.perf_counter_names) != len(exp_cnts):
+            missing_cnt = sorted(exp_cnt_set - cnt_set)
+            extra_cnt = sorted(cnt_set - exp_cnt_set)
+            res.fail(
+                "PERF_AUDIT_COUNTER_SET_MISMATCH",
+                f"DS-09 ({stats.filename}): expected exact {len(exp_cnts)} COUNTER rows ({prof['version']}), "
+                f"got {len(stats.perf_counter_names)} (missing={missing_cnt[:6]}, extra={extra_cnt[:6]})",
+            )
+        elif tuple(stats.perf_counter_names) != exp_cnts:
+            res.fail(
+                "PERF_AUDIT_COUNTER_ORDER_MISMATCH",
+                f"DS-09 ({stats.filename}): COUNTER rows are not in canonical FAMPerfReport ({prof['version']}) order",
+            )
+
     if stats.row_count != expected_total:
         res.fail(
             "PERF_AUDIT_ROW_COUNT_MISMATCH",
-            f"DS-09 ({stats.filename}): got {stats.row_count} rows, expected exact {expected_total} (17 FUNCTION + 6 OP)",
+            f"DS-09 ({stats.filename}): got {stats.row_count} rows, expected exact {expected_total} "
+            f"({prof['version']}: {len(exp_fns)} FUNCTION + {len(exp_ops)} OP + {len(exp_cnts)} COUNTER)",
         )
 
 
@@ -445,6 +504,7 @@ def stream_validate_csv(
     expect_excel_sep: Optional[bool] = None,
     expected_symbol: Optional[str] = None,
     expected_timeframe: Optional[str] = None,
+    perf_profile: Optional[Dict[str, Any]] = None,
 ) -> StreamedCSVStats:
     stats = StreamedCSVStats(dataset_id=dataset_id, filename=path.name)
     stats.file_size_bytes = path.stat().st_size
@@ -454,6 +514,16 @@ def stream_validate_csv(
 
     with path.open("rb") as fb:
         head = fb.read(32)
+        if b"\x00" in head:
+            res.fail("NUL_BYTE_IN_CSV", f"{dataset_id} ({path.name}): contains embedded or trailing NUL (0x00) byte")
+            return stats
+        while True:
+            chunk = fb.read(65536)
+            if not chunk:
+                break
+            if b"\x00" in chunk:
+                res.fail("NUL_BYTE_IN_CSV", f"{dataset_id} ({path.name}): contains embedded or trailing NUL (0x00) byte")
+                return stats
     stats.has_bom = head.startswith(b"\xef\xbb\xbf")
     if expect_bom is True and not stats.has_bom:
         res.fail("BOM_MISMATCH", f"{dataset_id} ({path.name}): expected UTF-8 BOM, missing")
@@ -577,7 +647,14 @@ def stream_validate_csv(
 
                 if has_perf_cols:
                     _validate_perf_audit_row(
-                        row, col_idx, data_line_no, expected_symbol, expected_timeframe, seen_perf_keys, stats
+                        row,
+                        col_idx,
+                        data_line_no,
+                        expected_symbol,
+                        expected_timeframe,
+                        seen_perf_keys,
+                        stats,
+                        perf_profile or PERF_AUDIT_PROFILES["V1"],
                     )
 
                 if dataset_id == "DS-05b":
@@ -765,7 +842,7 @@ def stream_validate_csv(
             f"{dataset_id} ({path.name}): {stats.rx_invalid_profit_rows} non-EOT rows have non-numeric/non-finite FinalProfit",
         )
     if dataset_id == "DS-09" and has_perf_cols:
-        validate_perf_audit_stats(stats, res)
+        validate_perf_audit_stats(stats, res, perf_profile=perf_profile)
     return stats
 
 
@@ -1094,20 +1171,200 @@ def verify_sqlite_joins(
     return out
 
 
-def _verify_png_file(path: Path) -> bool:
+def _paeth_predictor(a: int, b: int, c: int) -> int:
+    p = a + b - c
+    pa = abs(p - a)
+    pb = abs(p - b)
+    pc = abs(p - c)
+    if pa <= pb and pa <= pc:
+        return a
+    if pb <= pc:
+        return b
+    return c
+
+
+def _unfilter_png_pass(
+    raw: memoryview,
+    offset: int,
+    pass_w: int,
+    pass_h: int,
+    bpp_bits: int,
+) -> Tuple[bool, int, str]:
+    stride = (pass_w * bpp_bits + 7) // 8
+    filter_bpp = max(1, bpp_bits // 8)
+    expected_bytes = pass_h * (1 + stride)
+    if offset + expected_bytes > len(raw):
+        return False, offset, f"truncated scanline data (need {expected_bytes} B, have {len(raw) - offset} B)"
+    prev_row = bytearray(stride)
+    pos = offset
+    for y in range(pass_h):
+        ftype = raw[pos]
+        pos += 1
+        if ftype > 4:
+            return False, pos, f"invalid PNG scanline filter type {ftype} at row {y}"
+        row_in = raw[pos : pos + stride]
+        pos += stride
+        cur_row = bytearray(stride)
+        if ftype == 0:
+            cur_row[:] = row_in
+        elif ftype == 1:
+            for i in range(stride):
+                a = cur_row[i - filter_bpp] if i >= filter_bpp else 0
+                cur_row[i] = (row_in[i] + a) & 0xFF
+        elif ftype == 2:
+            for i in range(stride):
+                cur_row[i] = (row_in[i] + prev_row[i]) & 0xFF
+        elif ftype == 3:
+            for i in range(stride):
+                a = cur_row[i - filter_bpp] if i >= filter_bpp else 0
+                b = prev_row[i]
+                cur_row[i] = (row_in[i] + ((a + b) >> 1)) & 0xFF
+        elif ftype == 4:
+            for i in range(stride):
+                a = cur_row[i - filter_bpp] if i >= filter_bpp else 0
+                b = prev_row[i]
+                c = prev_row[i - filter_bpp] if i >= filter_bpp else 0
+                cur_row[i] = (row_in[i] + _paeth_predictor(a, b, c)) & 0xFF
+        prev_row = cur_row
+    return True, pos, ""
+
+
+def decode_and_validate_png(path: Path) -> Tuple[bool, str]:
+    """Full RFC-2083 PNG decoder & integrity verifier (pure Python stdlib: zlib + struct).
+
+    Verifies:
+      1. Exact 8-byte PNG signature
+      2. Complete chunk structure & CRC-32 checksum of EVERY chunk
+      3. Mandatory IHDR first chunk, valid non-zero dimensions, valid bit-depth/color-type,
+         compression=0, filter=0, interlace in {0, 1}
+      4. Mandatory PLTE for indexed-color images (color_type=3)
+      5. Mandatory non-empty contiguous IDAT stream (rejects header+IEND-without-IDAT files)
+      6. Exact IEND terminator at EOF with zero trailing bytes
+      7. Full zlib.decompress(IDAT) + exact uncompressed scanline byte length + filter-byte
+         validation (0..4) + complete scanline unfiltering reconstruction (None/Sub/Up/Avg/Paeth)
+    """
     try:
-        sz = path.stat().st_size
-        if sz < 67:
-            return False
-        with path.open("rb") as f:
-            head = f.read(8)
-            if head != PNG_MAGIC:
-                return False
-            f.seek(max(0, sz - 16))
-            tail = f.read(16)
-            return b"IEND" in tail
-    except OSError:
-        return False
+        data = path.read_bytes()
+    except OSError as exc:
+        return False, f"read error: {exc}"
+
+    if len(data) < 67:
+        return False, f"file too small ({len(data)} bytes)"
+    if data[:8] != PNG_MAGIC:
+        return False, "invalid PNG magic signature"
+
+    pos = 8
+    chunk_index = 0
+    ihdr: Optional[Tuple[int, int, int, int, int, int, int]] = None
+    has_plte = False
+    idat_chunks: List[bytes] = []
+    idat_started = False
+    idat_ended = False
+    saw_iend = False
+
+    while pos < len(data):
+        if pos + 12 > len(data):
+            return False, f"truncated chunk header at byte offset {pos}"
+        chunk_len, = struct.unpack(">I", data[pos : pos + 4])
+        if chunk_len > 0x7FFFFFFF:
+            return False, f"invalid chunk length {chunk_len} at offset {pos}"
+        ctype = data[pos + 4 : pos + 8]
+        cdata_start = pos + 8
+        cdata_end = cdata_start + chunk_len
+        if cdata_end + 4 > len(data):
+            return False, f"truncated chunk payload for {ctype!r} at offset {pos}"
+        cdata = data[cdata_start:cdata_end]
+        stored_crc, = struct.unpack(">I", data[cdata_end : cdata_end + 4])
+        calc_crc = zlib.crc32(ctype + cdata) & 0xFFFFFFFF
+        if stored_crc != calc_crc:
+            return False, f"CRC-32 mismatch in chunk {ctype!r} (stored=0x{stored_crc:08x}, calc=0x{calc_crc:08x})"
+
+        if chunk_index == 0:
+            if ctype != b"IHDR":
+                return False, f"first chunk is {ctype!r}, expected b'IHDR'"
+            if chunk_len != 13:
+                return False, f"IHDR chunk length={chunk_len}, expected 13"
+            w, h, bit_depth, color_type, comp_m, filt_m, interlace_m = struct.unpack(">IIBBBBB", cdata)
+            if w <= 0 or h <= 0 or w > 32768 or h > 32768:
+                return False, f"invalid PNG dimensions {w}x{h}"
+            if color_type not in PNG_VALID_BIT_DEPTHS or bit_depth not in PNG_VALID_BIT_DEPTHS[color_type]:
+                return False, f"invalid color_type={color_type}/bit_depth={bit_depth}"
+            if comp_m != 0 or filt_m != 0 or interlace_m not in (0, 1):
+                return False, f"invalid IHDR methods comp={comp_m} filt={filt_m} interlace={interlace_m}"
+            ihdr = (w, h, bit_depth, color_type, comp_m, filt_m, interlace_m)
+        else:
+            if ctype == b"IHDR":
+                return False, "duplicate IHDR chunk"
+            elif ctype == b"PLTE":
+                if chunk_len == 0 or chunk_len % 3 != 0 or chunk_len > 768:
+                    return False, f"invalid PLTE chunk length {chunk_len}"
+                has_plte = True
+            elif ctype == b"IDAT":
+                if idat_ended:
+                    return False, "non-contiguous IDAT chunks"
+                idat_started = True
+                idat_chunks.append(cdata)
+            elif ctype == b"IEND":
+                if chunk_len != 0:
+                    return False, f"IEND chunk must be 0 bytes, got {chunk_len}"
+                saw_iend = True
+                pos = cdata_end + 4
+                if pos != len(data):
+                    return False, f"{len(data) - pos} trailing bytes after IEND"
+                break
+            else:
+                if idat_started:
+                    idat_ended = True
+
+        pos = cdata_end + 4
+        chunk_index += 1
+
+    if ihdr is None:
+        return False, "missing IHDR chunk"
+    if not saw_iend:
+        return False, "missing IEND chunk"
+    if not idat_chunks:
+        return False, "missing IDAT image data chunk"
+
+    idat_stream = b"".join(idat_chunks)
+    if len(idat_stream) == 0:
+        return False, "empty IDAT image data stream"
+
+    w, h, bit_depth, color_type, _cm, _fm, interlace_m = ihdr
+    if color_type == 3 and not has_plte:
+        return False, "indexed-color PNG missing required PLTE chunk"
+
+    try:
+        decompressed = zlib.decompress(idat_stream)
+    except zlib.error as exc:
+        return False, f"IDAT zlib decompression failed: {exc}"
+
+    bpp_bits = PNG_SAMPLES_PER_PIXEL[color_type] * bit_depth
+    raw_view = memoryview(decompressed)
+    offset = 0
+    if interlace_m == 0:
+        ok, offset, err = _unfilter_png_pass(raw_view, 0, w, h, bpp_bits)
+        if not ok:
+            return False, err
+    else:
+        for x0, y0, dx, dy in PNG_ADAM7_PASSES:
+            pw = (w - x0 + dx - 1) // dx if w > x0 else 0
+            ph = (h - y0 + dy - 1) // dy if h > y0 else 0
+            if pw <= 0 or ph <= 0:
+                continue
+            ok, offset, err = _unfilter_png_pass(raw_view, offset, pw, ph, bpp_bits)
+            if not ok:
+                return False, f"Adam7 pass error: {err}"
+
+    if offset != len(decompressed):
+        return False, f"decompressed IDAT length={len(decompressed)} != expected {offset} bytes for {w}x{h}"
+
+    return True, f"{w}x{h} color_type={color_type} bit_depth={bit_depth}"
+
+
+def _verify_png_file(path: Path) -> bool:
+    ok, _ = decode_and_validate_png(path)
+    return ok
 
 
 def verify_screenshots_folder(
@@ -1147,8 +1404,15 @@ def verify_screenshots_folder(
         for p in sorted(child.rglob("*")):
             if p.is_dir():
                 continue
-            if p.suffix.lower() != ".png" or not _verify_png_file(p):
-                res.fail("INVALID_SCREENSHOT_PNG", f"Invalid or non-PNG file inside screenshot folder: {p.relative_to(run_dir)}")
+            if p.suffix.lower() != ".png":
+                res.fail("INVALID_SCREENSHOT_PNG", f"Non-PNG file inside screenshot folder: {p.relative_to(run_dir)}")
+                continue
+            png_ok, png_detail = decode_and_validate_png(p)
+            if not png_ok:
+                res.fail(
+                    "INVALID_SCREENSHOT_PNG",
+                    f"Invalid/corrupt PNG inside screenshot folder ({p.relative_to(run_dir)}): {png_detail}",
+                )
                 continue
             if stop_dir_name and child.name == stop_dir_name:
                 stop_png_count += 1
@@ -1228,7 +1492,11 @@ def verify_phase_2_1_run(run_dir: Path) -> VerificationResult:
         )
 
     contract_phase = str(manifest.get("contract_phase", ""))
-    require_v212_entry_flags = (contract_phase == "2.1.2")
+    is_phase_2_2 = (contract_phase == "2.2" or contract_phase.startswith("2.2."))
+    require_v212_entry_flags = (contract_phase == "2.1.2" or is_phase_2_2)
+    perf_profile = resolve_perf_audit_profile(contract_phase)
+    if is_phase_2_2:
+        res.mode = "PHASE_2_2_STRICT"
 
     run_id = manifest.get("run_id")
     if not isinstance(run_id, str) or not run_id.strip():
@@ -1550,6 +1818,7 @@ def verify_phase_2_1_run(run_dir: Path) -> VerificationResult:
                     expect_excel_sep=cat["excel_sep"],
                     expected_symbol=manifest_sym if ds_id == "DS-09" else None,
                     expected_timeframe=manifest_tf if ds_id == "DS-09" else None,
+                    perf_profile=perf_profile if ds_id == "DS-09" else None,
                 )
                 csv_stats[ds_id] = st
 
@@ -1561,6 +1830,86 @@ def verify_phase_2_1_run(run_dir: Path) -> VerificationResult:
                     )
                 if ds_id == "DS-09" and st.row_count == 0:
                     res.fail("EMPTY_PERF_AUDIT_CSV", f"{ds_id} ({fn}) has 0 data rows")
+
+            # Phase 2.2: Independent verification of div_stream_metrics & PERF_AUDIT COUNTER reconciliation
+            if is_phase_2_2:
+                dsm = manifest.get("div_stream_metrics")
+                if not isinstance(dsm, dict):
+                    res.fail("MISSING_DIV_STREAM_METRICS", "Phase 2.2 manifest missing required div_stream_metrics object")
+                else:
+                    missing_dsm = [k for k in DIV_STREAM_MANIFEST_KEYS if k not in dsm]
+                    if missing_dsm:
+                        res.fail(
+                            "INCOMPLETE_DIV_STREAM_METRICS",
+                            f"div_stream_metrics missing keys: {missing_dsm}",
+                        )
+                    else:
+                        if not isinstance(dsm["enabled"], bool):
+                            res.fail("INVALID_DIV_STREAM_METRIC", f"div_stream_metrics.enabled={dsm['enabled']!r} must be bool")
+                        for k in DIV_STREAM_MANIFEST_KEYS:
+                            if k == "enabled":
+                                continue
+                            if not _is_strict_int(dsm[k]) or dsm[k] < 0:
+                                res.fail("INVALID_DIV_STREAM_METRIC", f"div_stream_metrics.{k}={dsm[k]!r} must be non-negative int")
+                        if dsm["buffer_threshold_bytes"] != 131072:
+                            res.fail(
+                                "INVALID_DIV_STREAM_CONFIG",
+                                f"div_stream_metrics.buffer_threshold_bytes={dsm['buffer_threshold_bytes']} != 131072",
+                            )
+                        if dsm["max_batch_rows"] != 256:
+                            res.fail(
+                                "INVALID_DIV_STREAM_CONFIG",
+                                f"div_stream_metrics.max_batch_rows={dsm['max_batch_rows']} != 256",
+                            )
+                        if dsm["rows_failed"] != 0:
+                            res.fail(
+                                "DIV_STREAM_ROWS_FAILED",
+                                f"div_stream_metrics.rows_failed={dsm['rows_failed']} != 0",
+                            )
+                        if dsm["rows_generated"] != dsm["rows_successfully_written"]:
+                            res.fail(
+                                "DIV_STREAM_ROW_MISMATCH",
+                                f"rows_generated={dsm['rows_generated']} != rows_successfully_written={dsm['rows_successfully_written']}",
+                            )
+                        if dsm["rows_buffered"] != dsm["rows_generated"]:
+                            res.fail(
+                                "DIV_STREAM_BUFFERED_MISMATCH",
+                                f"rows_buffered={dsm['rows_buffered']} != rows_generated={dsm['rows_generated']}",
+                            )
+                        if dsm["bytes_generated"] != dsm["bytes_written"]:
+                            res.fail(
+                                "DIV_STREAM_BYTE_MISMATCH",
+                                f"bytes_generated={dsm['bytes_generated']} != bytes_written={dsm['bytes_written']}",
+                            )
+                        if dsm["peak_buffer_usage_bytes"] > dsm["buffer_threshold_bytes"]:
+                            res.fail(
+                                "DIV_STREAM_BUFFER_OVERFLOW",
+                                f"peak_buffer_usage_bytes={dsm['peak_buffer_usage_bytes']} > buffer_threshold_bytes={dsm['buffer_threshold_bytes']}",
+                            )
+                        if "DS-02" in csv_stats and manifest.get("is_tester", True):
+                            ds2_st = csv_stats["DS-02"]
+                            if dsm["rows_successfully_written"] != ds2_st.row_count:
+                                res.fail(
+                                    "DIV_STREAM_DS02_ROW_MISMATCH",
+                                    f"div_stream_metrics.rows_successfully_written={dsm['rows_successfully_written']} != DS-02 actual rows={ds2_st.row_count}",
+                                )
+                            if dsm["bytes_written"] != ds2_st.file_size_bytes:
+                                res.fail(
+                                    "DIV_STREAM_DS02_BYTE_MISMATCH",
+                                    f"div_stream_metrics.bytes_written={dsm['bytes_written']} != DS-02 actual disk bytes={ds2_st.file_size_bytes}",
+                                )
+                            if ds2_st.row_count > 0 and dsm["flush_count"] < 1:
+                                res.fail("DIV_STREAM_ZERO_FLUSHES", "DS-02 has rows but div_stream_metrics.flush_count < 1")
+                            if ds2_st.row_count > 0 and dsm["max_row_size_bytes"] <= 0:
+                                res.fail("DIV_STREAM_INVALID_MAX_ROW", "DS-02 has rows but max_row_size_bytes <= 0")
+                        if "DS-09" in csv_stats:
+                            p_cnts = csv_stats["DS-09"].perf_counter_values
+                            for c_name, m_key in PERF_AUDIT_COUNTER_TO_MANIFEST_KEY.items():
+                                if c_name in p_cnts and p_cnts[c_name] != dsm[m_key]:
+                                    res.fail(
+                                        "DIV_STREAM_COUNTER_MANIFEST_MISMATCH",
+                                        f"PERF_AUDIT COUNTER {c_name}={p_cnts[c_name]} != manifest div_stream_metrics.{m_key}={dsm[m_key]}",
+                                    )
 
             # Cross-check RX_Manifest.json internal row counts & columns
             if isinstance(rx_manifest_obj, dict):

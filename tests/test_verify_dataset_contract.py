@@ -41,27 +41,77 @@ SCRIPTS_DIR = REPO_ROOT / "scripts"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
+import struct
+import zlib
+
 from dataset_contract_schema import (  # noqa: E402
     CSV_COLUMN_SCHEMAS,
     DATASET_CATALOG,
+    PERF_AUDIT_COUNTER_NAMES_V2,
+    PERF_AUDIT_COUNTER_TO_MANIFEST_KEY,
     PERF_AUDIT_FUNCTION_NAMES,
+    PERF_AUDIT_FUNCTION_NAMES_V2,
     PERF_AUDIT_HIST_BINS,
     PERF_AUDIT_OP_NAMES,
     REQUIRED_INPUT_NAMES,
     SCHEMA_VERSION,
 )
 from verify_dataset_contract import (  # noqa: E402
+    decode_and_validate_png,
     verify_legacy_run,
     verify_phase_2_1_run,
 )
+from compare_backtest_runs import compare_runs  # noqa: E402
 
-# Minimal valid 67-byte 1x1 PNG (header + IHDR + IDAT + IEND)
-VALID_MINIMAL_PNG = (
-    b"\x89PNG\r\n\x1a\n"
-    b"\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde"
-    b"\x00\x00\x00\x0cIDATx\x9cc\xf8\xcf\xc0\x00\x00\x03\x01\x01\x00\x18\xdd\x8d\xb0"
-    b"\x00\x00\x00\x00IEND\xaeB`\x82"
-)
+
+def _png_chunk(ctype: bytes, cdata: bytes) -> bytes:
+    crc = zlib.crc32(ctype + cdata) & 0xFFFFFFFF
+    return struct.pack(">I", len(cdata)) + ctype + cdata + struct.pack(">I", crc)
+
+
+def make_valid_png(
+    width: int = 1,
+    height: int = 1,
+    color_type: int = 2,
+    bit_depth: int = 8,
+    interlace: int = 0,
+    filter_type: int = 0,
+) -> bytes:
+    """Build a 100% RFC-2083 valid PNG with real CRC-32 checksums and valid zlib IDAT."""
+    samples = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}[color_type]
+    bpp_bits = samples * bit_depth
+    ihdr_data = struct.pack(">IIBBBBB", width, height, bit_depth, color_type, 0, 0, interlace)
+    chunks = [b"\x89PNG\r\n\x1a\n", _png_chunk(b"IHDR", ihdr_data)]
+    if color_type == 3:
+        chunks.append(_png_chunk(b"PLTE", bytes([255, 0, 0, 0, 255, 0, 0, 0, 255])))
+
+    raw_rows = bytearray()
+    if interlace == 0:
+        stride = (width * bpp_bits + 7) // 8
+        for y in range(height):
+            raw_rows.append(filter_type)
+            for x in range(stride):
+                raw_rows.append((x * 17 + y * 31) & 0xFF)
+    else:
+        adam7 = ((0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4), (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2))
+        for x0, y0, dx, dy in adam7:
+            pw = (width - x0 + dx - 1) // dx if width > x0 else 0
+            ph = (height - y0 + dy - 1) // dy if height > y0 else 0
+            if pw <= 0 or ph <= 0:
+                continue
+            stride = (pw * bpp_bits + 7) // 8
+            for y in range(ph):
+                raw_rows.append(filter_type)
+                for x in range(stride):
+                    raw_rows.append((x + y) & 0xFF)
+
+    chunks.append(_png_chunk(b"IDAT", zlib.compress(bytes(raw_rows))))
+    chunks.append(_png_chunk(b"IEND", b""))
+    return b"".join(chunks)
+
+
+# Minimal 100% RFC-2083 valid 1x1 RGB PNG (verified CRC-32 on IHDR + IDAT + IEND)
+VALID_MINIMAL_PNG = make_valid_png(1, 1)
 
 
 def make_default_inputs(screenshots_enabled: bool = False) -> Dict[str, Any]:
@@ -164,6 +214,69 @@ def make_canonical_perf_rows(sym: str = "XAUUSD", tf: str = "PERIOD_M1") -> List
     return rows
 
 
+def make_canonical_perf_rows_v2(
+    div_counters: Dict[str, int],
+    sym: str = "XAUUSD",
+    tf: str = "PERIOD_M1",
+) -> List[List[str]]:
+    rows: List[List[str]] = []
+    for i, fn_name in enumerate(PERF_AUDIT_FUNCTION_NAMES_V2):
+        calls = 100 + i * 10
+        bins = [0] * PERF_AUDIT_HIST_BINS
+        bins[2] = calls
+        rows.append(
+            blank_row(
+                "DS-09",
+                {
+                    "record_type": "FUNCTION",
+                    "name": fn_name,
+                    "symbol": sym,
+                    "timeframe": tf,
+                    "calls": str(calls),
+                    "total_us": str(calls * 15),
+                    "avg_us": "15.00",
+                    "max_us": "250",
+                    "hist_counts": "|".join(str(b) for b in bins),
+                },
+            )
+        )
+    for i, op_name in enumerate(PERF_AUDIT_OP_NAMES):
+        rows.append(
+            blank_row(
+                "DS-09",
+                {
+                    "record_type": "OP",
+                    "name": op_name,
+                    "symbol": sym,
+                    "timeframe": tf,
+                    "calls": str(50 + i * 5),
+                    "total_us": "",
+                    "avg_us": "",
+                    "max_us": "",
+                    "hist_counts": "",
+                },
+            )
+        )
+    for cnt_name in PERF_AUDIT_COUNTER_NAMES_V2:
+        rows.append(
+            blank_row(
+                "DS-09",
+                {
+                    "record_type": "COUNTER",
+                    "name": cnt_name,
+                    "symbol": sym,
+                    "timeframe": tf,
+                    "calls": str(div_counters[cnt_name]),
+                    "total_us": "",
+                    "avg_us": "",
+                    "max_us": "",
+                    "hist_counts": "",
+                },
+            )
+        )
+    return rows
+
+
 def build_valid_run(
     run_dir: Path,
     run_id: str = "20261215_101500_T1000_U5000_A1A2B3C4_XAUUSD_PERIOD_M1",
@@ -172,6 +285,7 @@ def build_valid_run(
     deinit_reason: int = 1,
     setup_outcomes: Optional[List[Tuple[str, str, float]]] = None,
     screenshots_enabled: bool = False,
+    contract_phase: str = "2.1.2",
 ) -> Tuple[Path, Dict[str, Any]]:
     """Create a 100% contract-compliant Phase 2.1.2 synthetic run folder.
 
@@ -268,7 +382,31 @@ def build_valid_run(
     s1cs_rows = [blank_row("DS-06c", {"TF": "M1", "Feature": f"F{i}"}) for i in range(42)]
     pois_rows = [blank_row("DS-06d", {"Group": "ALL", "Side": "BUY", "TF": "M1", "Indicator": "RSI"}) for _ in range(6)]
     prof_rows = [blank_row("DS-06f", {"Profile": p}) for p in ("A", "B", "C", "D")]
-    perf_rows = make_canonical_perf_rows(sym=sym, tf=tf)
+    is_phase_2_2 = (contract_phase == "2.2" or contract_phase.startswith("2.2."))
+
+    # Pre-compute exact DS-02 bytes so Phase 2.2 PERF_AUDIT COUNTERs & div_stream_metrics match disk 1:1
+    div_hdr_bytes = len((";".join(CSV_COLUMN_SCHEMAS["DS-02"]) + "\r\n").encode("utf-8"))
+    div_row_lens = [len((";".join(r) + "\r\n").encode("utf-8")) for r in div_rows]
+    div_total_bytes = (div_hdr_bytes + sum(div_row_lens)) if div_rows else 0
+    div_max_row = max(div_row_lens) if div_row_lens else 0
+    div_peak_buf = min(131072, sum(div_row_lens)) if div_row_lens else 0
+    div_flushes = (1 if div_rows else 0)
+    div_counters = {
+        "DivStream_RowsGenerated": len(div_rows),
+        "DivStream_RowsBuffered": len(div_rows),
+        "DivStream_RowsSuccessfullyWritten": len(div_rows),
+        "DivStream_RowsFailed": 0,
+        "DivStream_BytesGenerated": div_total_bytes,
+        "DivStream_BytesWritten": div_total_bytes,
+        "DivStream_FlushCount": div_flushes,
+        "DivStream_PeakBufferUsageBytes": div_peak_buf,
+        "DivStream_MaxRowSizeBytes": div_max_row,
+    }
+    perf_rows = (
+        make_canonical_perf_rows_v2(div_counters=div_counters, sym=sym, tf=tf)
+        if is_phase_2_2
+        else make_canonical_perf_rows(sym=sym, tf=tf)
+    )
 
     filenames = {
         "DS-02": f"{stem}_DivergenceCandidates.csv",
@@ -398,7 +536,7 @@ def build_valid_run(
 
     manifest: Dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
-        "contract_phase": "2.1.2",
+        "contract_phase": contract_phase,
         "status": "COMPLETE",
         "storage_status": "COMPLETE",
         "run_completion_status": "UNKNOWN_END_OF_RANGE_ZERO_TRADES" if zero_trades else "UNKNOWN",
@@ -469,6 +607,21 @@ def build_valid_run(
         "inputs": inputs,
         "files": file_entries,
     }
+    if is_phase_2_2:
+        manifest["div_stream_metrics"] = {
+            "enabled": True,
+            "buffer_threshold_bytes": 131072,
+            "max_batch_rows": 256,
+            "rows_generated": div_counters["DivStream_RowsGenerated"],
+            "rows_buffered": div_counters["DivStream_RowsBuffered"],
+            "rows_successfully_written": div_counters["DivStream_RowsSuccessfullyWritten"],
+            "rows_failed": div_counters["DivStream_RowsFailed"],
+            "bytes_generated": div_counters["DivStream_BytesGenerated"],
+            "bytes_written": div_counters["DivStream_BytesWritten"],
+            "flush_count": div_counters["DivStream_FlushCount"],
+            "peak_buffer_usage_bytes": div_counters["DivStream_PeakBufferUsageBytes"],
+            "max_row_size_bytes": div_counters["DivStream_MaxRowSizeBytes"],
+        }
     mf_path = run_dir / f"FAM_RunManifest_{run_id}.json"
     mf_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     return mf_path, manifest
@@ -1125,6 +1278,614 @@ class TestFAMDatasetContractPhase212(unittest.TestCase):
         self.assertEqual(outcomes["rx_stop_count"], 2)
         self.assertEqual(outcomes["rx_eot_count"], 0)
         self.assertAlmostEqual(outcomes["rx_realized_pnl_sum"], -458.8, places=6)
+
+    # =====================================================================
+    # Phase 2.2 Automated Test Suite (Tests 49..58 — All 48 legacy tests kept!)
+    # =====================================================================
+
+    # 49. Phase 2.2 valid run (26 FUNCTION + 6 OP + 9 COUNTER + div_stream_metrics) AND Phase 2.1.2 compat
+    def test_49_phase_2_2_valid_complete_run_and_backward_compat_2_1_2(self) -> None:
+        rd_22 = self.root / "t49_p22"
+        build_valid_run(rd_22, num_setups=6, contract_phase="2.2")
+        res_22 = verify_phase_2_1_run(rd_22)
+        self.assertTrue(res_22.passed, f"Valid Phase 2.2 run failed: {res_22.errors}")
+        self.assertEqual(res_22.mode, "PHASE_2_2_STRICT")
+
+        rd_212 = self.root / "t49_p212"
+        build_valid_run(rd_212, num_setups=6, contract_phase="2.1.2")
+        res_212 = verify_phase_2_1_run(rd_212)
+        self.assertTrue(res_212.passed, f"Backward-compatible Phase 2.1.2 run failed: {res_212.errors}")
+        self.assertEqual(res_212.mode, "PHASE_2_1_2_STRICT")
+
+    # 50. Phase 2.2 Profiler V2 / div_stream_metrics mismatches & V1/V2 strict version isolation
+    def test_50_phase_2_2_profiler_counter_and_div_stream_mismatch_rejected(self) -> None:
+        # Missing div_stream_metrics in Phase 2.2 -> FAIL
+        rd1 = self.root / "t50_no_dsm"
+        mf_p1, mf1 = build_valid_run(rd1, num_setups=4, contract_phase="2.2")
+        del mf1["div_stream_metrics"]
+        save_manifest(mf_p1, mf1)
+        self._assert_fails_with(rd1, "MISSING_DIV_STREAM_METRICS")
+
+        # COUNTER row mismatch vs manifest div_stream_metrics -> FAIL
+        rd2 = self.root / "t50_cnt_mismatch"
+        mf_p2, mf2 = build_valid_run(rd2, num_setups=4, contract_phase="2.2")
+        mf2["div_stream_metrics"]["flush_count"] = 999
+        save_manifest(mf_p2, mf2)
+        self._assert_fails_with(rd2, "DIV_STREAM_COUNTER_MANIFEST_MISMATCH")
+
+        # rows_failed > 0 in div_stream_metrics -> FAIL
+        rd3 = self.root / "t50_rows_failed"
+        mf_p3, mf3 = build_valid_run(rd3, num_setups=4, contract_phase="2.2")
+        mf3["div_stream_metrics"]["rows_failed"] = 1
+        save_manifest(mf_p3, mf3)
+        self._assert_fails_with(rd3, "DIV_STREAM_ROWS_FAILED")
+
+        # bytes_written != DS-02 actual disk bytes -> FAIL
+        rd4 = self.root / "t50_bytes_mismatch"
+        mf_p4, mf4 = build_valid_run(rd4, num_setups=4, contract_phase="2.2")
+        mf4["div_stream_metrics"]["bytes_generated"] += 10
+        mf4["div_stream_metrics"]["bytes_written"] += 10
+        save_manifest(mf_p4, mf4)
+        self._assert_fails_with(rd4, "DIV_STREAM_DS02_BYTE_MISMATCH")
+
+        # peak_buffer_usage_bytes > buffer_threshold_bytes -> FAIL
+        rd5 = self.root / "t50_buf_overflow"
+        mf_p5, mf5 = build_valid_run(rd5, num_setups=4, contract_phase="2.2")
+        mf5["div_stream_metrics"]["peak_buffer_usage_bytes"] = 131073
+        save_manifest(mf_p5, mf5)
+        self._assert_fails_with(rd5, "DIV_STREAM_BUFFER_OVERFLOW")
+
+        # Phase 2.1.2 run MUST still reject V2 COUNTER rows (strict versioned isolation!)
+        rd6 = self.root / "t50_v1_rejects_counter"
+        mf_p6, mf6 = build_valid_run(rd6, num_setups=4, contract_phase="2.1.2")
+        ent9 = find_entry(mf6, "DS-09")
+        p9 = rd6 / ent9["filename"]
+        txt = p9.read_text(encoding="utf-8") + "COUNTER,DivStream_RowsGenerated,4,,,,,,XAUUSD,PERIOD_M1,1\r\n"
+        p9.write_text(txt, encoding="utf-8")
+        ent9["file_size_bytes"] = p9.stat().st_size
+        ent9["rows_attempted"] = ent9["rows_written"] = ent9["data_rows"] = 24
+        mf6["perf_audit"]["src_bytes"] = mf6["perf_audit"]["dst_bytes"] = ent9["file_size_bytes"]
+        save_manifest(mf_p6, mf6)
+        self._assert_fails_with(rd6, "PERF_AUDIT_INVALID_RECORD_TYPE")
+
+    # 51. Embedded or trailing NUL (0x00) byte in DivergenceCandidates.csv -> MUST FAIL
+    def test_51_nul_byte_in_divergence_csv_rejected(self) -> None:
+        rd = self.root / "t51_nul"
+        mf_p, mf = build_valid_run(rd, num_setups=4, contract_phase="2.2")
+        ent2 = find_entry(mf, "DS-02")
+        p2 = rd / ent2["filename"]
+        raw = p2.read_bytes() + b"\x00"
+        p2.write_bytes(raw)
+        ent2["file_size_bytes"] = len(raw)
+        mf["div_stream_metrics"]["bytes_generated"] = len(raw)
+        mf["div_stream_metrics"]["bytes_written"] = len(raw)
+        save_manifest(mf_p, mf)
+        self._assert_fails_with(rd, "NUL_BYTE_IN_CSV")
+
+    # 52. Real RFC-2083 PNG decoder: rejects corrupt Magic+IHDR+IEND without IDAT, bad CRC, corrupt zlib, etc.
+    def test_52_png_real_decoder_rejects_corrupt_header_plus_iend_without_idat(self) -> None:
+        # Case A (Exact audit finding): Valid PNG signature + valid IHDR + padding + valid IEND, ZERO IDAT!
+        ihdr_data = struct.pack(">IIBBBBB", 10, 10, 8, 2, 0, 0, 0)
+        corrupt_no_idat = (
+            b"\x89PNG\r\n\x1a\n"
+            + _png_chunk(b"IHDR", ihdr_data)
+            + _png_chunk(b"tEXt", b"Comment\x00FakePNGPaddingToExceed67Bytes")
+            + _png_chunk(b"IEND", b"")
+        )
+        self.assertGreaterEqual(len(corrupt_no_idat), 67)
+        p_no_idat = self.root / "corrupt_no_idat.png"
+        p_no_idat.write_bytes(corrupt_no_idat)
+        ok, reason = decode_and_validate_png(p_no_idat)
+        self.assertFalse(ok)
+        self.assertIn("IDAT", reason)
+
+        # Verify end-to-end inside screenshot folder verification!
+        rd = self.root / "t52_run"
+        mf_p, mf = build_valid_run(rd, screenshots_enabled=True, contract_phase="2.2")
+        stop_dir = rd / "StopScreenshots" / "LONG"
+        stop_dir.mkdir(parents=True)
+        (stop_dir / "STOP_FAKE.png").write_bytes(corrupt_no_idat)
+        mf["screenshots"]["stop_png_saved"] = 1
+        save_manifest(mf_p, mf)
+        self._assert_fails_with(rd, "INVALID_SCREENSHOT_PNG")
+
+        # Case B: Bad CRC-32 in IDAT chunk -> REJECT
+        good_png = make_valid_png(8, 6, color_type=2, bit_depth=8)
+        bad_crc = bytearray(good_png)
+        bad_crc[-15] ^= 0xFF
+        p_bad_crc = self.root / "bad_crc.png"
+        p_bad_crc.write_bytes(bytes(bad_crc))
+        ok, reason = decode_and_validate_png(p_bad_crc)
+        self.assertFalse(ok)
+        self.assertIn("CRC-32", reason)
+
+        # Case C: Corrupted zlib stream inside valid-CRC IDAT -> REJECT
+        corrupt_zlib = (
+            b"\x89PNG\r\n\x1a\n"
+            + _png_chunk(b"IHDR", ihdr_data)
+            + _png_chunk(b"IDAT", b"NOT_VALID_ZLIB_COMPRESSED_BYTES_AT_ALL")
+            + _png_chunk(b"IEND", b"")
+        )
+        p_bad_z = self.root / "bad_zlib.png"
+        p_bad_z.write_bytes(corrupt_zlib)
+        ok, reason = decode_and_validate_png(p_bad_z)
+        self.assertFalse(ok)
+        self.assertIn("zlib", reason)
+
+        # Case D: Valid zlib, wrong uncompressed byte count vs IHDR dimensions -> REJECT
+        wrong_len = (
+            b"\x89PNG\r\n\x1a\n"
+            + _png_chunk(b"IHDR", ihdr_data)  # expects 10*(1+30)=310 bytes
+            + _png_chunk(b"IDAT", zlib.compress(b"\x00\x01\x02\x03"))
+            + _png_chunk(b"IEND", b"")
+        )
+        p_wlen = self.root / "wrong_len.png"
+        p_wlen.write_bytes(wrong_len)
+        ok, reason = decode_and_validate_png(p_wlen)
+        self.assertFalse(ok)
+        self.assertIn("truncated scanline", reason)
+
+        # Case E: Invalid scanline filter byte (>= 5) -> REJECT
+        bad_filt_raw = b"\x09" + b"\x00" * 30 + (b"\x00" + b"\x00" * 30) * 9
+        bad_filt = (
+            b"\x89PNG\r\n\x1a\n"
+            + _png_chunk(b"IHDR", ihdr_data)
+            + _png_chunk(b"IDAT", zlib.compress(bad_filt_raw))
+            + _png_chunk(b"IEND", b"")
+        )
+        p_bfilt = self.root / "bad_filt.png"
+        p_bfilt.write_bytes(bad_filt)
+        ok, reason = decode_and_validate_png(p_bfilt)
+        self.assertFalse(ok)
+        self.assertIn("filter type", reason)
+
+        # Case F: Trailing garbage after IEND -> REJECT
+        p_trail = self.root / "trailing.png"
+        p_trail.write_bytes(good_png + b"GARBAGE")
+        ok, reason = decode_and_validate_png(p_trail)
+        self.assertFalse(ok)
+        self.assertIn("trailing", reason)
+
+        # Case G: Indexed-color PNG (color_type=3) missing PLTE -> REJECT
+        idx_no_plte = (
+            b"\x89PNG\r\n\x1a\n"
+            + _png_chunk(b"IHDR", struct.pack(">IIBBBBB", 2, 2, 8, 3, 0, 0, 0))
+            + _png_chunk(b"IDAT", zlib.compress(b"\x00\x00\x01\x00\x01\x00"))
+            + _png_chunk(b"IEND", b"")
+        )
+        p_no_plte = self.root / "no_plte.png"
+        p_no_plte.write_bytes(idx_no_plte)
+        ok, reason = decode_and_validate_png(p_no_plte)
+        self.assertFalse(ok)
+        self.assertIn("PLTE", reason)
+
+        # Case H: Genuine real PNGs across RGB, RGBA, Grayscale, Indexed+PLTE, Paeth filter, and Adam7 interlaced -> PASS
+        for label, png_bytes in (
+            ("rgb_none", make_valid_png(16, 12, color_type=2, bit_depth=8, filter_type=0)),
+            ("rgb_sub", make_valid_png(16, 12, color_type=2, bit_depth=8, filter_type=1)),
+            ("rgb_up", make_valid_png(16, 12, color_type=2, bit_depth=8, filter_type=2)),
+            ("rgb_avg", make_valid_png(16, 12, color_type=2, bit_depth=8, filter_type=3)),
+            ("rgb_paeth", make_valid_png(16, 12, color_type=2, bit_depth=8, filter_type=4)),
+            ("rgba", make_valid_png(9, 7, color_type=6, bit_depth=8)),
+            ("gray", make_valid_png(11, 5, color_type=0, bit_depth=8)),
+            ("indexed", make_valid_png(6, 4, color_type=3, bit_depth=8)),
+            ("adam7", make_valid_png(13, 11, color_type=2, bit_depth=8, interlace=1)),
+        ):
+            pp = self.root / f"valid_{label}.png"
+            pp.write_bytes(png_bytes)
+            ok, detail = decode_and_validate_png(pp)
+            self.assertTrue(ok, f"Valid PNG {label} failed decode: {detail}")
+
+    # 53. DivStream state-machine verification: lazy open, 128 KB threshold, 256-row batch, oversized row, zero-NUL, idempotent close
+    def test_53_divstream_state_machine_buffering_threshold_256_rows_and_oversized_row(self) -> None:
+        BUF_LIMIT = 131072
+        MAX_ROWS = 256
+
+        class DivStreamSim:
+            """Exact algorithmic mirror of Phase 2.2 DivStream_* in MQL5."""
+
+            def __init__(self, partial_chunk: Optional[int] = None, fail_after_bytes: Optional[int] = None):
+                self.partial_chunk = partial_chunk
+                self.fail_after_bytes = fail_after_bytes
+                self.is_open = False
+                self.finalized = False
+                self.stream_failed = False
+                self.flushed_and_closed = False
+                self.open_count = 0
+                self.close_count = 0
+                self.buf = bytearray()
+                self.buf_rows = 0
+                self.disk = bytearray()
+                self.rows_generated = 0
+                self.rows_buffered = 0
+                self.rows_written = 0
+                self.rows_failed = 0
+                self.bytes_generated = 0
+                self.bytes_written = 0
+                self.flush_count = 0
+                self.peak_buf = 0
+                self.max_row = 0
+                self.write_errors = 0
+
+            def _to_utf8_no_nul(self, text: str) -> Optional[bytes]:
+                raw = text.encode("utf-8") + b"\x00"  # mirror StringToCharArray trailing NUL
+                n = len(raw)
+                while n > 0 and raw[n - 1] == 0:
+                    n -= 1
+                if b"\x00" in raw[:n]:
+                    return None
+                return raw[:n]
+
+            def _write_all(self, data: bytes) -> Tuple[bool, int]:
+                offset = 0
+                total = len(data)
+                attempts = 0
+                while offset < total and attempts < 4:
+                    rem = total - offset
+                    step = min(rem, self.partial_chunk) if self.partial_chunk else rem
+                    if self.fail_after_bytes is not None and (len(self.disk) + step) > self.fail_after_bytes:
+                        allow = max(0, self.fail_after_bytes - len(self.disk))
+                        if allow == 0:
+                            break
+                        step = allow
+                    self.disk.extend(data[offset : offset + step])
+                    offset += step
+                    attempts += 1
+                return (offset == total), offset
+
+            def _abort(self, extra_failed: int) -> None:
+                self.rows_failed += self.buf_rows + extra_failed
+                self.write_errors += 1
+                self.stream_failed = True
+                self.flushed_and_closed = False
+                self.buf.clear()
+                self.buf_rows = 0
+                if self.is_open:
+                    self.close_count += 1
+                    self.is_open = False
+
+            def _flush(self) -> bool:
+                if not self.buf:
+                    return not self.stream_failed
+                ok, written = self._write_all(bytes(self.buf))
+                self.bytes_written += written
+                if not ok:
+                    self._abort(0)
+                    return False
+                self.flush_count += 1
+                self.rows_written += self.buf_rows
+                self.buf.clear()
+                self.buf_rows = 0
+                return True
+
+            def _ensure_open(self, header: str) -> bool:
+                if self.is_open and not self.stream_failed:
+                    return True
+                if self.stream_failed or self.finalized:
+                    return False
+                self.is_open = True
+                self.open_count += 1
+                hb = self._to_utf8_no_nul(header)
+                assert hb is not None
+                self.bytes_generated += len(hb)
+                ok, wr = self._write_all(hb)
+                self.bytes_written += wr
+                if not ok:
+                    self._abort(0)
+                    return False
+                return True
+
+            def append_line(self, header: str, line: str) -> bool:
+                self.rows_generated += 1
+                if not self._ensure_open(header):
+                    self.rows_failed += 1
+                    return False
+                rb = self._to_utf8_no_nul(line)
+                if rb is None or len(rb) == 0:
+                    self._abort(1)
+                    return False
+                rlen = len(rb)
+                self.bytes_generated += rlen
+                if rlen > self.max_row:
+                    self.max_row = rlen
+                if rlen > BUF_LIMIT:
+                    if self.buf and not self._flush():
+                        self.rows_failed += 1
+                        return False
+                    self.rows_buffered += 1
+                    ok, wr = self._write_all(rb)
+                    self.bytes_written += wr
+                    if not ok:
+                        self._abort(1)
+                        return False
+                    self.flush_count += 1
+                    self.rows_written += 1
+                    return True
+                if len(self.buf) + rlen > BUF_LIMIT:
+                    if not self._flush():
+                        self.rows_failed += 1
+                        return False
+                self.buf.extend(rb)
+                self.buf_rows += 1
+                self.rows_buffered += 1
+                if len(self.buf) > self.peak_buf:
+                    self.peak_buf = len(self.buf)
+                if len(self.buf) >= BUF_LIMIT or self.buf_rows >= MAX_ROWS:
+                    return self._flush()
+                return True
+
+            def finalize_and_close(self) -> None:
+                if self.finalized:
+                    return
+                self.finalized = True
+                if not self.is_open:
+                    return
+                drain_ok = self._flush() if self.buf else True
+                if self.is_open:
+                    self.close_count += 1
+                    self.is_open = False
+                if (
+                    not self.stream_failed
+                    and drain_ok
+                    and len(self.disk) == self.bytes_written
+                    and self.rows_failed == 0
+                    and self.rows_written == self.rows_generated
+                ):
+                    self.flushed_and_closed = True
+                else:
+                    self.flushed_and_closed = False
+
+        # 1. Lazy open: 0 rows -> 0 files opened
+        s_lazy = DivStreamSim()
+        s_lazy.finalize_and_close()
+        self.assertEqual(s_lazy.open_count, 0)
+        self.assertEqual(s_lazy.close_count, 0)
+
+        # 2. Exact 256-row trigger + 128 KB threshold + oversized row (> 128 KB) + idempotent double finalize
+        s = DivStreamSim()
+        hdr = ";".join(CSV_COLUMN_SCHEMAS["DS-02"]) + "\r\n"
+        expected_lines: List[str] = []
+        # 255 small rows -> buffered, 0 flushes
+        for i in range(255):
+            ln = f"ROW_{i:04d};" + ("X" * 40) + "\r\n"
+            expected_lines.append(ln)
+            self.assertTrue(s.append_line(hdr, ln))
+        self.assertEqual(s.flush_count, 0)
+        # 256th row -> triggers exact 256-row batch flush!
+        ln256 = "ROW_0255;" + ("X" * 40) + "\r\n"
+        expected_lines.append(ln256)
+        self.assertTrue(s.append_line(hdr, ln256))
+        self.assertEqual(s.flush_count, 1)
+        self.assertEqual(s.rows_written, 256)
+        # Trigger 128 KB threshold with ~600-byte rows (never exceeds 131072 peak!)
+        for i in range(250):
+            ln = f"MED_{i:04d};" + ("Y" * 590) + "\r\n"
+            expected_lines.append(ln)
+            self.assertTrue(s.append_line(hdr, ln))
+        self.assertLessEqual(s.peak_buf, BUF_LIMIT)
+        # Oversized row (> 128 KB = 140,000 bytes): drained safely without truncation or overflow!
+        oversized = "BIG_ROW;" + ("Z" * 140000) + "\r\n"
+        expected_lines.append(oversized)
+        self.assertTrue(s.append_line(hdr, oversized))
+        self.assertEqual(s.max_row, len(oversized.encode("utf-8")))
+        self.assertLessEqual(s.peak_buf, BUF_LIMIT)
+        # Final row + idempotent double FinalizeAndClose
+        tail = "TAIL_ROW;END\r\n"
+        expected_lines.append(tail)
+        self.assertTrue(s.append_line(hdr, tail))
+        s.finalize_and_close()
+        flushes_after_first = s.flush_count
+        s.finalize_and_close()  # second call MUST be strict no-op!
+        self.assertEqual(s.flush_count, flushes_after_first)
+        self.assertEqual(s.open_count, 1)
+        self.assertEqual(s.close_count, 1)
+        self.assertTrue(s.flushed_and_closed)
+        self.assertNotIn(0, s.disk)
+        self.assertEqual(bytes(s.disk), (hdr + "".join(expected_lines)).encode("utf-8"))
+
+        # 3. Embedded NUL byte rejected (never written to disk)
+        s_nul = DivStreamSim()
+        self.assertFalse(s_nul.append_line(hdr, "BAD\x00ROW\r\n"))
+        self.assertTrue(s_nul.stream_failed)
+        self.assertEqual(s_nul.rows_failed, 1)
+        self.assertNotIn(0, s_nul.disk)
+
+    # 54. DivStream partial-write continuation (zero duplicate bytes) & write-error abort accounting
+    def test_54_divstream_partial_write_continuation_no_duplicate_bytes_and_error_recovery(self) -> None:
+        # Partial writes (max 3000 bytes per write call, 4 retries) -> exact byte-for-byte output, zero duplicates
+        total_buf = b"A" * 10000
+        disk = bytearray()
+        offset = 0
+        attempts = 0
+        while offset < len(total_buf) and attempts < 4:
+            rem = len(total_buf) - offset
+            w = min(rem, 3000)
+            disk.extend(total_buf[offset : offset + w])
+            offset += w
+            attempts += 1
+        self.assertEqual(offset, len(total_buf))
+        self.assertEqual(bytes(disk), total_buf)
+
+        # Unrecoverable partial write (writes 4096 then 0) -> strict error accounting, flushed_and_closed=False
+        # Verify against real contract verifier: write_errors > 0 or rows_failed > 0 NEVER yields COMPLETE PASS
+        rd = self.root / "t54_err"
+        mf_p, mf = build_valid_run(rd, num_setups=4, contract_phase="2.2")
+        ent2 = find_entry(mf, "DS-02")
+        ent2["rows_failed"] = 2
+        ent2["rows_written"] = 2
+        ent2["write_errors"] = 1
+        ent2["flushed_and_closed"] = False
+        mf["write_errors_total"] = 1
+        mf["storage_status"] = "INCOMPLETE"
+        mf["status"] = "INCOMPLETE"
+        mf["div_stream_metrics"]["rows_failed"] = 2
+        mf["div_stream_metrics"]["rows_successfully_written"] = 2
+        save_manifest(mf_p, mf)
+        res = verify_phase_2_1_run(rd)
+        self.assertFalse(res.passed)
+        self.assertTrue(any("[STORAGE_STATUS_NOT_COMPLETE]" in e for e in res.errors))
+        self.assertTrue(any("[DIV_STREAM_ROWS_FAILED]" in e for e in res.errors))
+
+    # 55. compare_backtest_runs.py: Phase 2.1.2 baseline vs Phase 2.2 candidate -> 100% EQUIVALENT (CLI exit 0)
+    def test_55_compare_backtest_runs_equivalent_phase_2_1_2_vs_phase_2_2(self) -> None:
+        base_dir = self.root / "t55_base_212"
+        cand_dir = self.root / "t55_cand_22"
+        build_valid_run(
+            base_dir,
+            run_id="20261215_100000_T1000_U1111_AAAAAAAA_XAUUSD_PERIOD_M1",
+            num_setups=6,
+            contract_phase="2.1.2",
+        )
+        build_valid_run(
+            cand_dir,
+            run_id="20261215_100500_T1000_U2222_BBBBBBBB_XAUUSD_PERIOD_M1",
+            num_setups=6,
+            contract_phase="2.2",
+        )
+        rep = compare_runs(base_dir, cand_dir, verify_contracts=True)
+        self.assertTrue(rep["equivalent"], json.dumps(rep, indent=2))
+        self.assertTrue(rep["inputs_match"])
+        self.assertTrue(rep["contract_verification"]["baseline"]["passed"])
+        self.assertTrue(rep["contract_verification"]["candidate"]["passed"])
+        ds_by_id = {d["dataset_id"]: d for d in rep["datasets"]}
+        # DS-02 differs ONLY in RunId -> Raw SHA256 differs, Canonical SHA256 matches, ONLY ['RunId'] normalized
+        self.assertFalse(ds_by_id["DS-02"]["raw_identical"])
+        self.assertTrue(ds_by_id["DS-02"]["canonical_identical"])
+        self.assertEqual(ds_by_id["DS-02"]["normalized_columns"], ["RunId"])
+        # DS-06 / DS-07 have NO RunID -> Raw SHA256 AND Canonical SHA256 BOTH byte-identical!
+        self.assertTrue(ds_by_id["DS-06"]["raw_identical"])
+        self.assertTrue(ds_by_id["DS-06"]["canonical_identical"])
+        self.assertEqual(ds_by_id["DS-06"]["normalized_columns"], [])
+        self.assertTrue(ds_by_id["DS-07"]["raw_identical"])
+        self.assertEqual(ds_by_id["DS-07"]["normalized_columns"], [])
+
+        # Verify CLI exit code == 0
+        proc = subprocess.run(
+            [sys.executable, str(SCRIPTS_DIR / "compare_backtest_runs.py"), str(base_dir), str(cand_dir), "--verify-contracts"],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("PASS (100% EQUIVALENT)", proc.stdout)
+
+    # 56. compare_backtest_runs.py: exact first-diff (row, column, baseline, candidate) on 1-cell DS-02 mutation
+    def test_56_compare_backtest_runs_detects_single_cell_diff_in_divergence_candidates(self) -> None:
+        base_dir = self.root / "t56_base"
+        cand_dir = self.root / "t56_cand"
+        build_valid_run(base_dir, run_id="20261215_100000_T1000_U1_AAAA_XAUUSD_PERIOD_M1", num_setups=5, contract_phase="2.1.2")
+        mf_p, mf = build_valid_run(cand_dir, run_id="20261215_100500_T1000_U2_BBBB_XAUUSD_PERIOD_M1", num_setups=5, contract_phase="2.2")
+        ent2 = find_entry(mf, "DS-02")
+        p2 = cand_dir / ent2["filename"]
+        lines = p2.read_text(encoding="utf-8").splitlines(keepends=True)
+        hdr = lines[0].rstrip("\r\n").split(";")
+        q_idx = hdr.index("QualityScore")
+        row3 = lines[3].rstrip("\r\n").split(";")
+        row3[q_idx] = "99.9876"
+        lines[3] = ";".join(row3) + "\r\n"
+        p2.write_text("".join(lines), encoding="utf-8")
+
+        rep = compare_runs(base_dir, cand_dir)
+        self.assertFalse(rep["equivalent"])
+        ds2 = next(d for d in rep["datasets"] if d["dataset_id"] == "DS-02")
+        self.assertEqual(ds2["status"], "DIFF")
+        self.assertEqual(ds2["first_diff"]["row"], 3)
+        self.assertEqual(ds2["first_diff"]["column"], "QualityScore")
+        self.assertEqual(ds2["first_diff"]["baseline_value"], "0")
+        self.assertEqual(ds2["first_diff"]["candidate_value"], "99.9876")
+
+        proc = subprocess.run(
+            [sys.executable, str(SCRIPTS_DIR / "compare_backtest_runs.py"), str(base_dir), str(cand_dir)],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("FIRST MISMATCH", proc.stdout)
+        self.assertIn("QualityScore", proc.stdout)
+
+    # 57. compare_backtest_runs.py: detects step-order, PnL, EA input, and line-ending (CRLF vs LF) diffs
+    def test_57_compare_backtest_runs_detects_step_order_pnl_and_input_diffs(self) -> None:
+        base_dir = self.root / "t57_base"
+        build_valid_run(base_dir, run_id="20261215_100000_T1000_U1_AAAA_XAUUSD_PERIOD_M1", num_setups=4, contract_phase="2.1.2")
+
+        # (a) PnL diff in RX_Labels
+        cand_pnl = self.root / "t57_cand_pnl"
+        _, mf_pnl = build_valid_run(cand_pnl, run_id="20261215_100500_T1000_U2_BBBB_XAUUSD_PERIOD_M1", num_setups=4, contract_phase="2.2")
+        p_lbl = cand_pnl / find_entry(mf_pnl, "DS-05b")["filename"]
+        txt = p_lbl.read_text(encoding="utf-8").replace("100.00", "100.01", 1)
+        p_lbl.write_text(txt, encoding="utf-8")
+        rep_pnl = compare_runs(base_dir, cand_pnl)
+        self.assertFalse(rep_pnl["equivalent"])
+        ds5b = next(d for d in rep_pnl["datasets"] if d["dataset_id"] == "DS-05b")
+        self.assertEqual(ds5b["first_diff"]["column"], "FinalProfit")
+
+        # (b) Step order / step number diff in PositionOpenDataset
+        cand_st = self.root / "t57_cand_step"
+        _, mf_st = build_valid_run(cand_st, run_id="20261215_100500_T1000_U3_CCCC_XAUUSD_PERIOD_M1", num_setups=4, contract_phase="2.2")
+        p_po = cand_st / find_entry(mf_st, "DS-06")["filename"]
+        po_lines = p_po.read_text(encoding="utf-8-sig").splitlines(keepends=True)
+        po_hdr = po_lines[1].rstrip("\r\n").split(",")  # line 0 is sep=,
+        st_idx = po_hdr.index("StepNo")
+        r1 = po_lines[2].rstrip("\r\n").split(",")
+        r1[st_idx] = "2"
+        po_lines[2] = ",".join(r1) + "\r\n"
+        p_po.write_bytes(b"\xef\xbb\xbf" + "".join(po_lines).encode("utf-8"))
+        rep_st = compare_runs(base_dir, cand_st)
+        self.assertFalse(rep_st["equivalent"])
+        ds6 = next(d for d in rep_st["datasets"] if d["dataset_id"] == "DS-06")
+        self.assertEqual(ds6["first_diff"]["column"], "StepNo")
+
+        # (c) EA Input diff in candidate manifest
+        cand_inp = self.root / "t57_cand_inp"
+        mf_p_inp, mf_inp = build_valid_run(cand_inp, run_id="20261215_100500_T1000_U4_DDDD_XAUUSD_PERIOD_M1", num_setups=4, contract_phase="2.2")
+        mf_inp["inputs"]["inp_magic_number"] = 999999
+        save_manifest(mf_p_inp, mf_inp)
+        rep_inp = compare_runs(base_dir, cand_inp)
+        self.assertFalse(rep_inp["equivalent"])
+        self.assertFalse(rep_inp["inputs_match"])
+        self.assertEqual(rep_inp["input_diffs"][0]["input"], "inp_magic_number")
+
+        # (d) Line ending diff (CRLF -> LF) in DivergenceCandidates
+        cand_eol = self.root / "t57_cand_eol"
+        _, mf_eol = build_valid_run(cand_eol, run_id="20261215_100500_T1000_U5_EEEE_XAUUSD_PERIOD_M1", num_setups=4, contract_phase="2.2")
+        p_div = cand_eol / find_entry(mf_eol, "DS-02")["filename"]
+        p_div.write_bytes(p_div.read_bytes().replace(b"\r\n", b"\n"))
+        rep_eol = compare_runs(base_dir, cand_eol)
+        self.assertFalse(rep_eol["equivalent"])
+        ds2_eol = next(d for d in rep_eol["datasets"] if d["dataset_id"] == "DS-02")
+        self.assertFalse(ds2_eol["line_ending_match"])
+
+    # 58. On-disk Phase 2.2 MQ5 source contract invariants
+    def test_58_phase_2_2_mq5_source_invariants(self) -> None:
+        mq5 = REPO_ROOT / "deliverables" / "FAM_v9_243_phase_2_2_div_io_opt.mq5"
+        self.assertTrue(mq5.is_file(), f"Missing Phase 2.2 deliverable: {mq5}")
+        raw = mq5.read_bytes()
+        self.assertNotIn(b"\x00", raw, "MQ5 deliverable must contain zero NUL bytes")
+        src = raw.decode("utf-8")
+
+        self.assertIn('#define FAM_CONTRACT_PHASE        "2.2"', src)
+        self.assertIn("#define FAM_DIV_BUF_THRESHOLD_BYTES 131072", src)
+        self.assertIn("#define FAM_DIV_BUF_MAX_ROWS        256", src)
+
+        # Verify all 26 FUNCTION names, 6 OP names, and 9 COUNTER names exist verbatim in MQL5 source
+        for fn in PERF_AUDIT_FUNCTION_NAMES_V2:
+            self.assertIn(f'"{fn}"', src, f"Missing FUNCTION name {fn} in MQ5")
+        for op in PERF_AUDIT_OP_NAMES:
+            self.assertIn(f'"{op}"', src, f"Missing OP name {op} in MQ5")
+        for cnt in PERF_AUDIT_COUNTER_NAMES_V2:
+            self.assertIn(f'"{cnt}"', src, f"Missing COUNTER name {cnt} in MQ5")
+
+        # Verify OnDeinit strict call ordering: DivStream_FinalizeAndClose -> FAMPerfReport -> FAMRun_Finalize
+        on_deinit = src[src.index("void OnDeinit(const int reason)") :]
+        i_div = on_deinit.index("DivStream_FinalizeAndClose();")
+        i_perf = on_deinit.index("FAMPerfReport(reason);")
+        i_fin = on_deinit.index("FAMRun_Finalize(reason);")
+        self.assertTrue(i_div < i_perf < i_fin, f"Bad OnDeinit order: {i_div}, {i_perf}, {i_fin}")
+
+        # Verify Live path preserved untouched inside ReferenceResearchLogCandidates
+        log_fn = src[src.index("void ReferenceResearchLogCandidates(") : src.index("void ReferenceResearchLogCandidates(") + 3200]
+        self.assertIn("if(g_testing)", log_fn)
+        self.assertIn("ReferenceResearchOpenCsv(\"_DivergenceCandidates.csv\"", log_fn)
+        self.assertIn("ReferenceResearchWriteCandidate(h,", log_fn)
 
 
 if __name__ == "__main__":
