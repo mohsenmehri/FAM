@@ -852,6 +852,20 @@ def _validate_rx_labels_v3_row(
                     _record_capped_err(errs, f"RX_Labels row#{row_no}: Hit{tgt}=1 without valid positive {tgt}TouchPrice={t_px!r}")
                 if tok not in path_tokens:
                     _record_capped_err(errs, f"RX_Labels row#{row_no}: Hit{tgt}=1 missing {tok} in chronological EventPath={epath!r}")
+                if is_v3_2 and tgt in ("TP2", "TP3", "TP4", "TP5"):
+                    step_k = int(tgt[2:])
+                    reached_k = row[col_idx[f"ReachedStep{step_k}"]].strip() == "1"
+                    step_k_t = row[col_idx[f"Step{step_k}Time"]].strip()
+                    if not reached_k or not step_k_t:
+                        _record_capped_err(
+                            errs,
+                            f"RX_Labels row#{row_no}: Hit{tgt}=1 before Step{step_k} opened (ReachedStep{step_k}={row[col_idx[f'ReachedStep{step_k}']].strip()!r}, Step{step_k}Time={step_k_t!r}) — false pre-step basket TP touch",
+                        )
+                    elif t_ts and t_ts < step_k_t:
+                        _record_capped_err(
+                            errs,
+                            f"RX_Labels row#{row_no}: {tgt}Time({t_ts}) < Step{step_k}Time({step_k_t}) — false pre-step basket TP touch",
+                        )
             else:
                 if t_ts != "" or t_px != "":
                     _record_capped_err(errs, f"RX_Labels row#{row_no}: Hit{tgt}=0 but {tgt}Time={t_ts!r}/{tgt}TouchPrice={t_px!r} non-empty")

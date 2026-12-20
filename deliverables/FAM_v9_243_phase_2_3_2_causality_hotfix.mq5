@@ -12449,7 +12449,6 @@ bool MEStream_EnsureOpen()
       return false;
    g_fam_me_open_attempted = true;
    string fn = "MarketEdge_" + inp_market_edge_version + "_" + _Symbol + ".csv";
-   g_fam_st_me.Reset();
    g_fam_st_me.filename = fn;
    if(!FAMRun_StorageAllowed())
    {
@@ -12523,6 +12522,7 @@ bool MEStream_EnsureOpen()
 }
 bool MEStream_AppendRecord(const SMarketEdgeRecord &rec)
 {
+   bool open_ok = MEStream_EnsureOpen();
    g_fam_me_rows_generated++;
    g_fam_st_me.rows_attempted++;
    if(rec.is_censored) g_fam_me_cands_censored++;
@@ -12530,7 +12530,7 @@ bool MEStream_AppendRecord(const SMarketEdgeRecord &rec)
    if(rec.was_executed) g_fam_me_cands_executed++;
    else                 g_fam_me_cands_rejected++;
 
-   if(!MEStream_EnsureOpen())
+   if(!open_ok)
    {
       g_fam_me_rows_failed++;
       g_fam_st_me.rows_failed++;
@@ -15646,9 +15646,9 @@ struct SRXStep1Snapshot
    double wpr[TF_COUNT];
    int mtf_ema200_align,mtf_di_align,mtf_valid_count;
    bool finalized, censored, external_close, hit_tp1,hit_tp2,hit_tp3,hit_tp4,hit_tp5,hit_ema200;
-   bool ema200_at_entry_armed, hit_ema200_at_entry, hit_ema200_dynamic;
+   bool ema200_at_entry_armed, hit_ema200_at_entry, hit_ema200_dynamic, last_active_tp_is_ema200_dynamic;
    int max_step; datetime step_time[5],tp1_time,tp2_time,tp3_time,tp4_time,tp5_time,ema200_time,ema200_at_entry_time,ema200_dynamic_time,close_time;
-   double tp1_touch_price,tp2_touch_price,tp3_touch_price,tp4_touch_price,tp5_touch_price,ema200_touch_price,ema200_at_entry_price,ema200_dynamic_price,close_price;
+   double tp1_touch_price,tp2_touch_price,tp3_touch_price,tp4_touch_price,tp5_touch_price,ema200_touch_price,ema200_at_entry_price,ema200_dynamic_price,last_active_ema200_target,close_price;
    string final_event,event_path,rx_chron_path,censor_reason,close_reason_status,touch_price_source,ema200_at_entry_source,ema200_dynamic_source;
    double final_profit,mfe_money,mae_money,max_dd_money,max_dd_pct;
    // ========================================================================
@@ -15713,9 +15713,9 @@ struct SRXStep1Snapshot
       price_div_strength=rsi_div_strength=div_price_slope=div_rsi_slope=divergence_angle=0.0;
       confirmation_after_p3=rsi_reclaim_after_p3=false; mtf_ema200_align=mtf_di_align=mtf_valid_count=0;
       finalized=censored=external_close=hit_tp1=hit_tp2=hit_tp3=hit_tp4=hit_tp5=hit_ema200=false; max_step=0;
-      ema200_at_entry_armed=hit_ema200_at_entry=hit_ema200_dynamic=false;
+      ema200_at_entry_armed=hit_ema200_at_entry=hit_ema200_dynamic=last_active_tp_is_ema200_dynamic=false;
       tp1_time=tp2_time=tp3_time=tp4_time=tp5_time=ema200_time=ema200_at_entry_time=ema200_dynamic_time=close_time=0;
-      tp1_touch_price=tp2_touch_price=tp3_touch_price=tp4_touch_price=tp5_touch_price=ema200_touch_price=ema200_at_entry_price=ema200_dynamic_price=close_price=0.0;
+      tp1_touch_price=tp2_touch_price=tp3_touch_price=tp4_touch_price=tp5_touch_price=ema200_touch_price=ema200_at_entry_price=ema200_dynamic_price=last_active_ema200_target=close_price=0.0;
       final_event=event_path=rx_chron_path=censor_reason=close_reason_status=touch_price_source=ema200_at_entry_source=ema200_dynamic_source="";
       final_profit=mfe_money=mae_money=max_dd_money=max_dd_pct=0.0;
       ArrayInitialize(step_level,0.0); ArrayInitialize(be_level,0.0); ArrayInitialize(tp,0.0); ArrayInitialize(step_time,0);
@@ -16144,11 +16144,11 @@ void RX_RecordFirstTouch(const int setup_idx,const string target,const double pr
    if(touch_time<=0 || price<=0.0 || !MathIsValidNumber(price)) return;
    int ri=RX_FindBySetupSlot(setup_idx); if(ri<0) return;
    string ev_tok = target + "_TOUCH";
-   if(target=="TP1")      { if(g_rx_rows[ri].hit_tp1) return; g_rx_rows[ri].hit_tp1=true; g_rx_rows[ri].tp1_time=touch_time; g_rx_rows[ri].tp1_touch_price=price; }
-   else if(target=="TP2") { if(g_rx_rows[ri].hit_tp2) return; g_rx_rows[ri].hit_tp2=true; g_rx_rows[ri].tp2_time=touch_time; g_rx_rows[ri].tp2_touch_price=price; }
-   else if(target=="TP3") { if(g_rx_rows[ri].hit_tp3) return; g_rx_rows[ri].hit_tp3=true; g_rx_rows[ri].tp3_time=touch_time; g_rx_rows[ri].tp3_touch_price=price; }
-   else if(target=="TP4") { if(g_rx_rows[ri].hit_tp4) return; g_rx_rows[ri].hit_tp4=true; g_rx_rows[ri].tp4_time=touch_time; g_rx_rows[ri].tp4_touch_price=price; }
-   else if(target=="TP5") { if(g_rx_rows[ri].hit_tp5) return; g_rx_rows[ri].hit_tp5=true; g_rx_rows[ri].tp5_time=touch_time; g_rx_rows[ri].tp5_touch_price=price; }
+   if(target=="TP1")      { if(g_rx_rows[ri].hit_tp1 || touch_time<g_rx_rows[ri].fill_time) return; g_rx_rows[ri].hit_tp1=true; g_rx_rows[ri].tp1_time=touch_time; g_rx_rows[ri].tp1_touch_price=price; }
+   else if(target=="TP2") { if(g_rx_rows[ri].hit_tp2 || g_setups[setup_idx].max_step_reached<2 || g_rx_rows[ri].step_time[1]<=0 || touch_time<g_rx_rows[ri].step_time[1]) return; g_rx_rows[ri].hit_tp2=true; g_rx_rows[ri].tp2_time=touch_time; g_rx_rows[ri].tp2_touch_price=price; }
+   else if(target=="TP3") { if(g_rx_rows[ri].hit_tp3 || g_setups[setup_idx].max_step_reached<3 || g_rx_rows[ri].step_time[2]<=0 || touch_time<g_rx_rows[ri].step_time[2]) return; g_rx_rows[ri].hit_tp3=true; g_rx_rows[ri].tp3_time=touch_time; g_rx_rows[ri].tp3_touch_price=price; }
+   else if(target=="TP4") { if(g_rx_rows[ri].hit_tp4 || g_setups[setup_idx].max_step_reached<4 || g_rx_rows[ri].step_time[3]<=0 || touch_time<g_rx_rows[ri].step_time[3]) return; g_rx_rows[ri].hit_tp4=true; g_rx_rows[ri].tp4_time=touch_time; g_rx_rows[ri].tp4_touch_price=price; }
+   else if(target=="TP5") { if(g_rx_rows[ri].hit_tp5 || g_setups[setup_idx].max_step_reached<5 || g_rx_rows[ri].step_time[4]<=0 || touch_time<g_rx_rows[ri].step_time[4]) return; g_rx_rows[ri].hit_tp5=true; g_rx_rows[ri].tp5_time=touch_time; g_rx_rows[ri].tp5_touch_price=price; }
    else if(target=="EMA200_AT_ENTRY")
    {
       if(!g_rx_rows[ri].ema200_at_entry_armed || g_rx_rows[ri].hit_ema200_at_entry) return;
@@ -16177,6 +16177,15 @@ void RX_RecordFirstTouch(const int setup_idx,const string target,const double pr
    RX_AppendChronToken(ri, ev_tok);
    RX_Event(g_setups[setup_idx].setup_id,ev_tok,g_setups[setup_idx].current_step,price,touch_src,0,touch_time);
 }
+void RX_ObserveActiveTarget(const int setup_idx, const double active_tp, const bool is_ema200_dynamic)
+{
+   if(setup_idx < 0 || setup_idx >= g_setup_cnt) return;
+   int ri = RX_FindBySetupSlot(setup_idx);
+   if(ri < 0 || g_rx_rows[ri].finalized) return;
+   bool armed = (is_ema200_dynamic && active_tp > 0.0 && MathIsValidNumber(active_tp));
+   g_rx_rows[ri].last_active_tp_is_ema200_dynamic = armed;
+   g_rx_rows[ri].last_active_ema200_target = (armed ? active_tp : 0.0);
+}
 void RX_TrackTargetTouchesOnTick()
 {
    CFAMPerfScope fam_perf_scope(FAM_PF_RX_TOUCH, true);
@@ -16191,15 +16200,16 @@ void RX_TrackTargetTouchesOnTick()
       bool is_buy = g_rx_rows[ri].is_buy;
       double px = (is_buy ? q.bid : q.ask);
       string tsrc = (is_buy ? "TICK_BID" : "TICK_ASK");
+      int ms = g_setups[idx].max_step_reached;
       if(!g_rx_rows[ri].hit_tp1 && g_rx_rows[ri].tp[0] > 0.0 && (is_buy ? (px >= g_rx_rows[ri].tp[0]) : (px <= g_rx_rows[ri].tp[0])))
          RX_RecordFirstTouch(idx, "TP1", px, q.time, tsrc);
-      if(!g_rx_rows[ri].hit_tp2 && g_rx_rows[ri].tp[1] > 0.0 && (is_buy ? (px >= g_rx_rows[ri].tp[1]) : (px <= g_rx_rows[ri].tp[1])))
+      if(ms >= 2 && g_rx_rows[ri].step_time[1] > 0 && !g_rx_rows[ri].hit_tp2 && g_rx_rows[ri].tp[1] > 0.0 && (is_buy ? (px >= g_rx_rows[ri].tp[1]) : (px <= g_rx_rows[ri].tp[1])))
          RX_RecordFirstTouch(idx, "TP2", px, q.time, tsrc);
-      if(!g_rx_rows[ri].hit_tp3 && g_rx_rows[ri].tp[2] > 0.0 && (is_buy ? (px >= g_rx_rows[ri].tp[2]) : (px <= g_rx_rows[ri].tp[2])))
+      if(ms >= 3 && g_rx_rows[ri].step_time[2] > 0 && !g_rx_rows[ri].hit_tp3 && g_rx_rows[ri].tp[2] > 0.0 && (is_buy ? (px >= g_rx_rows[ri].tp[2]) : (px <= g_rx_rows[ri].tp[2])))
          RX_RecordFirstTouch(idx, "TP3", px, q.time, tsrc);
-      if(!g_rx_rows[ri].hit_tp4 && g_rx_rows[ri].tp[3] > 0.0 && (is_buy ? (px >= g_rx_rows[ri].tp[3]) : (px <= g_rx_rows[ri].tp[3])))
+      if(ms >= 4 && g_rx_rows[ri].step_time[3] > 0 && !g_rx_rows[ri].hit_tp4 && g_rx_rows[ri].tp[3] > 0.0 && (is_buy ? (px >= g_rx_rows[ri].tp[3]) : (px <= g_rx_rows[ri].tp[3])))
          RX_RecordFirstTouch(idx, "TP4", px, q.time, tsrc);
-      if(!g_rx_rows[ri].hit_tp5 && g_rx_rows[ri].tp[4] > 0.0 && (is_buy ? (px >= g_rx_rows[ri].tp[4]) : (px <= g_rx_rows[ri].tp[4])))
+      if(ms >= 5 && g_rx_rows[ri].step_time[4] > 0 && !g_rx_rows[ri].hit_tp5 && g_rx_rows[ri].tp[4] > 0.0 && (is_buy ? (px >= g_rx_rows[ri].tp[4]) : (px <= g_rx_rows[ri].tp[4])))
          RX_RecordFirstTouch(idx, "TP5", px, q.time, tsrc);
       if(g_rx_rows[ri].ema200_at_entry_armed && !g_rx_rows[ri].hit_ema200_at_entry && g_rx_rows[ri].ema200_at_entry > 0.0 && (is_buy ? (px >= g_rx_rows[ri].ema200_at_entry) : (px <= g_rx_rows[ri].ema200_at_entry)))
          RX_RecordFirstTouch(idx, "EMA200_AT_ENTRY", px, q.time, tsrc);
@@ -16211,18 +16221,28 @@ void RX_CheckCloseDealTouches(const int setup_idx, const double deal_price, cons
    int ri = RX_FindBySetupSlot(setup_idx);
    if(ri < 0 || g_rx_rows[ri].finalized) return;
    bool is_buy = g_rx_rows[ri].is_buy;
+   int ms = g_setups[setup_idx].max_step_reached;
    if(!g_rx_rows[ri].hit_tp1 && g_rx_rows[ri].tp[0] > 0.0 && (is_buy ? (deal_price >= g_rx_rows[ri].tp[0]) : (deal_price <= g_rx_rows[ri].tp[0])))
       RX_RecordFirstTouch(setup_idx, "TP1", deal_price, deal_time, src);
-   if(!g_rx_rows[ri].hit_tp2 && g_rx_rows[ri].tp[1] > 0.0 && (is_buy ? (deal_price >= g_rx_rows[ri].tp[1]) : (deal_price <= g_rx_rows[ri].tp[1])))
+   if(ms >= 2 && g_rx_rows[ri].step_time[1] > 0 && !g_rx_rows[ri].hit_tp2 && g_rx_rows[ri].tp[1] > 0.0 && (is_buy ? (deal_price >= g_rx_rows[ri].tp[1]) : (deal_price <= g_rx_rows[ri].tp[1])))
       RX_RecordFirstTouch(setup_idx, "TP2", deal_price, deal_time, src);
-   if(!g_rx_rows[ri].hit_tp3 && g_rx_rows[ri].tp[2] > 0.0 && (is_buy ? (deal_price >= g_rx_rows[ri].tp[2]) : (deal_price <= g_rx_rows[ri].tp[2])))
+   if(ms >= 3 && g_rx_rows[ri].step_time[2] > 0 && !g_rx_rows[ri].hit_tp3 && g_rx_rows[ri].tp[2] > 0.0 && (is_buy ? (deal_price >= g_rx_rows[ri].tp[2]) : (deal_price <= g_rx_rows[ri].tp[2])))
       RX_RecordFirstTouch(setup_idx, "TP3", deal_price, deal_time, src);
-   if(!g_rx_rows[ri].hit_tp4 && g_rx_rows[ri].tp[3] > 0.0 && (is_buy ? (deal_price >= g_rx_rows[ri].tp[3]) : (deal_price <= g_rx_rows[ri].tp[3])))
+   if(ms >= 4 && g_rx_rows[ri].step_time[3] > 0 && !g_rx_rows[ri].hit_tp4 && g_rx_rows[ri].tp[3] > 0.0 && (is_buy ? (deal_price >= g_rx_rows[ri].tp[3]) : (deal_price <= g_rx_rows[ri].tp[3])))
       RX_RecordFirstTouch(setup_idx, "TP4", deal_price, deal_time, src);
-   if(!g_rx_rows[ri].hit_tp5 && g_rx_rows[ri].tp[4] > 0.0 && (is_buy ? (deal_price >= g_rx_rows[ri].tp[4]) : (deal_price <= g_rx_rows[ri].tp[4])))
+   if(ms >= 5 && g_rx_rows[ri].step_time[4] > 0 && !g_rx_rows[ri].hit_tp5 && g_rx_rows[ri].tp[4] > 0.0 && (is_buy ? (deal_price >= g_rx_rows[ri].tp[4]) : (deal_price <= g_rx_rows[ri].tp[4])))
       RX_RecordFirstTouch(setup_idx, "TP5", deal_price, deal_time, src);
    if(g_rx_rows[ri].ema200_at_entry_armed && !g_rx_rows[ri].hit_ema200_at_entry && g_rx_rows[ri].ema200_at_entry > 0.0 && (is_buy ? (deal_price >= g_rx_rows[ri].ema200_at_entry) : (deal_price <= g_rx_rows[ri].ema200_at_entry)))
       RX_RecordFirstTouch(setup_idx, "EMA200_AT_ENTRY", deal_price, deal_time, src);
+   if(src == "BROKER_TP_DEAL" && g_rx_rows[ri].last_active_tp_is_ema200_dynamic && g_rx_rows[ri].last_active_ema200_target > 0.0 && ms <= 2 && !g_rx_rows[ri].hit_ema200_dynamic)
+   {
+      double ema_tol = 2.0 * _Point;
+      bool dyn_hit = (is_buy ? (deal_price >= g_rx_rows[ri].last_active_ema200_target - ema_tol)
+                             : (deal_price <= g_rx_rows[ri].last_active_ema200_target + ema_tol));
+      if(dyn_hit)
+         RX_RecordFirstTouch(setup_idx, "EMA200_DYNAMIC", deal_price, deal_time,
+                             (is_buy ? "EMA200DynamicTarget_BROKER_TP_BID" : "EMA200DynamicTarget_BROKER_TP_ASK"));
+   }
 }
 void RX_RecordExitRequested(const int setup_idx,const string reason)
 {
@@ -48113,6 +48133,7 @@ void ManageReferenceSetup(const int idx)
    bool ready = have_avg && real_be_ok &&
       ReferenceActiveTarget(g_setups[idx].is_bullish, step, g_setups[idx].target_levels[step-1],
                             average, target, ema200_counter_target, real_be);
+   if(ready) RX_ObserveActiveTarget(idx, target, (ema200_counter_target > 0.0 && step <= 2));
    TVVisualUpdateLiveSetup(idx, average, target, ready);
    bool positions_ok = false, pending_ok = false;
    if(ready && ema200_counter_target > 0.0)

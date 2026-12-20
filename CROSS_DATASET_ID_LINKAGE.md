@@ -26,7 +26,7 @@
 | `DS-03` | `GannSignal` | 31 | 34 | 34 | **34** | *(unchanged from V3.1)* |
 | `DS-04` | `MarketEdge` | 303 | 396 | 446 | **447** | **`+1` (col #447):** `ConfirmationAvailableTime` (`ConfirmationTime + PeriodSeconds()`) completing the 6-timestamp causal chain (`P3Time <= ConfirmationTime < ConfirmationAvailableTime <= DetectorEvaluationTime <= SignalTimestamp <= ExecutionFillTime`) |
 | `DS-05a` | `RX_Features` | 463 | 465 | 467 | **467** | *(unchanged from V3.1: includes `EMA200AtEntry`, `CounterEMA200`, `TP1..TP5`)* |
-| `DS-05b` | `RX_Labels` | 33 | 35 | 48 | **56** | **`+8` (cols #49..56):** `HitEMA200AtEntry`, `EMA200AtEntryTouchTime`, `EMA200AtEntryTouchPrice`, `EMA200AtEntryTouchSource`, `HitEMA200DynamicTarget`, `EMA200DynamicTouchTime`, `EMA200DynamicTouchPrice`, `EMA200DynamicTouchSource` *(legacy `HitEMA200`/`EMA200Time`/`EMA200TouchPrice` strictly pinned to `AtEntry` — zero conflation with live dynamic EMA200 exit!)* |
+| `DS-05b` | `RX_Labels` | 33 | 35 | 48 | **56** | **`+8` (cols #49..56):** `HitEMA200AtEntry`, `EMA200AtEntryTouchTime`, `EMA200AtEntryTouchPrice`, `EMA200AtEntryTouchSource`, `HitEMA200DynamicTarget`, `EMA200DynamicTouchTime`, `EMA200DynamicTouchPrice`, `EMA200DynamicTouchSource` *(legacy `HitEMA200`/`EMA200Time`/`EMA200TouchPrice` strictly mirrors `HitEMA200DynamicTarget` — zero conflation with `AtEntry`!)* |
 | `DS-05c` | `RX_SetupLifecycleEvents` | 8 | 11 | 11 | **11** | *(same 11 cols; replaces ambiguous `EMA200_TOUCH` with distinct `EMA200_ENTRY_TOUCH` and `EMA200_DYNAMIC_TOUCH` lifecycle events)* |
 | `DS-06` | `PositionOpenDataset` | 483 | 485 | 485 | **485** | *(unchanged from V3.1)* |
 | `DS-07` | `StepPlacementResearch` | 76 | 79 | 79 | **79** | *(unchanged from V3.1)* |
@@ -63,10 +63,11 @@ In addition to all Phase 2.3 and Phase 2.3.1 referential integrity, first-touch,
    - `P3Time <= ConfirmationTime < ConfirmationAvailableTime <= DetectorEvaluationTime`
    - When `SignalID != ""`: **`SignalTimestamp >= DetectorEvaluationTime`** AND **`SignalTimestamp >= ConfirmationAvailableTime`** (rejects even a 1-minute `bar.time` leak with `ME_SIGNAL_BEFORE_DETECTOR_EVAL` / `ME_SIGNAL_BEFORE_CONFIRM_AVAIL`!).
    - When `WasExecuted == 1`: `ExecutionFillTime >= SignalTimestamp` (strictly `""` when `WasExecuted == 0`).
-2. **Independent Split EMA200 Tracks & False-First-Touch SQLite Guard (`DS-05a ↔ DS-05b ↔ DS-05c`):**
-   - `HitEMA200 == HitEMA200AtEntry`, `EMA200Time == EMA200AtEntryTouchTime`, `EMA200TouchPrice == EMA200AtEntryTouchPrice`.
+2. **Independent Split EMA200 Tracks, Step-Armed `TP2..TP5`, & False-First-Touch SQLite Guard (`DS-05a ↔ DS-05b ↔ DS-05c`):**
+   - `HitEMA200 == HitEMA200DynamicTarget`, `EMA200Time == EMA200DynamicTouchTime`, `EMA200TouchPrice == EMA200DynamicTouchPrice`.
    - `HitEMA200AtEntry == 1` requires `EMA200AtEntryTouchTime >= Step1FillTime`, positive `EMA200AtEntryTouchPrice`, valid source (`TICK_BID` / `TICK_ASK`), `EMA200_ENTRY_TOUCH` in `EventPath`, AND `DS-05a.CounterEMA200 == 1` (SQLite cross-join immediately rejects `CounterEMA200 == 0` with `EMA200_FALSE_FIRST_TOUCH_AT_ENTRY`!).
-   - `HitEMA200DynamicTarget == 1` requires non-empty `EMA200DynamicTouchTime`, positive `EMA200DynamicTouchPrice`, valid dynamic source (`EMA200DynamicTarget_BID` / `EMA200DynamicTarget_ASK`), and `EMA200_DYNAMIC_TOUCH` in `EventPath` — completely independent of `HitEMA200AtEntry`.
+   - `HitEMA200DynamicTarget == 1` requires non-empty `EMA200DynamicTouchTime`, positive `EMA200DynamicTouchPrice`, valid dynamic source (`EMA200DynamicTarget_BID/ASK` or `EMA200DynamicTarget_BROKER_TP_BID/ASK`), and `EMA200_DYNAMIC_TOUCH` in `EventPath` — completely independent of `HitEMA200AtEntry`.
+   - For `k ∈ {2..5}`, `HitTPk == 1` strictly requires `ReachedStepk == 1` AND `StepkTime != ""` AND `TPkTime >= StepkTime` (rejecting false instantaneous pre-step Martingale basket TP touches!).
    - Legacy ambiguous `"EMA200_TOUCH"` token is forbidden in `PHASE_2_3_2_STRICT`.
 
 ---

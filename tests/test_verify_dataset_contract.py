@@ -915,18 +915,19 @@ class TestFAMDatasetContractPhase212(unittest.TestCase):
         self.assertEqual(res.summary["run_completion_status"], "UNKNOWN_END_OF_RANGE_ZERO_TRADES")
         self.assertEqual(res.summary["joins"]["rx_features_setups"], 0)
 
-    # 25. Legacy test1 compatibility -> PASS
+    # 25. Legacy test1 compatibility (pinned to immutable commit 0eea828) -> PASS
     def test_25_legacy_test1_compatibility(self) -> None:
         legacy_dir = self.root / "legacy_test1"
         legacy_dir.mkdir()
+        legacy_ref = "0eea828"
         tree = subprocess.check_output(
-            ["git", "ls-tree", "-r", "--name-only", "origin/main", "test1"],
+            ["git", "ls-tree", "-r", "--name-only", legacy_ref, "test1"],
             cwd=REPO_ROOT,
             text=True,
         ).splitlines()
-        self.assertGreaterEqual(len(tree), 15, "origin/main:test1 must contain 15 artifacts")
+        self.assertGreaterEqual(len(tree), 15, f"{legacy_ref}:test1 must contain 15 artifacts")
         for rel in tree:
-            blob = subprocess.check_output(["git", "show", f"origin/main:{rel}"], cwd=REPO_ROOT)
+            blob = subprocess.check_output(["git", "show", f"{legacy_ref}:{rel}"], cwd=REPO_ROOT)
             (legacy_dir / Path(rel).name).write_bytes(blob)
         res = verify_legacy_run(legacy_dir)
         self.assertTrue(res.passed, f"Legacy test1 failed: {res.errors}")
@@ -1253,24 +1254,27 @@ class TestFAMDatasetContractPhase212(unittest.TestCase):
         save_manifest(mf_path, mf)
         self._assert_fails_with(rd, "ZERO_TRADES_STATUS_MISMATCH")
 
-    # 48. Real MT5 runs on origin/main (Files/ v2.2 & Files2/Files/ v2.1.2): ZERO skips, honest audit + 100% compat
+    # 48. Real MT5 runs in git history (0eea828 v2.1.2 & v2.2 + 88654dd v2.3.2): ZERO skips, honest audit + 100% trading equivalence
     def test_48_real_mt5_run_audit_honest_reporting(self) -> None:
+        v22_commit = "0eea828"
+        v232_commit = "88654dd"
         v22_rel = "Files/FAM_Runs/20140305_000000_T333865031_U537_A42298BB9_XAUUSD_PERIOD_M1"
         v212_rel = "Files2/Files/FAM_Runs/20140305_000000_T334220125_U510_A42298BB9_XAUUSD_PERIOD_M1"
+        v232_rel = "File/FAM_Runs/20140305_000000_T343300171_U539_A42298BB9_XAUUSD_PERIOD_M1"
 
-        def _extract_from_origin(rel_prefix: str, dst: Path) -> None:
+        def _extract_from_commit(commit_ref: str, rel_prefix: str, dst: Path) -> None:
             tree = subprocess.check_output(
-                ["git", "ls-tree", "-r", "--name-only", "origin/main", rel_prefix],
+                ["git", "ls-tree", "-r", "--name-only", commit_ref, rel_prefix],
                 cwd=REPO_ROOT,
                 text=True,
             ).splitlines()
-            self.assertTrue(tree, f"Real MT5 run {rel_prefix} MUST exist on origin/main (never skip!)")
+            self.assertTrue(tree, f"Real MT5 run {commit_ref}:{rel_prefix} MUST exist in git (never skip!)")
             dst.mkdir(parents=True, exist_ok=True)
             for rel in tree:
                 sub = Path(rel).relative_to(rel_prefix)
                 out_p = dst / sub
                 out_p.parent.mkdir(parents=True, exist_ok=True)
-                blob = subprocess.check_output(["git", "show", f"origin/main:{rel}"], cwd=REPO_ROOT)
+                blob = subprocess.check_output(["git", "show", f"{commit_ref}:{rel}"], cwd=REPO_ROOT)
                 out_p.write_bytes(blob)
 
         def _restore_windows_crlf(run_dir: Path) -> None:
@@ -1289,8 +1293,10 @@ class TestFAMDatasetContractPhase212(unittest.TestCase):
 
         rd_v212 = self.root / "real_origin_v212"
         rd_v22 = self.root / "real_origin_v22"
-        _extract_from_origin(v212_rel, rd_v212)
-        _extract_from_origin(v22_rel, rd_v22)
+        rd_v232 = self.root / "real_origin_v232"
+        _extract_from_commit(v22_commit, v212_rel, rd_v212)
+        _extract_from_commit(v22_commit, v22_rel, rd_v22)
+        _extract_from_commit(v232_commit, v232_rel, rd_v232)
 
         # 1) Raw git-LF checkout must honestly flag FILE_SIZE_MISMATCH (never hide!) with zero false positives
         res_raw = verify_phase_2_1_run(rd_v212)
@@ -1303,13 +1309,14 @@ class TestFAMDatasetContractPhase212(unittest.TestCase):
         ):
             self.assertFalse(any(fp in e for e in res_raw.errors), f"False positive {fp}: {res_raw.errors}")
 
-        # 2) With Windows CRLF restored to match MT5 disk output, BOTH real runs pass strict contract verification
+        # 2) With Windows CRLF restored to match MT5 disk output, BOTH real v2.1.2 and v2.2 runs pass strict contract verification
         _restore_windows_crlf(rd_v212)
         _restore_windows_crlf(rd_v22)
+        _restore_windows_crlf(rd_v232)
         res_212 = verify_phase_2_1_run(rd_v212)
         res_22 = verify_phase_2_1_run(rd_v22)
-        self.assertTrue(res_212.passed, f"Real origin/main v2.1.2 run failed: {res_212.errors}")
-        self.assertTrue(res_22.passed, f"Real origin/main v2.2 run failed: {res_22.errors}")
+        self.assertTrue(res_212.passed, f"Real v2.1.2 run failed: {res_212.errors}")
+        self.assertTrue(res_22.passed, f"Real v2.2 run failed: {res_22.errors}")
         self.assertEqual(res_212.mode, "PHASE_2_1_2_STRICT")
         self.assertEqual(res_22.mode, "PHASE_2_2_STRICT")
         for r in (res_212, res_22):
@@ -1321,9 +1328,21 @@ class TestFAMDatasetContractPhase212(unittest.TestCase):
 
         # 3) Real v2.1.2 vs v2.2 A/B comparison proves 100% equivalence on all 13 datasets
         rep = compare_runs(rd_v212, rd_v22, verify_contracts=True)
-        self.assertTrue(rep["equivalent"], f"Real origin/main A/B diff: {rep['domain_summary']['diffs']}")
+        self.assertTrue(rep["equivalent"], f"Real v2.1.2 vs v2.2 A/B diff: {rep['domain_summary']['diffs']}")
         self.assertEqual(rep["domain_summary"]["baseline"]["divergence_candidates"]["rows"], 19269)
         self.assertEqual(rep["domain_summary"]["candidate"]["divergence_candidates"]["rows"], 19269)
+
+        # 4) Real MT5 Phase 2.3.2 run (88654dd): honestly catches pre-hotfix off-by-1 & pre-step TP2..5 bugs,
+        #    while proving 100% canonical A/B trading equivalence vs real v2.2 across all 13 datasets (0 domain diffs)!
+        res_232_real = verify_phase_2_1_run(rd_v232)
+        self.assertFalse(res_232_real.passed)
+        self.assertTrue(any("ROW_LOSS_MARKET_EDGE:19269/19268" in e for e in res_232_real.errors), res_232_real.errors)
+        self.assertTrue(any("false pre-step basket TP touch" in e for e in res_232_real.errors), res_232_real.errors)
+        rep_232 = compare_runs(rd_v22, rd_v232, verify_contracts=False)
+        self.assertTrue(rep_232["equivalent"], f"Real v2.2 vs v2.3.2 trading diff: {rep_232['domain_summary']['diffs']}")
+        self.assertEqual(rep_232["domain_summary"]["diffs"], [])
+        self.assertNotIn("100%", rep_232["verdict"])
+        self.assertTrue(rep_232["not_comparable_summary"]["has_not_comparable"])
 
     # =====================================================================
     # Phase 2.2 Automated Test Suite (Tests 49..58 — All 48 legacy tests kept!)
@@ -4615,6 +4634,26 @@ class TestFAMDatasetContractPhase212(unittest.TestCase):
         self.assertFalse(res_e.passed)
         self.assertTrue(any("EMA200_TOUCH" in e for e in res_e.errors), res_e.errors)
 
+        # Negative F: False pre-step basket TP touch (Setup 1 has MaxStep=1, ReachedStep3=0, falsely setting HitTP3=1 -> MUST FAIL!)
+        def _false_pre_step_tp3(cols, idx):
+            cols[idx["HitTP3"]] = "1"
+            cols[idx["TP3Time"]] = "2014.03.05 00:06:01"
+            cols[idx["TP3TouchPrice"]] = "1340.30"
+            cols[idx["EventPath"]] = cols[idx["EventPath"]].replace("STEP1_OPEN->", "STEP1_OPEN->TP3_TOUCH->", 1)
+        res_f = write_lbl_and_verify(1, _false_pre_step_tp3)
+        self.assertFalse(res_f.passed, "HitTP3=1 when ReachedStep3=0 MUST FAIL as false pre-step basket TP touch!")
+        self.assertTrue(any("false pre-step basket TP touch" in e for e in res_f.errors), res_f.errors)
+
+        # Negative G: TP2Time < Step2Time on Setup 2 (MaxStep=3, Step2Time=00:08:00, setting TP2Time=00:07:00 -> MUST FAIL!)
+        def _pre_step2_tp2_time(cols, idx):
+            cols[idx["HitTP2"]] = "1"
+            cols[idx["TP2Time"]] = "2014.03.05 00:07:00"
+            cols[idx["TP2TouchPrice"]] = "1341.50"
+            cols[idx["EventPath"]] = cols[idx["EventPath"]].replace("STEP1_OPEN->", "STEP1_OPEN->TP2_TOUCH->", 1)
+        res_g = write_lbl_and_verify(2, _pre_step2_tp2_time)
+        self.assertFalse(res_g.passed, "TP2Time < Step2Time MUST FAIL as false pre-step basket TP touch!")
+        self.assertTrue(any("false pre-step basket TP touch" in e for e in res_g.errors), res_g.errors)
+
     # 78. P2 Dedicated Tests: Honest Cross-Phase Comparator (strict valid exits + explicit NOT_COMPARABLE + never claim 100%)
     def test_78_phase_2_3_2_p2_honest_cross_phase_comparator_not_comparable_and_strict_valid_exits(self) -> None:
         base_22_dir = self.root / "t78_base_22"
@@ -4847,13 +4886,32 @@ class TestFAMDatasetContractPhase212(unittest.TestCase):
         self.assertNotIn("signal_ts > 0 ? signal_ts : bar_time", ann_body)
         self.assertIn("void ME_AttachExecutionFill(", src232)
 
-        # P1 MQ5 invariants: separate EMA200_AT_ENTRY (strictly armed-guarded) vs EMA200_DYNAMIC, ZERO legacy "EMA200" callers
+        # P1 MQ5 invariants: separate EMA200_AT_ENTRY (strictly armed-guarded) vs EMA200_DYNAMIC (both EA & broker TP),
+        # step-armed TP2..TP5, ZERO legacy "EMA200" callers, and MEStream_AppendRecord open-before-increment fix
         self.assertIn("r.ema200_at_entry_armed=", src232)
         self.assertIn('RX_RecordFirstTouch(idx, "EMA200_AT_ENTRY"', src232)
         self.assertIn('RX_RecordFirstTouch(setup_idx, "EMA200_AT_ENTRY"', src232)
         self.assertIn('RX_RecordFirstTouch(idx, "EMA200_DYNAMIC"', src232)
+        self.assertIn('RX_RecordFirstTouch(setup_idx, "EMA200_DYNAMIC"', src232)
+        self.assertIn("void RX_ObserveActiveTarget(", src232)
+        self.assertIn("EMA200DynamicTarget_BROKER_TP_BID", src232)
+        self.assertIn("EMA200DynamicTarget_BROKER_TP_ASK", src232)
+        self.assertIn("g_setups[setup_idx].max_step_reached<2 || g_rx_rows[ri].step_time[1]<=0", src232)
+        self.assertIn("ms >= 2 && g_rx_rows[ri].step_time[1] > 0 && !g_rx_rows[ri].hit_tp2", src232)
         self.assertNotIn('RX_RecordFirstTouch(idx, "EMA200",', src232)
         self.assertNotIn('RX_RecordFirstTouch(setup_idx, "EMA200",', src232)
+
+        # Real-MT5 regression guard: MEStream_EnsureOpen MUST NOT reset g_fam_st_me (caused ROW_LOSS_MARKET_EDGE:19269/19268!)
+        me_open_start = src232.index("bool MEStream_EnsureOpen()")
+        me_app_start = src232.index("bool MEStream_AppendRecord(")
+        me_open_body = src232[me_open_start:me_app_start]
+        me_app_body = src232[me_app_start : me_app_start + 700]
+        self.assertNotIn("g_fam_st_me.Reset()", me_open_body)
+        self.assertLess(
+            me_app_body.index("MEStream_EnsureOpen()"),
+            me_app_body.index("g_fam_st_me.rows_attempted++"),
+            "MEStream_AppendRecord MUST open stream BEFORE incrementing g_fam_st_me.rows_attempted!",
+        )
 
         # P3: Reconstruct exact 7adff72 and prove 260 input lines + all 22 core trading functions are 100% BYTE-IDENTICAL!
         tmp_p = self.root / "p232_audit"
