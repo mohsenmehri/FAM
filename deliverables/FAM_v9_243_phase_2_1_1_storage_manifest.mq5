@@ -47604,8 +47604,8 @@ bool FAMRun_WriteManifestFile(const bool is_final, const int deinit_reason,
    ok = ok && FAMRun_WriteChecked(h, "  \"build_commit\": \"" + FAMRun_EscapeJson(FAM_BUILD_COMMIT) + "\",\n", bytes_written);
    ok = ok && FAMRun_WriteChecked(h, "  \"source_sha256\": \"UNKNOWN\",\n", bytes_written);
    ok = ok && FAMRun_WriteChecked(h, "  \"ex5_sha256\": \"UNKNOWN\",\n", bytes_written);
-   ok = ok && FAMRun_WriteChecked(h, "  \"compile_date\": \"" + FAMRun_EscapeJson(__DATE__) + "\",\n", bytes_written);
-   ok = ok && FAMRun_WriteChecked(h, "  \"compile_time\": \"" + FAMRun_EscapeJson(__TIME__) + "\",\n", bytes_written);
+   ok = ok && FAMRun_WriteChecked(h, "  \"compile_date\": \"" + TimeToString(__DATETIME__, TIME_DATE) + "\",\n", bytes_written);
+   ok = ok && FAMRun_WriteChecked(h, "  \"compile_time\": \"" + TimeToString(__DATETIME__, TIME_SECONDS) + "\",\n", bytes_written);
    ok = ok && FAMRun_WriteChecked(h, "  \"terminal_build\": " + IntegerToString((int)TerminalInfoInteger(TERMINAL_BUILD)) + ",\n", bytes_written);
    ok = ok && FAMRun_WriteChecked(h, "  \"mql_debug\": " + (MQLInfoInteger(MQL_DEBUG) ? "true" : "false") + ",\n", bytes_written);
    ok = ok && FAMRun_WriteChecked(h, "  \"symbol\": \"" + FAMRun_EscapeJson(_Symbol) + "\",\n", bytes_written);
