@@ -57,7 +57,11 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-from dataset_contract_schema import DATASET_CATALOG  # noqa: E402
+from dataset_contract_schema import (  # noqa: E402
+    CSV_COLUMN_V3_EXTENSIONS,
+    DATASET_CATALOG,
+    is_phase_2_3 as schema_is_phase_2_3,
+)
 from verify_dataset_contract import verify_phase_2_1_run  # noqa: E402
 
 # Explicitly authorized run-identity metadata columns normalized ONLY for Canonical SHA256
@@ -249,12 +253,26 @@ class DatasetComparison:
     notes: List[str] = field(default_factory=list)
 
 
+PHASE_2_3_RX_LABEL_FIX_COLS: Tuple[str, ...] = (
+    "HitTP1",
+    "HitTP2",
+    "HitTP3",
+    "TP1Time",
+    "TP2Time",
+    "TP3Time",
+    "CloseTime",
+    "EventPath",
+    "IsExternalClose",
+)
+
+
 def compare_csv_pair(
     ds_id: str,
     base_path: Optional[Path],
     cand_path: Optional[Path],
     base_run_id: str,
     cand_run_id: str,
+    cross_phase_23: bool = False,
 ) -> DatasetComparison:
     cat = DATASET_CATALOG[ds_id]
     comp = DatasetComparison(
@@ -315,12 +333,38 @@ def compare_csv_pair(
                 f"Line endings differ: baseline={comp.line_ending_baseline} candidate={comp.line_ending_candidate}"
             )
 
+        if cross_phase_23 and ds_id in ("DS-04", "DS-05c"):
+            comp.rows_baseline = sum(1 for _ in rdr_b)
+            comp.rows_candidate = sum(1 for _ in rdr_c)
+            comp.header_match = (hdr_b == hdr_c)
+            comp.status = "INTENTIONAL_PHASE_2_3_UPGRADE"
+            comp.notes.append(
+                f"Intentional Phase 2.3 research upgrade ({ds_id}: baseline_rows={comp.rows_baseline}, candidate_rows={comp.rows_candidate})"
+            )
+            return comp
+
+        # Cross-phase 2.2 -> 2.3 additive ID suffix projection:
+        # Compare all baseline columns cell-by-cell while verifying candidate only appended exact V3 columns.
+        expected_v3_ext = CSV_COLUMN_V3_EXTENSIONS.get(ds_id, ()) if cross_phase_23 else ()
+        proj_b_idx: Optional[Tuple[int, ...]] = None
+        proj_c_idx: Optional[Tuple[int, ...]] = None
+        proj_hdr: Tuple[str, ...] = hdr_b
+        if cross_phase_23 and expected_v3_ext and hdr_c == hdr_b + expected_v3_ext:
+            skip_cols = set(PHASE_2_3_RX_LABEL_FIX_COLS) if ds_id == "DS-05b" else set()
+            proj_b_idx = tuple(i for i, c in enumerate(hdr_b) if c not in skip_cols)
+            proj_c_idx = tuple(i for i, c in enumerate(hdr_b) if c not in skip_cols)
+            proj_hdr = tuple(hdr_b[i] for i in proj_b_idx)
+            comp.notes.append(
+                f"Cross-phase 2.3 projection: verified exact +{len(expected_v3_ext)} additive columns"
+                + (f" and ignored {len(skip_cols)} intentional RX label fix columns" if skip_cols else "")
+            )
+
         hb = hashlib.sha256()
         hc = hashlib.sha256()
-        _hash_canonical_record(hb, hdr_b)
-        _hash_canonical_record(hc, hdr_c)
+        _hash_canonical_record(hb, proj_hdr if proj_b_idx is not None else hdr_b)
+        _hash_canonical_record(hc, proj_hdr if proj_c_idx is not None else hdr_c)
 
-        if hdr_b != hdr_c:
+        if proj_b_idx is None and hdr_b != hdr_c:
             comp.header_match = False
             for idx, (cb, cc) in enumerate(itertools.zip_longest(hdr_b, hdr_c, fillvalue="<MISSING_COL>")):
                 if cb != cc:
@@ -341,6 +385,8 @@ def compare_csv_pair(
             if rb is not None:
                 comp.rows_baseline += 1
                 nb, err_b = _canonicalize_row(rb, hdr_b, norm_idx_b, base_tok, placeholder)
+                if proj_b_idx is not None:
+                    nb = [nb[i] if i < len(nb) else "" for i in proj_b_idx]
                 _hash_canonical_record(hb, nb)
                 if err_b and comp.first_diff is None:
                     comp.first_diff = {
@@ -357,6 +403,8 @@ def compare_csv_pair(
             if rc is not None:
                 comp.rows_candidate += 1
                 nc, err_c = _canonicalize_row(rc, hdr_c, norm_idx_c, cand_tok, placeholder)
+                if proj_c_idx is not None:
+                    nc = [nc[i] if i < len(nc) else "" for i in proj_c_idx]
                 _hash_canonical_record(hc, nc)
                 if err_c and comp.first_diff is None:
                     comp.first_diff = {
@@ -385,13 +433,14 @@ def compare_csv_pair(
             if nb != nc:
                 comp.differing_rows += 1
                 row_diffs = 0
+                hdr_for_diff = proj_hdr if proj_b_idx is not None else hdr_b
                 for col_i, (vb, vc) in enumerate(itertools.zip_longest(nb, nc, fillvalue="<MISSING_CELL>")):
                     if vb != vc:
                         row_diffs += 1
                         if comp.first_diff is None:
                             col_name = (
-                                hdr_b[col_i]
-                                if col_i < len(hdr_b)
+                                hdr_for_diff[col_i]
+                                if col_i < len(hdr_for_diff)
                                 else (hdr_c[col_i] if col_i < len(hdr_c) else f"col[{col_i}]")
                             )
                             comp.first_diff = {
@@ -670,6 +719,23 @@ def compare_inputs(base_mf: Dict[str, Any], cand_mf: Dict[str, Any]) -> Tuple[bo
     return (len(diffs) == 0), diffs
 
 
+COMPARABLE_TEST_CONDITION_KEYS: Tuple[str, ...] = (
+    "symbol",
+    "timeframe",
+    "digits",
+    "point",
+    "first_processed_bar",
+    "last_processed_bar",
+    "bars_processed",
+    "initial_deposit",
+    "account_currency",
+    "tester_mode",
+    "is_tester",
+    "is_visual",
+    "is_optimization",
+)
+
+
 def compare_runs(
     baseline_dir: Path,
     candidate_dir: Path,
@@ -685,9 +751,11 @@ def compare_runs(
 
     inputs_match, input_diffs = compare_inputs(mf_b, mf_c)
     meta_diffs: List[str] = []
-    for k in ("symbol", "timeframe", "is_tester"):
-        if mf_b.get(k) != mf_c.get(k):
-            meta_diffs.append(f"{k}: baseline={mf_b.get(k)!r} != candidate={mf_c.get(k)!r}")
+    for k in COMPARABLE_TEST_CONDITION_KEYS:
+        vb = mf_b.get(k)
+        vc = mf_c.get(k)
+        if vb != vc:
+            meta_diffs.append(f"{k}: baseline={vb!r} != candidate={vc!r}")
 
     contract_reports: Dict[str, Any] = {}
     if verify_contracts:
@@ -705,30 +773,43 @@ def compare_runs(
         p = run_dir / ent["filename"]
         return p if p.is_file() else None
 
+    cross_phase_23 = (
+        not schema_is_phase_2_3(str(mf_b.get("contract_phase") or ""))
+        and schema_is_phase_2_3(str(mf_c.get("contract_phase") or ""))
+    )
+
     dataset_results: List[DatasetComparison] = []
     for ds_id in EQUIVALENCE_CSV_DATASETS:
         pb = _resolve_existing(baseline_dir, files_b, ds_id)
         pc = _resolve_existing(candidate_dir, files_c, ds_id)
-        dataset_results.append(compare_csv_pair(ds_id, pb, pc, run_id_b, run_id_c))
+        dataset_results.append(compare_csv_pair(ds_id, pb, pc, run_id_b, run_id_c, cross_phase_23=cross_phase_23))
 
     dom_b = extract_domain_summary(baseline_dir, mf_b, files_b)
     dom_c = extract_domain_summary(candidate_dir, mf_c, files_c)
 
     domain_diffs: List[Dict[str, Any]] = []
     for section in ("divergence_candidates", "gann_signals", "trade_summary_manifest", "setups"):
-        if dom_b[section] != dom_c[section]:
+        vb = dom_b[section]
+        vc = dom_c[section]
+        if cross_phase_23 and section == "setups":
+            # Exclude RX EventPath/CloseTime/LifecycleEvents intentional Phase 2.3 label fixes from cross-phase diff;
+            # keep count, outcomes, total_final_profit, step_counts, and step_sequence_sha256 strictly equal!
+            vb = {k: v for k, v in vb.items() if k not in ("per_setup_pnl_sha256", "lifecycle_events_count", "lifecycle_event_counts", "lifecycle_sequence_sha256")}
+            vc = {k: v for k, v in vc.items() if k not in ("per_setup_pnl_sha256", "lifecycle_events_count", "lifecycle_event_counts", "lifecycle_sequence_sha256")}
+        if vb != vc:
             domain_diffs.append(
                 {
                     "section": section,
-                    "baseline": dom_b[section],
-                    "candidate": dom_c[section],
+                    "baseline": vb,
+                    "candidate": vc,
                 }
             )
 
     perf_b = load_perf_audit(baseline_dir, files_b)
     perf_c = load_perf_audit(candidate_dir, files_c)
 
-    all_datasets_ok = all(r.status in ("MATCH", "BOTH_ABSENT") for r in dataset_results)
+    ok_statuses = ("MATCH", "BOTH_ABSENT", "INTENTIONAL_PHASE_2_3_UPGRADE") if cross_phase_23 else ("MATCH", "BOTH_ABSENT")
+    all_datasets_ok = all(r.status in ok_statuses for r in dataset_results)
     contracts_ok = (
         True
         if not verify_contracts
@@ -738,6 +819,7 @@ def compare_runs(
 
     return {
         "equivalent": equivalent,
+        "cross_phase_2_3_mode": cross_phase_23,
         "baseline": {
             "dir": str(baseline_dir),
             "manifest": mf_b_path.name,
@@ -768,6 +850,7 @@ def compare_runs(
             "baseline": perf_b,
             "candidate": perf_c,
             "candidate_div_stream_metrics": mf_c.get("div_stream_metrics"),
+            "candidate_me_stream_metrics": mf_c.get("me_stream_metrics"),
         },
     }
 

@@ -47,14 +47,21 @@ import zlib
 from dataset_contract_schema import (  # noqa: E402
     CSV_COLUMN_SCHEMAS,
     DATASET_CATALOG,
+    MARKET_EDGE_HORIZONS_MIN,
     PERF_AUDIT_COUNTER_NAMES_V2,
+    PERF_AUDIT_COUNTER_NAMES_V3,
     PERF_AUDIT_COUNTER_TO_MANIFEST_KEY,
     PERF_AUDIT_FUNCTION_NAMES,
     PERF_AUDIT_FUNCTION_NAMES_V2,
+    PERF_AUDIT_FUNCTION_NAMES_V3,
     PERF_AUDIT_HIST_BINS,
+    PERF_AUDIT_ME_COUNTER_NAMES,
+    PERF_AUDIT_ME_COUNTER_TO_MANIFEST_KEY,
     PERF_AUDIT_OP_NAMES,
     REQUIRED_INPUT_NAMES,
     SCHEMA_VERSION,
+    resolve_dataset_spec,
+    resolve_expected_columns,
 )
 from verify_dataset_contract import (  # noqa: E402
     decode_and_validate_png,
@@ -1886,6 +1893,720 @@ class TestFAMDatasetContractPhase212(unittest.TestCase):
         self.assertIn("if(g_testing)", log_fn)
         self.assertIn("ReferenceResearchOpenCsv(\"_DivergenceCandidates.csv\"", log_fn)
         self.assertIn("ReferenceResearchWriteCandidate(h,", log_fn)
+
+    # ------------------------------------------------------------------
+    # Phase 2.3 (MarketEdge V3 + Cross-Dataset IDs + RX Label Quality)
+    # ------------------------------------------------------------------
+    def _build_valid_phase_2_3_run(
+        self,
+        run_dir: Path,
+        run_id: str = "20261215_110000_T2000_U5000_B1B2C3D4_XAUUSD_PERIOD_M1",
+        num_setups: int = 4,
+        extra_non_exec_cands: int = 4,
+        censored_cands: int = 2,
+        setup_outcomes: Optional[List[Tuple[str, str, float]]] = None,
+    ) -> Tuple[Path, Dict[str, Any]]:
+        run_dir.mkdir(parents=True, exist_ok=True)
+        rx_rid = f"RX_{run_id}"
+        sym = "XAUUSD"
+        tf = "PERIOD_M1"
+        stem = f"FAM_MT5Research_TESTER_123456_{sym}_{run_id}"
+        rx_stem = f"RX_{sym}_{rx_rid}"
+        inputs = make_default_inputs(screenshots_enabled=False)
+        (run_dir / ".fam_run_claim.lock").write_text("OWNER|B1B2C3D4|T2000|U5000|C1|TESTER\n", encoding="utf-8")
+
+        if setup_outcomes is None:
+            setup_outcomes = [("TP", "0", 100.0) for _ in range(num_setups)]
+        else:
+            num_setups = len(setup_outcomes)
+
+        def blank_v3(ds_id: str, overrides: Dict[str, str]) -> List[str]:
+            cols = resolve_expected_columns(ds_id, contract_phase="2.3")
+            r = ["0"] * len(cols)
+            for k, v in overrides.items():
+                r[cols.index(k)] = v
+            return r
+
+        def make_me_v3_row(
+            idx: int,
+            cid: str,
+            is_bull: bool,
+            sig_id: str,
+            setup_id: str,
+            pos_id: str,
+            was_exec: bool,
+            rej_reason: str,
+            is_censored: bool,
+        ) -> List[str]:
+            direction = "BUY" if is_bull else "SELL"
+            ref_type = "ASK_ENTRY_BID_EXIT" if is_bull else "BID_ENTRY_ASK_EXIT"
+            ref_bid = 1340.10
+            ref_ask = 1340.30
+            ref_prc = ref_ask if is_bull else ref_bid
+            ov: Dict[str, str] = {
+                "MarketSignalID": str(idx),
+                "MarketSignalKey": f"XAUUSD|PERIOD_M1|{direction}|{idx}",
+                "Symbol": sym,
+                "Timeframe": tf,
+                "Direction": direction,
+                "PriceSource": "BID_OHLC",
+                "T0Close": "1340.10",
+                "T0ATR": "0.80",
+                "T0ATRPeriod": "14",
+                "T0ATRTimeframe": tf,
+                "T0ATRShift": "1",
+                "T0ATRValid": "1",
+                "HorizonBars": "12",
+                "CompletedFutureBars": "5" if is_censored else "12",
+                "HorizonComplete": "0" if is_censored else "1",
+                "FutureMFE": "" if is_censored else "1.20",
+                "FutureMAE": "" if is_censored else "0.40",
+                "FutureMFE_ATR": "" if is_censored else "1.50000000",
+                "FutureMAE_ATR": "" if is_censored else "0.50000000",
+                "TargetVersion": "MARKET_EDGE_MFE_ATR_12_V1",
+                "TargetATRMultiple": "1.0",
+                "TargetHit": "" if is_censored else "1",
+                "BarsToTarget": "" if is_censored else "4",
+                "DataGapDetected": "0",
+                "MaxInterBarGapSeconds": "60",
+                "CensorReason": "END_OF_TEST" if is_censored else "",
+                "WasExecuted": "1" if was_exec else "0",
+                "ExecutedSetupID": setup_id if was_exec else "",
+                "ActualOutcomeJoinStatus": "MATCHED_FINALIZED" if was_exec else "NOT_APPLICABLE_NON_EXECUTED",
+                "StrategyOutcomeComplete": "1" if was_exec else "0",
+                "StrategyStep4Plus": "0" if was_exec else "",
+                "StrategyStopFlag": "0" if was_exec else "",
+                "StrategyFinalPnL": "100.00" if was_exec else "",
+                "SchemaVersion": "V924_MARKET_EDGE_SCHEMA_V3",
+                "CandidateID": cid,
+                "SignalID": sig_id,
+                "SetupID": setup_id if was_exec else "",
+                "PositionID": pos_id if was_exec else "",
+                "RunID": run_id,
+                "PatternType": "REGULAR",
+                "PivotScale": "MINOR",
+                "ReferencePriceType": ref_type,
+                "RefEntryBid": f"{ref_bid:.2f}",
+                "RefEntryAsk": f"{ref_ask:.2f}",
+                "RefEntryPrice": f"{ref_prc:.2f}",
+                "SignalAccepted": "1" if was_exec else "0",
+                "RejectionReason": "ACCEPTED" if was_exec else rej_reason,
+                "GannM1Valid": "1",
+                "GannM1PrimaryBull": "1" if is_bull else "0",
+                "GannM1Above1x1": "1",
+                "GannM1SignedDist1x1ATR": "0.75000000",
+                "GannM1Zone": "BULL_UPPER",
+                "GannM1SlopePricePerBar": "0.0150000000",
+                "GannM1AnchorAgeBars": "120",
+                "GannM1Main1x1": "1339.50",
+                "MaxHorizonComplete": "0" if is_censored else "1",
+                "IsCensored": "1" if is_censored else "0",
+            }
+            for hi, hm in enumerate(MARKET_EDGE_HORIZONS_MIN):
+                hs = f"{hm}m"
+                comp = (not is_censored) or (hm == 5)
+                ov[f"Complete_{hs}"] = "1" if comp else "0"
+                ov[f"MFE_{hs}"] = f"{0.5 + 0.2 * hi:.2f}" if comp else ""
+                ov[f"MAE_{hs}"] = f"{0.3 + 0.1 * hi:.2f}" if comp else ""
+                ov[f"MFE_ATR_{hs}"] = f"{(0.5 + 0.2 * hi) / 0.8:.8f}" if comp else ""
+                ov[f"MAE_ATR_{hs}"] = f"{(0.3 + 0.1 * hi) / 0.8:.8f}" if comp else ""
+                ov[f"TimeToMFE_{hs}"] = str(min(hm, 3 + hi)) if comp else ""
+                ov[f"TimeToMAE_{hs}"] = str(min(hm, 2 + hi)) if comp else ""
+                ov[f"TouchOrder_1ATR_{hs}"] = ("FAV_FIRST" if hi >= 1 else "NONE") if comp else ""
+                ov[f"Return_{hs}"] = f"{0.2 + 0.05 * hi:.2f}" if comp else ""
+            return blank_v3("DS-04", ov)
+
+        div_rows: List[List[str]] = []
+        gann_rows: List[List[str]] = []
+        me_rows: List[List[str]] = []
+        rx_feat_rows: List[List[str]] = []
+        rx_lbl_rows: List[List[str]] = []
+        rx_evt_rows: List[List[str]] = []
+        po_rows: List[List[str]] = []
+        sp_rows: List[List[str]] = []
+        s1c_rows: List[List[str]] = []
+
+        step_counts = {1: 0, 2: 0, 3: 0, 4: 0, 5: 0}
+        tp_cnt = stop_cnt = eot_cnt = other_cnt = cens_cnt = 0
+        total_pnl = 0.0
+        rec_id = 1
+        ev_seq = 1
+        me_id = 1
+
+        for s_idx in range(1, num_setups + 1):
+            sid = str(s_idx)
+            pid = str(1000 + s_idx)
+            is_bull = (s_idx % 2 == 1)
+            side_s = "BUY" if is_bull else "SELL"
+            cid = f"CAND_XAUUSD_M1_2014030500{s_idx:02d}00_{side_s}_REG_MN_20140305000100_20140305000200_20140305000300"
+            sig_id = f"SIG_XAUUSD_M1_2014030500{s_idx:02d}00_{side_s}_20140305000100_20140305000200_20140305000300"
+            fev, is_c, fprof = setup_outcomes[s_idx - 1]
+            is_cens_bool = is_c.strip().lower() in ("1", "true", "yes")
+            if is_cens_bool:
+                cens_cnt += 1
+            if is_cens_bool or ("EOT_OPEN" in fev.upper()) or ("EA_STOPPED_OPEN" in fev.upper()):
+                eot_cnt += 1
+            else:
+                ft = fev.upper().split("->")[-1].strip()
+                if "SL" in ft or "STOP" in ft:
+                    stop_cnt += 1
+                elif "TP" in ft or "EMA" in ft:
+                    tp_cnt += 1
+                else:
+                    other_cnt += 1
+                total_pnl += fprof
+
+            max_st = 1 if s_idx % 2 == 1 else min(5, 1 + (s_idx % 4))
+            div_rows.append(blank_v3("DS-02", {"SchemaVersion": "MT5_DIV_CANDIDATE_V1", "RunId": run_id, "Symbol": sym, "CandidateID": cid}))
+            for tf_name in ("M1", "M5", "M15", "M30", "H1", "H4"):
+                gann_rows.append(blank_v3("DS-03", {
+                    "SchemaVersion": "MT5_GANN_SIGNAL_V1", "RunId": run_id, "Symbol": sym, "Timeframe": tf_name,
+                    "CandidateID": cid, "SignalID": sig_id, "SetupID": sid,
+                }))
+            me_rows.append(make_me_v3_row(me_id, cid, is_bull, sig_id, sid, pid, True, "ACCEPTED", False))
+            me_id += 1
+            rx_feat_rows.append(blank_v3("DS-05a", {"RunID": rx_rid, "SetupID": sid, "PositionID": pid, "CandidateID": cid, "SignalID": sig_id}))
+            is_tp = (fev == "TP")
+            rx_lbl_ov = {
+                "RunID": rx_rid,
+                "SetupID": sid,
+                "PositionID": pid,
+                "MaxStep": str(max_st),
+                "ReachedStep2": "1" if max_st >= 2 else "0",
+                "ReachedStep3": "1" if max_st >= 3 else "0",
+                "ReachedStep4": "1" if max_st >= 4 else "0",
+                "ReachedStep5": "1" if max_st >= 5 else "0",
+                "HitTP1": "1" if (is_tp and max_st == 1) else "0",
+                "HitTP2": "1" if (is_tp and max_st == 2) else "0",
+                "HitTP3": "1" if (is_tp and max_st == 3) else "0",
+                "HitEMA200": "0",
+                "FinalEvent": fev,
+                "EventPath": (f"TP{max_st}" if is_tp else fev),
+                "FinalProfit": f"{fprof:.2f}",
+                "IsFinalized": "1",
+                "IsCensored": is_c,
+                "IsExternalClose": "0",
+                "CandidateID": cid,
+                "SignalID": sig_id,
+            }
+            rx_lbl_rows.append(blank_v3("DS-05b", rx_lbl_ov))
+            rx_evt_rows.append(blank_v3("DS-05c", {
+                "RunID": rx_rid, "SetupID": sid, "Sequence": str(ev_seq), "EventName": "STEP1_FILL",
+                "EventPrice": "1340.30", "Step": "1", "Source": "TEST",
+                "CandidateID": cid, "SignalID": sig_id, "PositionID": pid,
+            }))
+            ev_seq += 1
+            if is_tp:
+                rx_evt_rows.append(blank_v3("DS-05c", {
+                    "RunID": rx_rid, "SetupID": sid, "Sequence": str(ev_seq), "EventName": f"TP{max_st}_TOUCH",
+                    "EventPrice": "1342.10", "Step": str(max_st), "Source": "BrokerTPClose",
+                    "CandidateID": cid, "SignalID": sig_id, "PositionID": pid,
+                }))
+                ev_seq += 1
+                rx_evt_rows.append(blank_v3("DS-05c", {
+                    "RunID": rx_rid, "SetupID": sid, "Sequence": str(ev_seq), "EventName": "BROKER_TP_CLOSE",
+                    "EventPrice": "1342.10", "Step": str(max_st), "Source": "RX_FinalizeSetup",
+                    "CandidateID": cid, "SignalID": sig_id, "PositionID": pid,
+                }))
+                ev_seq += 1
+            for st in range(1, max_st + 1):
+                po_rows.append(blank_v3("DS-06", {
+                    "RecordID": str(rec_id), "SetupID": sid, "StepNo": str(st),
+                    "CandidateID": cid, "SignalID": sig_id, "PositionID": pid,
+                }))
+                sp_rows.append(blank_v3("DS-07", {
+                    "RecordID": str(rec_id), "SetupID": sid, "StepNo": str(st),
+                    "CandidateID": cid, "SignalID": sig_id, "PositionID": pid,
+                }))
+                step_counts[st] += 1
+                if st == 1:
+                    s1c_rows.append(blank_row("DS-06b", {"RecordID": str(rec_id), "SetupID": sid}))
+                rec_id += 1
+
+        # Add non-executed complete candidates + EOT-censored candidates (1:1 in DS-02 and DS-04)
+        for k in range(extra_non_exec_cands):
+            cid = f"CAND_XAUUSD_M1_2014030501{k:02d}00_SELL_REG_SM_20140305000100_20140305000200_20140305000300"
+            div_rows.append(blank_v3("DS-02", {"SchemaVersion": "MT5_DIV_CANDIDATE_V1", "RunId": run_id, "Symbol": sym, "CandidateID": cid}))
+            me_rows.append(make_me_v3_row(me_id, cid, False, "", "", "", False, "LEGACY_ZONE_FAIL", False))
+            me_id += 1
+        for k in range(censored_cands):
+            cid = f"CAND_XAUUSD_M1_2014052123{k:02d}00_BUY_HID_MN_20140521220100_20140521220200_20140521220300"
+            div_rows.append(blank_v3("DS-02", {"SchemaVersion": "MT5_DIV_CANDIDATE_V1", "RunId": run_id, "Symbol": sym, "CandidateID": cid}))
+            me_rows.append(make_me_v3_row(me_id, cid, True, "", "", "", False, "HIDDEN_NOT_TRADED", True))
+            me_id += 1
+
+        total_positions = sum(step_counts.values())
+        s1cs_rows = [blank_row("DS-06c", {"TF": "M1", "Feature": f"F{i}"}) for i in range(42)]
+        pois_rows = [blank_row("DS-06d", {"Group": "ALL", "Side": "BUY", "TF": "M1", "Indicator": "RSI"}) for _ in range(6)]
+        prof_rows = [blank_row("DS-06f", {"Profile": p}) for p in ("A", "B", "C", "D")]
+
+        filenames = {
+            "DS-02": f"{stem}_DivergenceCandidates.csv",
+            "DS-03": f"{stem}_GannSignal.csv",
+            "DS-04": f"MarketEdge_MARKET_EDGE_MFE_ATR_12_V1_{sym}.csv",
+            "DS-05a": f"{rx_stem}_Features.csv",
+            "DS-05b": f"{rx_stem}_Labels.csv",
+            "DS-05c": f"{rx_stem}_SetupLifecycleEvents.csv",
+            "DS-05d": f"{rx_stem}_Manifest.json",
+            "DS-05e": f"{rx_stem}_DatasetQualityReport.html",
+            "DS-06": f"PositionOpenDataset_{sym}.csv",
+            "DS-07": f"StepPlacementResearch_{sym}.csv",
+            "DS-06b": f"Step1_OutcomeComparison_{sym}.csv",
+            "DS-06c": f"Step1_OutcomeComparison_Summary_{sym}.csv",
+            "DS-06d": f"PositionOpenIndicatorStats_{sym}.csv",
+            "DS-06e": f"PositionOpenSummary_{sym}.txt",
+            "DS-06f": f"ProfileStats_{sym}_D_FULL.csv",
+            "DS-08": "CF_events_m0.csv",
+            "DS-09": "PERF_AUDIT_1000_2000.csv",
+        }
+        row_map = {
+            "DS-02": div_rows,
+            "DS-03": gann_rows,
+            "DS-04": me_rows,
+            "DS-05a": rx_feat_rows,
+            "DS-05b": rx_lbl_rows,
+            "DS-05c": rx_evt_rows,
+            "DS-06": po_rows,
+            "DS-07": sp_rows,
+            "DS-06b": s1c_rows,
+            "DS-06c": s1cs_rows,
+            "DS-06d": pois_rows,
+            "DS-06f": prof_rows,
+            "DS-08": [],
+        }
+
+        sizes: Dict[str, int] = {}
+        for ds_id, rows in row_map.items():
+            hdr = list(resolve_expected_columns(ds_id, contract_phase="2.3"))
+            sizes[ds_id] = write_csv_dataset(run_dir / filenames[ds_id], ds_id, rows, header_override=hdr)
+
+        div_row_lens = [len((";".join(r) + "\r\n").encode("utf-8")) for r in div_rows]
+        div_counters = {
+            "DivStream_RowsGenerated": len(div_rows),
+            "DivStream_RowsBuffered": len(div_rows),
+            "DivStream_RowsSuccessfullyWritten": len(div_rows),
+            "DivStream_RowsFailed": 0,
+            "DivStream_BytesGenerated": sizes["DS-02"],
+            "DivStream_BytesWritten": sizes["DS-02"],
+            "DivStream_FlushCount": 1 if div_rows else 0,
+            "DivStream_PeakBufferUsageBytes": min(131072, sum(div_row_lens)),
+            "DivStream_MaxRowSizeBytes": max(div_row_lens) if div_row_lens else 0,
+        }
+        me_row_lens = [len((",".join(r) + "\r\n").encode("utf-8")) for r in me_rows]
+        me_counters = {
+            "ME_CandidatesRegistered": len(me_rows),
+            "ME_CandidatesCompleted": len(me_rows) - censored_cands,
+            "ME_CandidatesCensored": censored_cands,
+            "ME_CandidatesExecuted": num_setups,
+            "ME_CandidatesRejected": extra_non_exec_cands + censored_cands,
+            "ME_ActivePeak": len(me_rows),
+            "ME_PeakMemoryBytes": 256 * 4800,
+            "MEStream_RowsGenerated": len(me_rows),
+            "MEStream_RowsBuffered": len(me_rows),
+            "MEStream_RowsSuccessfullyWritten": len(me_rows),
+            "MEStream_RowsFailed": 0,
+            "MEStream_BytesGenerated": sizes["DS-04"],
+            "MEStream_BytesWritten": sizes["DS-04"],
+            "MEStream_FlushCount": 1 if me_rows else 0,
+            "MEStream_PeakBufferUsageBytes": min(131072, sum(me_row_lens)),
+            "MEStream_MaxRowSizeBytes": max(me_row_lens) if me_row_lens else 0,
+        }
+
+        perf_rows: List[List[str]] = []
+        for i, fn_name in enumerate(PERF_AUDIT_FUNCTION_NAMES_V3):
+            calls = 100 + i * 5
+            bins = [0] * PERF_AUDIT_HIST_BINS
+            bins[2] = calls
+            perf_rows.append(blank_row("DS-09", {
+                "record_type": "FUNCTION", "name": fn_name, "symbol": sym, "timeframe": tf,
+                "calls": str(calls), "total_us": str(calls * 15), "avg_us": "15.00", "max_us": "250",
+                "hist_counts": "|".join(str(b) for b in bins),
+            }))
+        for i, op_name in enumerate(PERF_AUDIT_OP_NAMES):
+            perf_rows.append(blank_row("DS-09", {
+                "record_type": "OP", "name": op_name, "symbol": sym, "timeframe": tf,
+                "calls": str(50 + i * 5), "total_us": "", "avg_us": "", "max_us": "", "hist_counts": "",
+            }))
+        all_cnts = {**div_counters, **me_counters}
+        for cnt_name in PERF_AUDIT_COUNTER_NAMES_V3:
+            perf_rows.append(blank_row("DS-09", {
+                "record_type": "COUNTER", "name": cnt_name, "symbol": sym, "timeframe": tf,
+                "calls": str(all_cnts[cnt_name]), "total_us": "", "avg_us": "", "max_us": "", "hist_counts": "",
+            }))
+        sizes["DS-09"] = write_csv_dataset(run_dir / filenames["DS-09"], "DS-09", perf_rows)
+
+        rx_manifest = {
+            "run_id": rx_rid,
+            "symbol": sym,
+            "rows": len(rx_feat_rows),
+            "events": len(rx_evt_rows),
+            "mtf_layout": "M1|M5|M15|M30|H1|H4",
+            "feature_columns": list(resolve_expected_columns("DS-05a", contract_phase="2.3")),
+            "label_columns": list(resolve_expected_columns("DS-05b", contract_phase="2.3")),
+        }
+        (run_dir / filenames["DS-05d"]).write_text(json.dumps(rx_manifest, indent=2), encoding="utf-8")
+        sizes["DS-05d"] = (run_dir / filenames["DS-05d"]).stat().st_size
+        (run_dir / filenames["DS-05e"]).write_text("<html><body>OK</body></html>", encoding="utf-8")
+        sizes["DS-05e"] = (run_dir / filenames["DS-05e"]).stat().st_size
+        (run_dir / filenames["DS-06e"]).write_text("Summary OK\n", encoding="utf-8")
+        sizes["DS-06e"] = (run_dir / filenames["DS-06e"]).stat().st_size
+
+        file_entries: List[Dict[str, Any]] = []
+        for ds_id in DATASET_CATALOG:
+            cat = resolve_dataset_spec(ds_id, contract_phase="2.3")
+            expected = True
+            rc = len(row_map[ds_id]) if ds_id in row_map else (len(perf_rows) if ds_id == "DS-09" else 0)
+            ent: Dict[str, Any] = {
+                "dataset_id": ds_id,
+                "name": cat["name"],
+                "filename": filenames[ds_id],
+                "expected": expected,
+                "exists": expected,
+                "file_size_bytes": sizes[ds_id] if expected else 0,
+                "rows_attempted": rc if expected else 0,
+                "rows_written": rc if expected else 0,
+                "rows_failed": 0,
+                "data_rows": rc if expected else 0,
+                "open_failed": False,
+                "header_written": (cat["kind"] == "csv") if expected else False,
+                "write_errors": 0,
+                "flushed_and_closed": expected,
+                "copy_verified": expected,
+            }
+            if cat["kind"] == "csv":
+                ent["csv_dialect"] = {
+                    "delimiter": cat["delimiter"],
+                    "bom": cat["bom"],
+                    "excel_sep_preamble": cat["excel_sep"],
+                    "line_ending": "crlf",
+                    "expected_columns": cat["cols"],
+                }
+            file_entries.append(ent)
+
+        manifest: Dict[str, Any] = {
+            "schema_version": SCHEMA_VERSION,
+            "contract_phase": "2.3",
+            "run_id": run_id,
+            "status": "COMPLETE",
+            "storage_status": "COMPLETE",
+            "run_completion_status": "UNKNOWN",
+            "incomplete_reasons": [],
+            "init_succeeded": True,
+            "deinit_reached": True,
+            "deinit_reason": 1,
+            "symbol": sym,
+            "timeframe": tf,
+            "digits": 2,
+            "point": 0.01,
+            "first_processed_bar": "2014.03.05 00:00:00",
+            "last_processed_bar": "2014.05.21 23:59:00",
+            "bars_processed": 70489,
+            "initial_deposit": 10000.0,
+            "account_currency": "USD",
+            "tester_mode": "TESTER_NONVISUAL",
+            "is_tester": True,
+            "is_visual": False,
+            "is_optimization": False,
+            "write_errors_total": 0,
+            "copy_errors_total": 0,
+            "inputs": inputs,
+            "trade_summary": {
+                "total_setups": num_setups,
+                "total_positions": total_positions,
+                "step_trade_counts": {f"step{i}": step_counts[i] for i in range(1, 6)},
+                "tp_count": tp_cnt,
+                "stop_count": stop_cnt,
+                "eot_count": eot_cnt,
+                "other_closed_count": other_cnt,
+                "censored_count": cens_cnt,
+                "total_realized_pnl": round(total_pnl, 2),
+            },
+            "perf_audit": {
+                "status": "EXECUTED_AND_COPIED",
+                "executed": True,
+                "copy_verified": True,
+                "csv_write_errors": 0,
+                "rows_failed": 0,
+                "src_bytes": sizes["DS-09"],
+                "dst_bytes": sizes["DS-09"],
+            },
+            "div_stream_metrics": {
+                "enabled": True,
+                "buffer_threshold_bytes": 131072,
+                "max_batch_rows": 256,
+                **{PERF_AUDIT_COUNTER_TO_MANIFEST_KEY[k]: v for k, v in div_counters.items()},
+            },
+            "me_stream_metrics": {
+                "enabled": True,
+                "schema_version": "V924_MARKET_EDGE_SCHEMA_V3",
+                "buffer_threshold_bytes": 131072,
+                "max_batch_rows": 64,
+                **{PERF_AUDIT_ME_COUNTER_TO_MANIFEST_KEY[k]: v for k, v in me_counters.items()},
+            },
+            "files": file_entries,
+        }
+        mf_path = run_dir / f"FAM_RunManifest_{run_id}.json"
+        save_manifest(mf_path, manifest)
+        return mf_path, manifest
+
+    # 59. Valid Phase 2.3 complete run (V3 schema, 396-col MarketEdge, cross-dataset IDs, RX label fixes, V3 PERF_AUDIT)
+    def test_59_phase_2_3_valid_complete_run(self) -> None:
+        run_dir = self.root / "t59_phase23_ok"
+        self._build_valid_phase_2_3_run(run_dir)
+        res = verify_phase_2_1_run(run_dir)
+        self.assertTrue(res.passed, f"Expected Phase 2.3 PASS, got errors={res.errors}")
+        self.assertEqual(res.mode, "PHASE_2_3_STRICT")
+        self.assertEqual(res.summary["csv_datasets_streamed"]["DS-04"], 10)
+        self.assertEqual(res.summary["joins"]["phase_2_3_id_linkage"]["market_edge_executed"], 4)
+
+    # 60. Phase 2.3 rejects MarketEdge=0 when DivergenceCandidates > 0
+    def test_60_phase_2_3_market_edge_zero_rows_rejected(self) -> None:
+        run_dir = self.root / "t60_me_zero"
+        mf_path, mf = self._build_valid_phase_2_3_run(run_dir)
+        ent = find_entry(mf, "DS-04")
+        p = run_dir / ent["filename"]
+        hdr = list(resolve_expected_columns("DS-04", contract_phase="2.3"))
+        sz = write_csv_dataset(p, "DS-04", [], header_override=hdr)
+        ent["file_size_bytes"] = sz
+        ent["rows_attempted"] = ent["rows_written"] = ent["data_rows"] = 0
+        msm = mf["me_stream_metrics"]
+        for k in ("candidates_registered", "candidates_completed", "candidates_censored", "candidates_executed", "candidates_rejected", "rows_generated", "rows_buffered", "rows_successfully_written", "flush_count", "peak_buffer_usage_bytes", "max_row_size_bytes"):
+            msm[k] = 0
+        msm["bytes_generated"] = msm["bytes_written"] = sz
+        save_manifest(mf_path, mf)
+        res = verify_phase_2_1_run(run_dir)
+        self.assertFalse(res.passed)
+        self.assertTrue(any("MARKET_EDGE_ZERO_ROWS" in e for e in res.errors), res.errors)
+
+    # 61. Phase 2.3 cross-dataset ID linkage failure detection (DS-02<->DS-04, DS-03->DS-04, DS-04<->RX, DS-06<->RX)
+    def test_61_phase_2_3_cross_dataset_id_linkage_failures(self) -> None:
+        # (a) DS-02 CandidateID mismatch vs DS-04
+        d1 = self.root / "t61_cand_mismatch"
+        mf_p, mf = self._build_valid_phase_2_3_run(d1)
+        p_div = d1 / find_entry(mf, "DS-02")["filename"]
+        raw = p_div.read_text(encoding="utf-8")
+        raw2 = raw.replace("CAND_XAUUSD_M1_20140305010000", "CAND_XAUUSD_M1_99999999999999", 1)
+        p_div.write_text(raw2, encoding="utf-8")
+        find_entry(mf, "DS-02")["file_size_bytes"] = p_div.stat().st_size
+        mf["div_stream_metrics"]["bytes_generated"] = mf["div_stream_metrics"]["bytes_written"] = p_div.stat().st_size
+        save_manifest(mf_p, mf)
+        res1 = verify_phase_2_1_run(d1)
+        self.assertFalse(res1.passed)
+        self.assertTrue(any("CANDIDATE_ID_LINKAGE_MISMATCH" in e for e in res1.errors), res1.errors)
+
+        # (b) DS-03 GannSignal orphan CandidateID
+        d2 = self.root / "t61_gann_orphan"
+        mf_p2, mf2 = self._build_valid_phase_2_3_run(d2)
+        p_g = d2 / find_entry(mf2, "DS-03")["filename"]
+        g_raw = p_g.read_text(encoding="utf-8").replace("CAND_XAUUSD_M1_20140305000100", "CAND_XAUUSD_M1_00000000000000", 1)
+        p_g.write_text(g_raw, encoding="utf-8")
+        find_entry(mf2, "DS-03")["file_size_bytes"] = p_g.stat().st_size
+        save_manifest(mf_p2, mf2)
+        res2 = verify_phase_2_1_run(d2)
+        self.assertFalse(res2.passed)
+        self.assertTrue(any("GANN_CANDIDATE_ID_ORPHAN" in e for e in res2.errors), res2.errors)
+
+        # (c) DS-06 PositionOpenDataset CandidateID propagation drift
+        d3 = self.root / "t61_po_drift"
+        mf_p3, mf3 = self._build_valid_phase_2_3_run(d3)
+        p_po = d3 / find_entry(mf3, "DS-06")["filename"]
+        po_raw = p_po.read_text(encoding="utf-8-sig").replace("CAND_XAUUSD_M1_20140305000100", "CAND_XAUUSD_M1_BAD00000000000", 1)
+        p_po.write_bytes(b"\xef\xbb\xbf" + po_raw.encode("utf-8"))
+        find_entry(mf3, "DS-06")["file_size_bytes"] = p_po.stat().st_size
+        save_manifest(mf_p3, mf3)
+        res3 = verify_phase_2_1_run(d3)
+        self.assertFalse(res3.passed)
+        self.assertTrue(any("POS_OPEN_ID_PROPAGATION_MISMATCH" in e for e in res3.errors), res3.errors)
+
+    # 62. Phase 2.3 MarketEdge V3 causality, censoring, ref-price & non-fabricated SetupID enforcement
+    def test_62_phase_2_3_market_edge_causality_and_ref_price_violations(self) -> None:
+        # (a) Non-executed candidate fabricating SetupID
+        d1 = self.root / "t62_fab_setup"
+        mf_p1, mf1 = self._build_valid_phase_2_3_run(d1)
+        p_me = d1 / find_entry(mf1, "DS-04")["filename"]
+        lines = p_me.read_text(encoding="utf-8-sig").splitlines()
+        cols = lines[1].split(",")
+        row_cells = lines[6].split(",")  # non-executed row
+        row_cells[cols.index("SetupID")] = "999"
+        lines[6] = ",".join(row_cells)
+        p_me.write_bytes(b"\xef\xbb\xbf" + ("\r\n".join(lines) + "\r\n").encode("utf-8"))
+        find_entry(mf1, "DS-04")["file_size_bytes"] = p_me.stat().st_size
+        mf1["me_stream_metrics"]["bytes_generated"] = mf1["me_stream_metrics"]["bytes_written"] = p_me.stat().st_size
+        save_manifest(mf_p1, mf1)
+        r1 = verify_phase_2_1_run(d1)
+        self.assertFalse(r1.passed)
+        self.assertTrue(any("MARKET_EDGE_V3_INTEGRITY_ERROR" in e for e in r1.errors), r1.errors)
+
+        # (b) Incomplete horizon leaking partial MFE value
+        d2 = self.root / "t62_leak_horizon"
+        mf_p2, mf2 = self._build_valid_phase_2_3_run(d2)
+        p_me2 = d2 / find_entry(mf2, "DS-04")["filename"]
+        lines2 = p_me2.read_text(encoding="utf-8-sig").splitlines()
+        cols2 = lines2[1].split(",")
+        cens_cells = lines2[-1].split(",")  # censored row (Complete_240m=0)
+        cens_cells[cols2.index("MFE_240m")] = "1.23"
+        lines2[-1] = ",".join(cens_cells)
+        p_me2.write_bytes(b"\xef\xbb\xbf" + ("\r\n".join(lines2) + "\r\n").encode("utf-8"))
+        find_entry(mf2, "DS-04")["file_size_bytes"] = p_me2.stat().st_size
+        mf2["me_stream_metrics"]["bytes_generated"] = mf2["me_stream_metrics"]["bytes_written"] = p_me2.stat().st_size
+        save_manifest(mf_p2, mf2)
+        r2 = verify_phase_2_1_run(d2)
+        self.assertFalse(r2.passed)
+        self.assertTrue(any("MARKET_EDGE_V3_INTEGRITY_ERROR" in e for e in r2.errors), r2.errors)
+
+    # 63. Phase 2.3 RX label quality enforcement (IsExternalClose, EventPath, HitTP*, EventPrice)
+    def test_63_phase_2_3_rx_label_quality_enforcement(self) -> None:
+        # (a) Broker TP close misclassified as IsExternalClose=1
+        d1 = self.root / "t63_rx_ext"
+        mf_p1, mf1 = self._build_valid_phase_2_3_run(d1)
+        p_lbl = d1 / find_entry(mf1, "DS-05b")["filename"]
+        lines = p_lbl.read_text(encoding="utf-8-sig").splitlines()
+        cols = lines[0].split(",")
+        cells = lines[1].split(",")
+        cells[cols.index("IsExternalClose")] = "1"
+        lines[1] = ",".join(cells)
+        p_lbl.write_bytes(b"\xef\xbb\xbf" + ("\r\n".join(lines) + "\r\n").encode("utf-8"))
+        find_entry(mf1, "DS-05b")["file_size_bytes"] = p_lbl.stat().st_size
+        save_manifest(mf_p1, mf1)
+        r1 = verify_phase_2_1_run(d1)
+        self.assertFalse(r1.passed)
+        self.assertTrue(any("RX_LABEL_QUALITY_ERROR" in e for e in r1.errors), r1.errors)
+
+        # (b) BROKER_TP_CLOSE lifecycle event with EventPrice=0.00
+        d2 = self.root / "t63_rx_price0"
+        mf_p2, mf2 = self._build_valid_phase_2_3_run(d2)
+        p_evt = d2 / find_entry(mf2, "DS-05c")["filename"]
+        e_lines = p_evt.read_text(encoding="utf-8-sig").splitlines()
+        e_cols = e_lines[0].split(",")
+        for i in range(1, len(e_lines)):
+            ec = e_lines[i].split(",")
+            if ec[e_cols.index("EventName")] == "BROKER_TP_CLOSE":
+                ec[e_cols.index("EventPrice")] = "0.00"
+                e_lines[i] = ",".join(ec)
+                break
+        p_evt.write_bytes(b"\xef\xbb\xbf" + ("\r\n".join(e_lines) + "\r\n").encode("utf-8"))
+        find_entry(mf2, "DS-05c")["file_size_bytes"] = p_evt.stat().st_size
+        save_manifest(mf_p2, mf2)
+        r2 = verify_phase_2_1_run(d2)
+        self.assertFalse(r2.passed)
+        self.assertTrue(any("RX_LABEL_QUALITY_ERROR" in e for e in r2.errors), r2.errors)
+
+    # 64. Phase 2.3 me_stream_metrics & PERF_AUDIT V3 counter reconciliation
+    def test_64_phase_2_3_me_stream_metrics_and_v3_counter_reconciliation(self) -> None:
+        d = self.root / "t64_me_counter"
+        mf_p, mf = self._build_valid_phase_2_3_run(d)
+        mf["me_stream_metrics"]["flush_count"] = 999
+        save_manifest(mf_p, mf)
+        r = verify_phase_2_1_run(d)
+        self.assertFalse(r.passed)
+        self.assertTrue(any("ME_STREAM_COUNTER_MANIFEST_MISMATCH" in e for e in r.errors), r.errors)
+
+    # 65. Cross-phase comparator: Phase 2.2 baseline vs Phase 2.3 candidate (shared cell equivalence + drift detection)
+    def test_65_phase_2_3_cross_phase_comparator_2_2_vs_2_3_equivalent(self) -> None:
+        base_dir = self.root / "t65_base_22"
+        cand_dir = self.root / "t65_cand_23"
+        mf_b_p, mf_b = build_valid_run(base_dir, run_id="20261215_100000_T1000_U1_AAAA_XAUUSD_PERIOD_M1", num_setups=4, contract_phase="2.2")
+        # Build matching Phase 2.3 run with identical 4 setups
+        mf_c_p, mf_c = self._build_valid_phase_2_3_run(
+            cand_dir,
+            run_id="20261215_100500_T1000_U2_BBBB_XAUUSD_PERIOD_M1",
+            num_setups=4,
+            extra_non_exec_cands=0,
+            censored_cands=0,
+        )
+        # Align shared DS-06 PositionID & DS-05b MaxStep/ReachedStep/IsFinalized on base synthetic fixture
+        p_po_c = cand_dir / find_entry(mf_c, "DS-06")["filename"]
+        po_lines = p_po_c.read_text(encoding="utf-8-sig").splitlines()
+        po_cols = po_lines[1].split(",")
+        pi = po_cols.index("PositionID")
+        for idx in range(2, len(po_lines)):
+            cs = po_lines[idx].split(",")
+            cs[pi] = "0"
+            po_lines[idx] = ",".join(cs)
+        p_po_c.write_bytes(b"\xef\xbb\xbf" + ("\r\n".join(po_lines) + "\r\n").encode("utf-8"))
+        find_entry(mf_c, "DS-06")["file_size_bytes"] = p_po_c.stat().st_size
+
+        p_lbl_b = base_dir / find_entry(mf_b, "DS-05b")["filename"]
+        lbl_b_lines = p_lbl_b.read_text(encoding="utf-8-sig").splitlines()
+        lbl_b_cols = lbl_b_lines[0].split(",")
+        for s_idx in range(1, 5):
+            max_st = 1 if s_idx % 2 == 1 else min(5, 1 + (s_idx % 4))
+            cs = lbl_b_lines[s_idx].split(",")
+            cs[lbl_b_cols.index("MaxStep")] = str(max_st)
+            cs[lbl_b_cols.index("ReachedStep2")] = "1" if max_st >= 2 else "0"
+            cs[lbl_b_cols.index("ReachedStep3")] = "1" if max_st >= 3 else "0"
+            cs[lbl_b_cols.index("ReachedStep4")] = "1" if max_st >= 4 else "0"
+            cs[lbl_b_cols.index("ReachedStep5")] = "1" if max_st >= 5 else "0"
+            cs[lbl_b_cols.index("IsFinalized")] = "1"
+            lbl_b_lines[s_idx] = ",".join(cs)
+        p_lbl_b.write_bytes(b"\xef\xbb\xbf" + ("\r\n".join(lbl_b_lines) + "\r\n").encode("utf-8"))
+        find_entry(mf_b, "DS-05b")["file_size_bytes"] = p_lbl_b.stat().st_size
+        save_manifest(mf_b_p, mf_b)
+
+        # Ensure DS-08 presence matches base (build_valid_run creates DS-08 as well when mandatory)
+        if not (base_dir / find_entry(mf_b, "DS-08")["filename"]).is_file():
+            p_cf = base_dir / find_entry(mf_b, "DS-08")["filename"]
+            sz_cf = write_csv_dataset(p_cf, "DS-08", [])
+            ent8 = find_entry(mf_b, "DS-08")
+            ent8["expected"] = ent8["exists"] = ent8["flushed_and_closed"] = ent8["copy_verified"] = ent8["header_written"] = True
+            ent8["file_size_bytes"] = sz_cf
+            save_manifest(mf_b_p, mf_b)
+
+        for k in ("digits", "point", "first_processed_bar", "last_processed_bar", "bars_processed", "initial_deposit", "account_currency", "tester_mode", "is_tester", "is_visual", "is_optimization"):
+            mf_c[k] = mf_b.get(k)
+        save_manifest(mf_c_p, mf_c)
+
+        rep = compare_runs(base_dir, cand_dir, verify_contracts=True)
+        self.assertTrue(rep["cross_phase_2_3_mode"])
+        self.assertTrue(rep["equivalent"], f"Expected cross-phase equivalence, diffs={rep['domain_summary']['diffs']} datasets={[d for d in rep['datasets'] if d['status'] not in ('MATCH','BOTH_ABSENT','INTENTIONAL_PHASE_2_3_UPGRADE')]} contracts={rep['contract_verification']}")
+
+        # Mutate a single shared cell in DS-02 (Symbol) and confirm cross-phase comparator FAILS immediately
+        p_div_c = cand_dir / find_entry(mf_c, "DS-02")["filename"]
+        div_raw = p_div_c.read_text(encoding="utf-8")
+        p_div_c.write_text(div_raw.replace(";XAUUSD;", ";EURUSD;", 1), encoding="utf-8")
+        rep_drift = compare_runs(base_dir, cand_dir, verify_contracts=False)
+        self.assertFalse(rep_drift["equivalent"])
+        ds02_r = next(d for d in rep_drift["datasets"] if d["dataset_id"] == "DS-02")
+        self.assertEqual(ds02_r["status"], "DIFF")
+        self.assertEqual(ds02_r["first_diff"]["column"], "Symbol")
+
+    # 66. On-disk Phase 2.3 MQ5 source invariants & strategy immutability vs Phase 2.2
+    def test_66_phase_2_3_mq5_source_invariants(self) -> None:
+        mq22 = REPO_ROOT / "deliverables" / "FAM_v9_243_phase_2_2_div_io_opt.mq5"
+        mq23 = REPO_ROOT / "deliverables" / "FAM_v9_243_phase_2_3_market_edge.mq5"
+        self.assertTrue(mq23.is_file(), f"Missing Phase 2.3 deliverable: {mq23}")
+        raw23 = mq23.read_bytes()
+        self.assertNotIn(b"\x00", raw23, "MQ5 deliverable must contain zero NUL bytes")
+        src22 = mq22.read_text(encoding="utf-8")
+        src23 = raw23.decode("utf-8")
+
+        self.assertIn('#define FAM_CONTRACT_PHASE        "2.3"', src23)
+        self.assertIn('#define V923_FEATURE_SCHEMA_VERSION "V924_MARKET_EDGE_SCHEMA_V3"', src23)
+        self.assertIn("#define FAM_ME_BUF_THRESHOLD_BYTES  131072", src23)
+        self.assertIn("#define FAM_ME_BUF_MAX_ROWS         64", src23)
+        self.assertNotIn("sizeof(", src23, "Must not use sizeof() on MQL5 structs containing strings")
+
+        # Verify all 37 FUNCTION names, 6 OP names, and 25 COUNTER names exist verbatim in MQL5 source
+        for fn in PERF_AUDIT_FUNCTION_NAMES_V3:
+            self.assertIn(f'"{fn}"', src23, f"Missing FUNCTION name {fn} in Phase 2.3 MQ5")
+        for op in PERF_AUDIT_OP_NAMES:
+            self.assertIn(f'"{op}"', src23, f"Missing OP name {op} in Phase 2.3 MQ5")
+        for cnt in PERF_AUDIT_COUNTER_NAMES_V3:
+            self.assertIn(f'"{cnt}"', src23, f"Missing COUNTER name {cnt} in Phase 2.3 MQ5")
+
+        # Verify OnDeinit strict call ordering
+        on_deinit = src23[src23.index("void OnDeinit(const int reason)") :]
+        i_me_c = on_deinit.index("ME_CensorActiveOnDeinit();")
+        i_me_e = on_deinit.index("ME_ExportCSV();")
+        i_div = on_deinit.index("DivStream_FinalizeAndClose();")
+        i_perf = on_deinit.index("FAMPerfReport(reason);")
+        i_fin = on_deinit.index("FAMRun_Finalize(reason);")
+        self.assertTrue(i_me_c < i_me_e < i_div < i_perf < i_fin)
+
+        # Verify all 260 input declarations are 100% identical to Phase 2.2
+        inp22 = [ln.strip() for ln in src22.splitlines() if ln.lstrip().startswith("input ")]
+        inp23 = [ln.strip() for ln in src23.splitlines() if ln.lstrip().startswith("input ")]
+        self.assertEqual(inp22, inp23, "Phase 2.3 must not alter any EA input parameter")
 
 
 if __name__ == "__main__":

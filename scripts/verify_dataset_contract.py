@@ -61,14 +61,21 @@ from dataset_contract_schema import (  # noqa: E402
     DATASET_CATALOG,
     DIV_STREAM_MANIFEST_KEYS,
     KNOWN_NONPASS_RUN_COMPLETION_STATUSES,
+    MARKET_EDGE_HORIZONS_MIN,
+    ME_STREAM_MANIFEST_KEYS,
     PERF_AUDIT_COUNTER_TO_MANIFEST_KEY,
     PERF_AUDIT_FUNCTION_NAMES,
     PERF_AUDIT_HIST_BINS,
+    PERF_AUDIT_ME_COUNTER_TO_MANIFEST_KEY,
     PERF_AUDIT_OP_NAMES,
     PERF_AUDIT_PROFILES,
     REQUIRED_INPUT_NAMES,
     SCHEMA_VERSION,
     VALID_PASS_RUN_COMPLETION_STATUSES,
+    VALID_REF_PRICE_TYPES,
+    VALID_TOUCH_ORDER_TOKENS,
+    is_phase_2_3 as schema_is_phase_2_3,
+    resolve_dataset_spec,
     resolve_expected_columns,
     resolve_perf_audit_profile,
 )
@@ -220,7 +227,7 @@ class StreamedCSVStats:
     rx_non_eot_count: int = 0
     rx_realized_pnl_sum: float = 0.0
     rx_invalid_profit_rows: int = 0
-    # Streaming PERF_AUDIT (DS-09) row metadata (Versioned: V1=23 rows, V2=41 rows)
+    # Streaming PERF_AUDIT (DS-09) row metadata (Versioned: V1=23 rows, V2=41 rows, V3=68 rows)
     perf_function_names: List[str] = field(default_factory=list)
     perf_op_names: List[str] = field(default_factory=list)
     perf_counter_names: List[str] = field(default_factory=list)
@@ -229,6 +236,13 @@ class StreamedCSVStats:
     perf_duplicate_keys: List[str] = field(default_factory=list)
     perf_metric_errors: List[str] = field(default_factory=list)
     perf_symbol_tf_mismatches: int = 0
+    # Phase 2.3 MarketEdge V3 & RX Label Quality streaming counters (O(1) RAM)
+    me_v3_errors: List[str] = field(default_factory=list)
+    me_completed_rows: int = 0
+    me_censored_rows: int = 0
+    me_executed_rows: int = 0
+    me_rejected_rows: int = 0
+    rx_quality_errors: List[str] = field(default_factory=list)
 
 
 def init_sqlite(db_path: Path) -> sqlite3.Connection:
@@ -241,13 +255,17 @@ def init_sqlite(db_path: Path) -> sqlite3.Connection:
         """
         CREATE TABLE rx_features (
             setup_id TEXT PRIMARY KEY,
-            position_id TEXT
+            position_id TEXT,
+            candidate_id TEXT,
+            signal_id TEXT
         );
         CREATE TABLE rx_labels (
             setup_id TEXT PRIMARY KEY,
             position_id TEXT,
             final_event TEXT,
-            is_censored INTEGER
+            is_censored INTEGER,
+            candidate_id TEXT,
+            signal_id TEXT
         );
         CREATE TABLE rx_event_setups (
             setup_id TEXT PRIMARY KEY
@@ -255,13 +273,17 @@ def init_sqlite(db_path: Path) -> sqlite3.Connection:
         CREATE TABLE pos_open (
             record_id TEXT PRIMARY KEY,
             setup_id TEXT NOT NULL,
-            step_no INTEGER NOT NULL
+            step_no INTEGER NOT NULL,
+            candidate_id TEXT,
+            signal_id TEXT
         );
         CREATE INDEX idx_pos_open_setup ON pos_open(setup_id);
         CREATE TABLE step_place (
             record_id TEXT PRIMARY KEY,
             setup_id TEXT NOT NULL,
-            step_no INTEGER NOT NULL
+            step_no INTEGER NOT NULL,
+            candidate_id TEXT,
+            signal_id TEXT
         );
         CREATE INDEX idx_step_place_setup ON step_place(setup_id);
         CREATE TABLE s1_comp (
@@ -269,6 +291,22 @@ def init_sqlite(db_path: Path) -> sqlite3.Connection:
             setup_id TEXT NOT NULL
         );
         CREATE INDEX idx_s1_comp_setup ON s1_comp(setup_id);
+        CREATE TABLE div_candidates (
+            candidate_id TEXT PRIMARY KEY
+        );
+        CREATE TABLE me_candidates (
+            candidate_id TEXT PRIMARY KEY,
+            signal_id TEXT,
+            setup_id TEXT,
+            position_id TEXT,
+            was_executed INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE INDEX idx_me_setup ON me_candidates(setup_id);
+        CREATE TABLE gann_signals (
+            candidate_id TEXT NOT NULL,
+            signal_id TEXT NOT NULL,
+            setup_id TEXT
+        );
         """
     )
     return conn
@@ -491,6 +529,169 @@ def validate_perf_audit_stats(
         )
 
 
+def _record_capped_err(bucket: List[str], msg: str, cap: int = 10) -> None:
+    if len(bucket) < cap:
+        bucket.append(msg)
+
+
+def _validate_market_edge_v3_row(
+    row: List[str],
+    col_idx: Dict[str, int],
+    row_no: int,
+    stats: StreamedCSVStats,
+) -> None:
+    errs = stats.me_v3_errors
+    sv = row[col_idx["SchemaVersion"]].strip()
+    if sv != "V924_MARKET_EDGE_SCHEMA_V3":
+        _record_capped_err(errs, f"row#{row_no}: SchemaVersion={sv!r} != V924_MARKET_EDGE_SCHEMA_V3")
+
+    cid = row[col_idx["CandidateID"]].strip()
+    if not cid.startswith("CAND_"):
+        _record_capped_err(errs, f"row#{row_no}: invalid CandidateID={cid!r}")
+
+    direction = row[col_idx["Direction"]].strip()
+    rpt = row[col_idx["ReferencePriceType"]].strip()
+    if rpt not in VALID_REF_PRICE_TYPES:
+        _record_capped_err(errs, f"row#{row_no}: ReferencePriceType={rpt!r} invalid")
+    elif (direction == "BUY" and rpt != "ASK_ENTRY_BID_EXIT") or (direction == "SELL" and rpt != "BID_ENTRY_ASK_EXIT"):
+        _record_capped_err(errs, f"row#{row_no}: Direction={direction} mismatches ReferencePriceType={rpt}")
+
+    try:
+        rbid = float(row[col_idx["RefEntryBid"]].strip())
+        rask = float(row[col_idx["RefEntryAsk"]].strip())
+        rprc = float(row[col_idx["RefEntryPrice"]].strip())
+        if not (math.isfinite(rbid) and math.isfinite(rask) and math.isfinite(rprc)):
+            raise ValueError("non-finite")
+        if rbid <= 0.0 or rask <= 0.0 or rask + 1e-9 < rbid:
+            _record_capped_err(errs, f"row#{row_no}: invalid RefEntryBid={rbid}/RefEntryAsk={rask}")
+        exp_ref = rask if direction == "BUY" else rbid
+        if abs(rprc - exp_ref) > 1e-5:
+            _record_capped_err(errs, f"row#{row_no}: RefEntryPrice={rprc} != expected {exp_ref} for {direction}")
+    except ValueError:
+        _record_capped_err(errs, f"row#{row_no}: non-numeric RefEntryBid/Ask/Price")
+
+    was_exec = row[col_idx["WasExecuted"]].strip() == "1"
+    sig_acc = row[col_idx["SignalAccepted"]].strip() == "1"
+    rej = row[col_idx["RejectionReason"]].strip()
+    sid_str = row[col_idx["SetupID"]].strip()
+    pid_str = row[col_idx["PositionID"]].strip()
+    sig_id = row[col_idx["SignalID"]].strip()
+    if was_exec:
+        stats.me_executed_rows += 1
+        if not sid_str or not sid_str.isdigit() or int(sid_str) <= 0:
+            _record_capped_err(errs, f"row#{row_no}: executed row missing positive SetupID={sid_str!r}")
+        if sig_acc and rej != "ACCEPTED":
+            _record_capped_err(errs, f"row#{row_no}: SignalAccepted=1 but RejectionReason={rej!r}")
+        if not sig_id.startswith("SIG_"):
+            _record_capped_err(errs, f"row#{row_no}: executed row missing valid SignalID={sig_id!r}")
+    else:
+        stats.me_rejected_rows += 1
+        if sid_str != "" or pid_str != "":
+            _record_capped_err(errs, f"row#{row_no}: non-executed row fabricated SetupID={sid_str!r}/PositionID={pid_str!r}")
+        if not rej:
+            _record_capped_err(errs, f"row#{row_no}: non-executed row missing RejectionReason")
+
+    t0_atr_valid = row[col_idx["T0ATRValid"]].strip() == "1"
+    prev_comp = True
+    last_comp = False
+    for hm in MARKET_EDGE_HORIZONS_MIN:
+        hs = f"{hm}m"
+        comp = row[col_idx[f"Complete_{hs}"]].strip() == "1"
+        mfe_s = row[col_idx[f"MFE_{hs}"]].strip()
+        mae_s = row[col_idx[f"MAE_{hs}"]].strip()
+        tt_mfe_s = row[col_idx[f"TimeToMFE_{hs}"]].strip()
+        tt_mae_s = row[col_idx[f"TimeToMAE_{hs}"]].strip()
+        ret_s = row[col_idx[f"Return_{hs}"]].strip()
+        to_s = row[col_idx[f"TouchOrder_1ATR_{hs}"]].strip()
+        if comp and not prev_comp:
+            _record_capped_err(errs, f"row#{row_no}: horizon Complete_{hs}=1 while shorter horizon was incomplete")
+        prev_comp = comp
+        last_comp = comp
+        if comp:
+            try:
+                mfe_v = float(mfe_s)
+                mae_v = float(mae_s)
+                ret_v = float(ret_s)
+                tt1 = int(tt_mfe_s)
+                tt2 = int(tt_mae_s)
+                if not (math.isfinite(mfe_v) and math.isfinite(mae_v) and math.isfinite(ret_v)):
+                    raise ValueError("non-finite")
+                if mfe_v < -1e-9 or mae_v < -1e-9:
+                    _record_capped_err(errs, f"row#{row_no}: negative MFE/MAE at {hs}: {mfe_v}/{mae_v}")
+                if tt1 < 0 or tt2 < 0:
+                    _record_capped_err(errs, f"row#{row_no}: negative TimeToMFE/MAE at {hs}: {tt1}/{tt2}")
+            except ValueError:
+                _record_capped_err(errs, f"row#{row_no}: non-numeric complete horizon fields at {hs}")
+            if t0_atr_valid and to_s not in VALID_TOUCH_ORDER_TOKENS:
+                _record_capped_err(errs, f"row#{row_no}: invalid TouchOrder_1ATR_{hs}={to_s!r}")
+        else:
+            if any(v != "" for v in (mfe_s, mae_s, tt_mfe_s, tt_mae_s, ret_s, to_s)):
+                _record_capped_err(errs, f"row#{row_no}: incomplete horizon {hs} leaked partial label values")
+
+    h12_comp = row[col_idx["HorizonComplete"]].strip() == "1"
+    max_comp = row[col_idx["MaxHorizonComplete"]].strip() == "1"
+    is_cens = row[col_idx["IsCensored"]].strip() == "1"
+    cens_reason = row[col_idx["CensorReason"]].strip()
+    if max_comp != (last_comp and h12_comp):
+        _record_capped_err(errs, f"row#{row_no}: MaxHorizonComplete={max_comp} mismatches Complete_240m={last_comp} & HorizonComplete={h12_comp}")
+    if is_cens:
+        stats.me_censored_rows += 1
+        if not cens_reason:
+            _record_capped_err(errs, f"row#{row_no}: IsCensored=1 but CensorReason is empty")
+    else:
+        stats.me_completed_rows += 1
+        if not max_comp:
+            _record_capped_err(errs, f"row#{row_no}: IsCensored=0 but MaxHorizonComplete=0")
+
+
+def _validate_rx_labels_v3_row(
+    row: List[str],
+    col_idx: Dict[str, int],
+    row_no: int,
+    stats: StreamedCSVStats,
+) -> None:
+    errs = stats.rx_quality_errors
+    is_fin = row[col_idx["IsFinalized"]].strip() == "1"
+    is_cens = row[col_idx["IsCensored"]].strip() == "1"
+    fev = row[col_idx["FinalEvent"]].strip()
+    epath = row[col_idx["EventPath"]].strip()
+    is_ext = row[col_idx["IsExternalClose"]].strip() == "1"
+    if is_fin and not is_cens:
+        if not epath:
+            _record_capped_err(errs, f"RX_Labels row#{row_no}: finalized setup has empty EventPath")
+        if fev == "TP":
+            if is_ext:
+                _record_capped_err(errs, f"RX_Labels row#{row_no}: broker TP close misclassified as IsExternalClose=1")
+            try:
+                mstep = int(row[col_idx["MaxStep"]].strip())
+            except ValueError:
+                mstep = 0
+            if 1 <= mstep <= 3:
+                h_col = f"HitTP{mstep}"
+                if row[col_idx[h_col]].strip() != "1":
+                    _record_capped_err(errs, f"RX_Labels row#{row_no}: FinalEvent=TP at MaxStep={mstep} but {h_col}!=1")
+        if fev == "STOP" and is_ext:
+            _record_capped_err(errs, f"RX_Labels row#{row_no}: STOP close misclassified as IsExternalClose=1")
+
+
+def _validate_rx_events_v3_row(
+    row: List[str],
+    col_idx: Dict[str, int],
+    row_no: int,
+    stats: StreamedCSVStats,
+) -> None:
+    errs = stats.rx_quality_errors
+    ename = row[col_idx["EventName"]].strip()
+    eprice_s = row[col_idx["EventPrice"]].strip()
+    if ename in ("BROKER_TP_CLOSE", "BROKER_SL_CLOSE", "EXIT_COMPLETED", "TP1_TOUCH", "TP2_TOUCH", "TP3_TOUCH", "TP4_TOUCH", "TP5_TOUCH"):
+        try:
+            ep = float(eprice_s)
+            if not math.isfinite(ep) or ep <= 0.0:
+                _record_capped_err(errs, f"RX_Events row#{row_no}: {ename} has non-positive EventPrice={eprice_s!r}")
+        except ValueError:
+            _record_capped_err(errs, f"RX_Events row#{row_no}: {ename} has non-numeric EventPrice={eprice_s!r}")
+
+
 def stream_validate_csv(
     path: Path,
     dataset_id: str,
@@ -505,6 +706,7 @@ def stream_validate_csv(
     expected_symbol: Optional[str] = None,
     expected_timeframe: Optional[str] = None,
     perf_profile: Optional[Dict[str, Any]] = None,
+    is_phase_2_3: bool = False,
 ) -> StreamedCSVStats:
     stats = StreamedCSVStats(dataset_id=dataset_id, filename=path.name)
     stats.file_size_bytes = path.stat().st_size
@@ -610,6 +812,29 @@ def stream_validate_csv(
             fev_i = col_idx.get("FinalEvent")
             cens_i = col_idx.get("IsCensored", col_idx.get("Censored"))
             pnl_i = col_idx.get("FinalProfit")
+            cand_i = col_idx.get("CandidateID")
+            sig_i = col_idx.get("SignalID")
+            was_exec_i = col_idx.get("WasExecuted")
+
+            has_me_v3_cols = (
+                is_phase_2_3
+                and dataset_id == "DS-04"
+                and "CandidateID" in col_idx
+                and "ReferencePriceType" in col_idx
+                and "Complete_240m" in col_idx
+            )
+            has_rx_lbl_v3_cols = (
+                is_phase_2_3
+                and dataset_id == "DS-05b"
+                and "EventPath" in col_idx
+                and "IsExternalClose" in col_idx
+            )
+            has_rx_evt_v3_cols = (
+                is_phase_2_3
+                and dataset_id == "DS-05c"
+                and "EventName" in col_idx
+                and "EventPrice" in col_idx
+            )
 
             has_perf_cols = (
                 dataset_id == "DS-09"
@@ -685,16 +910,58 @@ def stream_validate_csv(
                             except ValueError:
                                 stats.rx_invalid_profit_rows += 1
 
+                if has_me_v3_cols:
+                    _validate_market_edge_v3_row(row, col_idx, data_line_no, stats)
+                if has_rx_lbl_v3_cols:
+                    _validate_rx_labels_v3_row(row, col_idx, data_line_no, stats)
+                if has_rx_evt_v3_cols:
+                    _validate_rx_events_v3_row(row, col_idx, data_line_no, stats)
+
                 if conn is None:
                     continue
 
-                if dataset_id == "DS-05a" and setup_i is not None:
-                    pid = row[pos_i] if pos_i is not None else ""
-                    batch.append((row[setup_i], pid))
+                if is_phase_2_3 and dataset_id == "DS-02" and cand_i is not None:
+                    batch.append((row[cand_i],))
                     if len(batch) >= BATCH_SIZE:
                         _flush_unique_batch(
                             conn,
-                            "INSERT INTO rx_features(setup_id, position_id) VALUES (?, ?)",
+                            "INSERT INTO div_candidates(candidate_id) VALUES (?)",
+                            batch,
+                            stats,
+                            "CandidateID",
+                        )
+                elif is_phase_2_3 and dataset_id == "DS-03" and cand_i is not None and sig_i is not None:
+                    sid_v = row[setup_i] if setup_i is not None else ""
+                    batch.append((row[cand_i], row[sig_i], sid_v))
+                    if len(batch) >= BATCH_SIZE:
+                        _flush_ignore_batch(
+                            conn,
+                            "INSERT INTO gann_signals(candidate_id, signal_id, setup_id) VALUES (?, ?, ?)",
+                            batch,
+                        )
+                elif is_phase_2_3 and dataset_id == "DS-04" and cand_i is not None:
+                    sig_v = row[sig_i] if sig_i is not None else ""
+                    sid_v = row[setup_i] if setup_i is not None else ""
+                    pid_v = row[pos_i] if pos_i is not None else ""
+                    wex_v = 1 if (was_exec_i is not None and row[was_exec_i].strip() == "1") else 0
+                    batch.append((row[cand_i], sig_v, sid_v, pid_v, wex_v))
+                    if len(batch) >= BATCH_SIZE:
+                        _flush_unique_batch(
+                            conn,
+                            "INSERT INTO me_candidates(candidate_id, signal_id, setup_id, position_id, was_executed) VALUES (?, ?, ?, ?, ?)",
+                            batch,
+                            stats,
+                            "CandidateID",
+                        )
+                elif dataset_id == "DS-05a" and setup_i is not None:
+                    pid = row[pos_i] if pos_i is not None else ""
+                    cid = row[cand_i] if cand_i is not None else ""
+                    sid_str = row[sig_i] if sig_i is not None else ""
+                    batch.append((row[setup_i], pid, cid, sid_str))
+                    if len(batch) >= BATCH_SIZE:
+                        _flush_unique_batch(
+                            conn,
+                            "INSERT INTO rx_features(setup_id, position_id, candidate_id, signal_id) VALUES (?, ?, ?, ?)",
                             batch,
                             stats,
                             "SetupID",
@@ -704,11 +971,13 @@ def stream_validate_csv(
                     fev = row[fev_i] if fev_i is not None else ""
                     cens_raw = row[cens_i].strip().lower() if cens_i is not None else "0"
                     cens_int = 1 if cens_raw in ("1", "true", "yes") else 0
-                    batch.append((row[setup_i], pid, fev, cens_int))
+                    cid = row[cand_i] if cand_i is not None else ""
+                    sid_str = row[sig_i] if sig_i is not None else ""
+                    batch.append((row[setup_i], pid, fev, cens_int, cid, sid_str))
                     if len(batch) >= BATCH_SIZE:
                         _flush_unique_batch(
                             conn,
-                            "INSERT INTO rx_labels(setup_id, position_id, final_event, is_censored) VALUES (?, ?, ?, ?)",
+                            "INSERT INTO rx_labels(setup_id, position_id, final_event, is_censored, candidate_id, signal_id) VALUES (?, ?, ?, ?, ?, ?)",
                             batch,
                             stats,
                             "SetupID",
@@ -728,11 +997,13 @@ def stream_validate_csv(
                         st_no = -1
                     if st_no < 1 or st_no > 5:
                         stats.invalid_steps += 1
-                    batch.append((row[rec_i], row[setup_i], st_no))
+                    cid = row[cand_i] if cand_i is not None else ""
+                    sid_str = row[sig_i] if sig_i is not None else ""
+                    batch.append((row[rec_i], row[setup_i], st_no, cid, sid_str))
                     if len(batch) >= BATCH_SIZE:
                         _flush_unique_batch(
                             conn,
-                            "INSERT INTO pos_open(record_id, setup_id, step_no) VALUES (?, ?, ?)",
+                            "INSERT INTO pos_open(record_id, setup_id, step_no, candidate_id, signal_id) VALUES (?, ?, ?, ?, ?)",
                             batch,
                             stats,
                             "RecordID",
@@ -744,11 +1015,13 @@ def stream_validate_csv(
                         st_no = -1
                     if st_no < 1 or st_no > 5:
                         stats.invalid_steps += 1
-                    batch.append((row[rec_i], row[setup_i], st_no))
+                    cid = row[cand_i] if cand_i is not None else ""
+                    sid_str = row[sig_i] if sig_i is not None else ""
+                    batch.append((row[rec_i], row[setup_i], st_no, cid, sid_str))
                     if len(batch) >= BATCH_SIZE:
                         _flush_unique_batch(
                             conn,
-                            "INSERT INTO step_place(record_id, setup_id, step_no) VALUES (?, ?, ?)",
+                            "INSERT INTO step_place(record_id, setup_id, step_no, candidate_id, signal_id) VALUES (?, ?, ?, ?, ?)",
                             batch,
                             stats,
                             "RecordID",
@@ -765,10 +1038,32 @@ def stream_validate_csv(
                         )
 
             if conn is not None and batch:
-                if dataset_id == "DS-05a":
+                if is_phase_2_3 and dataset_id == "DS-02":
                     _flush_unique_batch(
                         conn,
-                        "INSERT INTO rx_features(setup_id, position_id) VALUES (?, ?)",
+                        "INSERT INTO div_candidates(candidate_id) VALUES (?)",
+                        batch,
+                        stats,
+                        "CandidateID",
+                    )
+                elif is_phase_2_3 and dataset_id == "DS-03":
+                    _flush_ignore_batch(
+                        conn,
+                        "INSERT INTO gann_signals(candidate_id, signal_id, setup_id) VALUES (?, ?, ?)",
+                        batch,
+                    )
+                elif is_phase_2_3 and dataset_id == "DS-04":
+                    _flush_unique_batch(
+                        conn,
+                        "INSERT INTO me_candidates(candidate_id, signal_id, setup_id, position_id, was_executed) VALUES (?, ?, ?, ?, ?)",
+                        batch,
+                        stats,
+                        "CandidateID",
+                    )
+                elif dataset_id == "DS-05a":
+                    _flush_unique_batch(
+                        conn,
+                        "INSERT INTO rx_features(setup_id, position_id, candidate_id, signal_id) VALUES (?, ?, ?, ?)",
                         batch,
                         stats,
                         "SetupID",
@@ -776,7 +1071,7 @@ def stream_validate_csv(
                 elif dataset_id == "DS-05b":
                     _flush_unique_batch(
                         conn,
-                        "INSERT INTO rx_labels(setup_id, position_id, final_event, is_censored) VALUES (?, ?, ?, ?)",
+                        "INSERT INTO rx_labels(setup_id, position_id, final_event, is_censored, candidate_id, signal_id) VALUES (?, ?, ?, ?, ?, ?)",
                         batch,
                         stats,
                         "SetupID",
@@ -790,7 +1085,7 @@ def stream_validate_csv(
                 elif dataset_id == "DS-06":
                     _flush_unique_batch(
                         conn,
-                        "INSERT INTO pos_open(record_id, setup_id, step_no) VALUES (?, ?, ?)",
+                        "INSERT INTO pos_open(record_id, setup_id, step_no, candidate_id, signal_id) VALUES (?, ?, ?, ?, ?)",
                         batch,
                         stats,
                         "RecordID",
@@ -798,7 +1093,7 @@ def stream_validate_csv(
                 elif dataset_id == "DS-07":
                     _flush_unique_batch(
                         conn,
-                        "INSERT INTO step_place(record_id, setup_id, step_no) VALUES (?, ?, ?)",
+                        "INSERT INTO step_place(record_id, setup_id, step_no, candidate_id, signal_id) VALUES (?, ?, ?, ?, ?)",
                         batch,
                         stats,
                         "RecordID",
@@ -840,6 +1135,16 @@ def stream_validate_csv(
         res.fail(
             "RX_LABELS_INVALID_PROFIT",
             f"{dataset_id} ({path.name}): {stats.rx_invalid_profit_rows} non-EOT rows have non-numeric/non-finite FinalProfit",
+        )
+    if stats.me_v3_errors:
+        res.fail(
+            "MARKET_EDGE_V3_INTEGRITY_ERROR",
+            f"{dataset_id} ({path.name}): {'; '.join(stats.me_v3_errors[:5])}",
+        )
+    if stats.rx_quality_errors:
+        res.fail(
+            "RX_LABEL_QUALITY_ERROR",
+            f"{dataset_id} ({path.name}): {'; '.join(stats.rx_quality_errors[:5])}",
         )
     if dataset_id == "DS-09" and has_perf_cols:
         validate_perf_audit_stats(stats, res, perf_profile=perf_profile)
@@ -1025,6 +1330,10 @@ def verify_sqlite_joins(
     trade_summary: Optional[Dict[str, Any]],
     rx_labels_stats: Optional[StreamedCSVStats],
     res: VerificationResult,
+    is_phase_2_3: bool = False,
+    has_div_cands: bool = False,
+    has_gann: bool = False,
+    has_market_edge: bool = False,
 ) -> Dict[str, Any]:
     cur = conn.cursor()
 
@@ -1157,6 +1466,90 @@ def verify_sqlite_joins(
             res=res,
         )
 
+    # 7. Phase 2.3 Cross-Dataset ID Linkage Verification (CandidateID / SignalID / SetupID / PositionID)
+    me_join_summary: Dict[str, Any] = {}
+    if is_phase_2_3:
+        div_cnt = cur.execute("SELECT COUNT(*) FROM div_candidates").fetchone()[0] if has_div_cands else 0
+        me_cnt = cur.execute("SELECT COUNT(*) FROM me_candidates").fetchone()[0] if has_market_edge else 0
+        me_exec_cnt = cur.execute("SELECT COUNT(*) FROM me_candidates WHERE was_executed = 1").fetchone()[0] if has_market_edge else 0
+        gann_cnt = cur.execute("SELECT COUNT(*) FROM gann_signals").fetchone()[0] if has_gann else 0
+
+        if has_div_cands and has_market_edge:
+            if div_cnt > 0 and me_cnt == 0:
+                res.fail("MARKET_EDGE_ZERO_ROWS", f"DivergenceCandidates has {div_cnt} rows but MarketEdge has 0 rows")
+            div_not_in_me = cur.execute(
+                "SELECT COUNT(*) FROM div_candidates d LEFT JOIN me_candidates m ON d.candidate_id = m.candidate_id WHERE m.candidate_id IS NULL"
+            ).fetchone()[0]
+            me_not_in_div = cur.execute(
+                "SELECT COUNT(*) FROM me_candidates m LEFT JOIN div_candidates d ON m.candidate_id = d.candidate_id WHERE d.candidate_id IS NULL"
+            ).fetchone()[0]
+            if div_not_in_me > 0 or me_not_in_div > 0:
+                res.fail(
+                    "CANDIDATE_ID_LINKAGE_MISMATCH",
+                    f"DS-02 <-> DS-04 CandidateID mismatch: {div_not_in_me} in DS-02 missing from DS-04, {me_not_in_div} in DS-04 missing from DS-02",
+                )
+
+        if has_market_edge and has_gann and gann_cnt > 0:
+            gann_missing = cur.execute(
+                "SELECT COUNT(*) FROM gann_signals g LEFT JOIN me_candidates m ON g.candidate_id = m.candidate_id WHERE m.candidate_id IS NULL"
+            ).fetchone()[0]
+            if gann_missing > 0:
+                res.fail(
+                    "GANN_CANDIDATE_ID_ORPHAN",
+                    f"{gann_missing} DS-03 GannSignal rows reference a CandidateID absent from DS-04 MarketEdge",
+                )
+
+        if has_market_edge and rx_f_cnt > 0:
+            me_exec_missing_rx = cur.execute(
+                "SELECT COUNT(*) FROM me_candidates m LEFT JOIN rx_features f ON m.setup_id = f.setup_id WHERE m.was_executed = 1 AND f.setup_id IS NULL"
+            ).fetchone()[0]
+            if me_exec_missing_rx > 0:
+                res.fail(
+                    "MARKET_EDGE_EXECUTED_SETUP_ORPHAN",
+                    f"{me_exec_missing_rx} executed DS-04 rows reference a SetupID absent from RX_Features",
+                )
+            rx_missing_me = cur.execute(
+                "SELECT COUNT(*) FROM rx_features f LEFT JOIN me_candidates m ON f.candidate_id = m.candidate_id WHERE f.candidate_id != '' AND (m.candidate_id IS NULL OR m.setup_id != f.setup_id)"
+            ).fetchone()[0]
+            if rx_missing_me > 0:
+                res.fail(
+                    "RX_CANDIDATE_ID_JOIN_MISMATCH",
+                    f"{rx_missing_me} RX_Features setups failed CandidateID/SetupID join to DS-04 MarketEdge",
+                )
+            rx_pos_mismatch = cur.execute(
+                "SELECT COUNT(*) FROM rx_features f JOIN me_candidates m ON f.setup_id = m.setup_id WHERE m.was_executed = 1 AND m.position_id != '' AND f.position_id != '' AND m.position_id != f.position_id"
+            ).fetchone()[0]
+            if rx_pos_mismatch > 0:
+                res.fail(
+                    "MARKET_EDGE_POSITION_ID_MISMATCH",
+                    f"{rx_pos_mismatch} executed DS-04 rows have PositionID != RX_Features Step1 PositionID",
+                )
+            if has_pos_open:
+                po_cand_mismatch = cur.execute(
+                    "SELECT COUNT(*) FROM pos_open p JOIN rx_features f ON p.setup_id = f.setup_id WHERE p.candidate_id != f.candidate_id OR p.signal_id != f.signal_id"
+                ).fetchone()[0]
+                if po_cand_mismatch > 0:
+                    res.fail(
+                        "POS_OPEN_ID_PROPAGATION_MISMATCH",
+                        f"{po_cand_mismatch} PositionOpenDataset rows have CandidateID/SignalID != RX_Features",
+                    )
+            if has_step_place:
+                sp_cand_mismatch = cur.execute(
+                    "SELECT COUNT(*) FROM step_place s JOIN rx_features f ON s.setup_id = f.setup_id WHERE s.candidate_id != f.candidate_id OR s.signal_id != f.signal_id"
+                ).fetchone()[0]
+                if sp_cand_mismatch > 0:
+                    res.fail(
+                        "STEP_PLACE_ID_PROPAGATION_MISMATCH",
+                        f"{sp_cand_mismatch} StepPlacementResearch rows have CandidateID/SignalID != RX_Features",
+                    )
+
+        me_join_summary = {
+            "div_candidates": div_cnt,
+            "market_edge_candidates": me_cnt,
+            "market_edge_executed": me_exec_cnt,
+            "gann_signal_rows": gann_cnt,
+        }
+
     out = {
         "rx_features_setups": rx_f_cnt,
         "rx_labels_setups": rx_l_cnt,
@@ -1168,6 +1561,8 @@ def verify_sqlite_joins(
     }
     if outcome_summary:
         out["outcomes"] = outcome_summary
+    if me_join_summary:
+        out["phase_2_3_id_linkage"] = me_join_summary
     return out
 
 
@@ -1493,9 +1888,13 @@ def verify_phase_2_1_run(run_dir: Path) -> VerificationResult:
 
     contract_phase = str(manifest.get("contract_phase", ""))
     is_phase_2_2 = (contract_phase == "2.2" or contract_phase.startswith("2.2."))
-    require_v212_entry_flags = (contract_phase == "2.1.2" or is_phase_2_2)
+    is_phase_2_3 = schema_is_phase_2_3(contract_phase)
+    is_phase_2_2_plus = (is_phase_2_2 or is_phase_2_3)
+    require_v212_entry_flags = (contract_phase == "2.1.2" or is_phase_2_2_plus)
     perf_profile = resolve_perf_audit_profile(contract_phase)
-    if is_phase_2_2:
+    if is_phase_2_3:
+        res.mode = "PHASE_2_3_STRICT"
+    elif is_phase_2_2:
         res.mode = "PHASE_2_2_STRICT"
 
     run_id = manifest.get("run_id")
@@ -1697,7 +2096,8 @@ def verify_phase_2_1_run(run_dir: Path) -> VerificationResult:
         db_path = Path(tmp_dir) / "contract.sqlite3"
         conn = init_sqlite(db_path)
         try:
-            for ds_id, cat in DATASET_CATALOG.items():
+            for ds_id in DATASET_CATALOG:
+                cat = resolve_dataset_spec(ds_id, contract_phase)
                 if ds_id not in entries_by_id:
                     continue
                 entry = entries_by_id[ds_id]
@@ -1734,8 +2134,8 @@ def verify_phase_2_1_run(run_dir: Path) -> VerificationResult:
                             f"{ds_id} ({fn}) missing header_written field in Phase 2.1.2 manifest",
                         )
 
-                # Filename RunID binding check
-                if cat["runid_mode"] == "exact" and run_id not in fn:
+                # Filename RunID binding check (DS-04 MarketEdge binds RunID in-column, not in filename)
+                if cat["runid_mode"] == "exact" and ds_id != "DS-04" and run_id not in fn:
                     res.fail("FILENAME_RUNID_MISMATCH", f"{ds_id} filename {fn!r} does not contain RunID {run_id!r}")
                 elif cat["runid_mode"] == "rx_prefix" and rx_run_id not in fn:
                     res.fail("FILENAME_RUNID_MISMATCH", f"{ds_id} filename {fn!r} does not contain {rx_run_id!r}")
@@ -1786,7 +2186,7 @@ def verify_phase_2_1_run(run_dir: Path) -> VerificationResult:
                 if cat["kind"] != "csv":
                     continue
 
-                expected_cols = resolve_expected_columns(ds_id, rx_mtf_layout)
+                expected_cols = resolve_expected_columns(ds_id, rx_mtf_layout, contract_phase=contract_phase)
                 exp_rid = None
                 if cat["runid_mode"] == "exact":
                     exp_rid = run_id
@@ -1819,6 +2219,7 @@ def verify_phase_2_1_run(run_dir: Path) -> VerificationResult:
                     expected_symbol=manifest_sym if ds_id == "DS-09" else None,
                     expected_timeframe=manifest_tf if ds_id == "DS-09" else None,
                     perf_profile=perf_profile if ds_id == "DS-09" else None,
+                    is_phase_2_3=is_phase_2_3,
                 )
                 csv_stats[ds_id] = st
 
@@ -1831,8 +2232,8 @@ def verify_phase_2_1_run(run_dir: Path) -> VerificationResult:
                 if ds_id == "DS-09" and st.row_count == 0:
                     res.fail("EMPTY_PERF_AUDIT_CSV", f"{ds_id} ({fn}) has 0 data rows")
 
-            # Phase 2.2: Independent verification of div_stream_metrics & PERF_AUDIT COUNTER reconciliation
-            if is_phase_2_2:
+            # Phase 2.2+: Independent verification of div_stream_metrics & PERF_AUDIT COUNTER reconciliation
+            if is_phase_2_2_plus:
                 dsm = manifest.get("div_stream_metrics")
                 if not isinstance(dsm, dict):
                     res.fail("MISSING_DIV_STREAM_METRICS", "Phase 2.2 manifest missing required div_stream_metrics object")
@@ -1911,6 +2312,71 @@ def verify_phase_2_1_run(run_dir: Path) -> VerificationResult:
                                         f"PERF_AUDIT COUNTER {c_name}={p_cnts[c_name]} != manifest div_stream_metrics.{m_key}={dsm[m_key]}",
                                     )
 
+            # Phase 2.3: Independent verification of me_stream_metrics & PERF_AUDIT V3 MarketEdge COUNTER reconciliation
+            if is_phase_2_3:
+                msm = manifest.get("me_stream_metrics")
+                if not isinstance(msm, dict):
+                    res.fail("MISSING_ME_STREAM_METRICS", "Phase 2.3 manifest missing required me_stream_metrics object")
+                else:
+                    missing_msm = [k for k in ME_STREAM_MANIFEST_KEYS if k not in msm]
+                    if missing_msm:
+                        res.fail(
+                            "INCOMPLETE_ME_STREAM_METRICS",
+                            f"me_stream_metrics missing keys: {missing_msm}",
+                        )
+                    else:
+                        if not isinstance(msm["enabled"], bool):
+                            res.fail("INVALID_ME_STREAM_METRIC", f"me_stream_metrics.enabled={msm['enabled']!r} must be bool")
+                        if msm["schema_version"] != "V924_MARKET_EDGE_SCHEMA_V3":
+                            res.fail("INVALID_ME_SCHEMA_VERSION", f"me_stream_metrics.schema_version={msm['schema_version']!r} != V924_MARKET_EDGE_SCHEMA_V3")
+                        for k in ME_STREAM_MANIFEST_KEYS:
+                            if k in ("enabled", "schema_version"):
+                                continue
+                            if not _is_strict_int(msm[k]) or msm[k] < 0:
+                                res.fail("INVALID_ME_STREAM_METRIC", f"me_stream_metrics.{k}={msm[k]!r} must be non-negative int")
+                        if msm["buffer_threshold_bytes"] != 131072:
+                            res.fail("INVALID_ME_STREAM_CONFIG", f"me_stream_metrics.buffer_threshold_bytes={msm['buffer_threshold_bytes']} != 131072")
+                        if msm["max_batch_rows"] != 64:
+                            res.fail("INVALID_ME_STREAM_CONFIG", f"me_stream_metrics.max_batch_rows={msm['max_batch_rows']} != 64")
+                        if msm["rows_failed"] != 0:
+                            res.fail("ME_STREAM_ROWS_FAILED", f"me_stream_metrics.rows_failed={msm['rows_failed']} != 0")
+                        if msm["rows_generated"] != msm["rows_successfully_written"]:
+                            res.fail("ME_STREAM_ROW_MISMATCH", f"me rows_generated={msm['rows_generated']} != rows_successfully_written={msm['rows_successfully_written']}")
+                        if msm["rows_buffered"] != msm["rows_generated"]:
+                            res.fail("ME_STREAM_BUFFERED_MISMATCH", f"me rows_buffered={msm['rows_buffered']} != rows_generated={msm['rows_generated']}")
+                        if msm["candidates_registered"] != msm["rows_generated"]:
+                            res.fail("ME_STREAM_REGISTERED_MISMATCH", f"candidates_registered={msm['candidates_registered']} != rows_generated={msm['rows_generated']}")
+                        if msm["candidates_completed"] + msm["candidates_censored"] != msm["candidates_registered"]:
+                            res.fail("ME_STREAM_COMPLETION_SUM_MISMATCH", f"completed({msm['candidates_completed']})+censored({msm['candidates_censored']}) != registered({msm['candidates_registered']})")
+                        if msm["candidates_executed"] + msm["candidates_rejected"] != msm["candidates_registered"]:
+                            res.fail("ME_STREAM_EXECUTION_SUM_MISMATCH", f"executed({msm['candidates_executed']})+rejected({msm['candidates_rejected']}) != registered({msm['candidates_registered']})")
+                        if msm["bytes_generated"] != msm["bytes_written"]:
+                            res.fail("ME_STREAM_BYTE_MISMATCH", f"me bytes_generated={msm['bytes_generated']} != bytes_written={msm['bytes_written']}")
+                        if msm["peak_buffer_usage_bytes"] > msm["buffer_threshold_bytes"]:
+                            res.fail("ME_STREAM_BUFFER_OVERFLOW", f"me peak_buffer_usage_bytes={msm['peak_buffer_usage_bytes']} > buffer_threshold_bytes={msm['buffer_threshold_bytes']}")
+                        if "DS-04" in csv_stats:
+                            ds4_st = csv_stats["DS-04"]
+                            if msm["rows_successfully_written"] != ds4_st.row_count:
+                                res.fail("ME_STREAM_DS04_ROW_MISMATCH", f"me_stream_metrics.rows_successfully_written={msm['rows_successfully_written']} != DS-04 actual rows={ds4_st.row_count}")
+                            if msm["bytes_written"] != ds4_st.file_size_bytes:
+                                res.fail("ME_STREAM_DS04_BYTE_MISMATCH", f"me_stream_metrics.bytes_written={msm['bytes_written']} != DS-04 actual disk bytes={ds4_st.file_size_bytes}")
+                            if msm["candidates_completed"] != ds4_st.me_completed_rows or msm["candidates_censored"] != ds4_st.me_censored_rows:
+                                res.fail("ME_STREAM_CENSOR_COUNT_MISMATCH", f"me_stream_metrics completed/censored ({msm['candidates_completed']}/{msm['candidates_censored']}) != DS-04 ({ds4_st.me_completed_rows}/{ds4_st.me_censored_rows})")
+                            if msm["candidates_executed"] != ds4_st.me_executed_rows or msm["candidates_rejected"] != ds4_st.me_rejected_rows:
+                                res.fail("ME_STREAM_EXEC_COUNT_MISMATCH", f"me_stream_metrics executed/rejected ({msm['candidates_executed']}/{msm['candidates_rejected']}) != DS-04 ({ds4_st.me_executed_rows}/{ds4_st.me_rejected_rows})")
+                            if ds4_st.row_count > 0 and msm["flush_count"] < 1:
+                                res.fail("ME_STREAM_ZERO_FLUSHES", "DS-04 has rows but me_stream_metrics.flush_count < 1")
+                            if ds4_st.row_count > 0 and msm["max_row_size_bytes"] <= 0:
+                                res.fail("ME_STREAM_INVALID_MAX_ROW", "DS-04 has rows but max_row_size_bytes <= 0")
+                        if "DS-09" in csv_stats:
+                            p_cnts = csv_stats["DS-09"].perf_counter_values
+                            for c_name, m_key in PERF_AUDIT_ME_COUNTER_TO_MANIFEST_KEY.items():
+                                if c_name in p_cnts and p_cnts[c_name] != msm[m_key]:
+                                    res.fail(
+                                        "ME_STREAM_COUNTER_MANIFEST_MISMATCH",
+                                        f"PERF_AUDIT COUNTER {c_name}={p_cnts[c_name]} != manifest me_stream_metrics.{m_key}={msm[m_key]}",
+                                    )
+
             # Cross-check RX_Manifest.json internal row counts & columns
             if isinstance(rx_manifest_obj, dict):
                 if "DS-05a" in csv_stats:
@@ -1942,6 +2408,10 @@ def verify_phase_2_1_run(run_dir: Path) -> VerificationResult:
                 trade_summary=manifest.get("trade_summary") if isinstance(manifest.get("trade_summary"), dict) else None,
                 rx_labels_stats=csv_stats.get("DS-05b"),
                 res=res,
+                is_phase_2_3=is_phase_2_3,
+                has_div_cands=("DS-02" in csv_stats),
+                has_gann=("DS-03" in csv_stats),
+                has_market_edge=("DS-04" in csv_stats),
             )
 
             res.summary = {

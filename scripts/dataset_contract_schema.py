@@ -1,10 +1,11 @@
-"""Ground-truth FAM v9.243 (7adff72) Dataset Contract Schema (Versioned: Phase 2.1.2 & Phase 2.2).
+"""Ground-truth FAM v9.243 (7adff72) Dataset Contract Schema (Versioned: Phase 2.1.2, Phase 2.2, Phase 2.3).
 
 Independent schema authority for scripts/verify_dataset_contract.py and
 scripts/compare_backtest_runs.py.
 Never blindly trust FAM_RunManifest_<RunID>.json — every mandatory dataset,
 exact 219 EA input names, versioned Profiler contracts (Phase 2.1.2 V1:
-17 FUNCTION + 6 OP; Phase 2.2 V2: 26 FUNCTION + 6 OP + 9 COUNTER),
+17 FUNCTION + 6 OP; Phase 2.2 V2: 26 FUNCTION + 6 OP + 9 COUNTER;
+Phase 2.3 V3: 37 FUNCTION + 6 OP + 25 COUNTER),
 exact run_completion_status allowlist, CSV dialects, and exact column names +
 column order for all 14 CSV datasets are verified against this independent contract.
 """
@@ -61,8 +62,25 @@ PERF_AUDIT_DIVSTREAM_FUNCTION_NAMES = (
     "DivStream_FileClose",
     "DivStream_FinalBufferDrain",
 )
+# Phase 2.3 (PERF_AUDIT_V3): 11 additional MarketEdge & MEStream independent timers
+PERF_AUDIT_ME_FUNCTION_NAMES = (
+    "ME_RegisterCandidate",
+    "ME_UpdateOnNewClosedBar",
+    "ME_CaptureGannM1AsOf",
+    "MEStream_FormatRow",
+    "MEStream_StringToUTF8",
+    "MEStream_FileOpen",
+    "MEStream_BufferAppend",
+    "MEStream_FileWriteArray",
+    "MEStream_FileFlush",
+    "MEStream_FileClose",
+    "MEStream_FinalBufferDrain",
+)
 PERF_AUDIT_FUNCTION_NAMES_V2 = (
     PERF_AUDIT_FUNCTION_NAMES + PERF_AUDIT_DIVSTREAM_FUNCTION_NAMES
+)
+PERF_AUDIT_FUNCTION_NAMES_V3 = (
+    PERF_AUDIT_FUNCTION_NAMES_V2 + PERF_AUDIT_ME_FUNCTION_NAMES
 )
 PERF_AUDIT_OP_NAMES = (
     "CopyBuffer",
@@ -83,6 +101,27 @@ PERF_AUDIT_COUNTER_NAMES_V2 = (
     "DivStream_PeakBufferUsageBytes",
     "DivStream_MaxRowSizeBytes",
 )
+PERF_AUDIT_ME_COUNTER_NAMES = (
+    "ME_CandidatesRegistered",
+    "ME_CandidatesCompleted",
+    "ME_CandidatesCensored",
+    "ME_CandidatesExecuted",
+    "ME_CandidatesRejected",
+    "ME_ActivePeak",
+    "ME_PeakMemoryBytes",
+    "MEStream_RowsGenerated",
+    "MEStream_RowsBuffered",
+    "MEStream_RowsSuccessfullyWritten",
+    "MEStream_RowsFailed",
+    "MEStream_BytesGenerated",
+    "MEStream_BytesWritten",
+    "MEStream_FlushCount",
+    "MEStream_PeakBufferUsageBytes",
+    "MEStream_MaxRowSizeBytes",
+)
+PERF_AUDIT_COUNTER_NAMES_V3 = (
+    PERF_AUDIT_COUNTER_NAMES_V2 + PERF_AUDIT_ME_COUNTER_NAMES
+)
 PERF_AUDIT_COUNTER_TO_MANIFEST_KEY = {
     "DivStream_RowsGenerated": "rows_generated",
     "DivStream_RowsBuffered": "rows_buffered",
@@ -94,10 +133,50 @@ PERF_AUDIT_COUNTER_TO_MANIFEST_KEY = {
     "DivStream_PeakBufferUsageBytes": "peak_buffer_usage_bytes",
     "DivStream_MaxRowSizeBytes": "max_row_size_bytes",
 }
+PERF_AUDIT_ME_COUNTER_TO_MANIFEST_KEY = {
+    "ME_CandidatesRegistered": "candidates_registered",
+    "ME_CandidatesCompleted": "candidates_completed",
+    "ME_CandidatesCensored": "candidates_censored",
+    "ME_CandidatesExecuted": "candidates_executed",
+    "ME_CandidatesRejected": "candidates_rejected",
+    "ME_ActivePeak": "active_peak",
+    "ME_PeakMemoryBytes": "peak_memory_bytes",
+    "MEStream_RowsGenerated": "rows_generated",
+    "MEStream_RowsBuffered": "rows_buffered",
+    "MEStream_RowsSuccessfullyWritten": "rows_successfully_written",
+    "MEStream_RowsFailed": "rows_failed",
+    "MEStream_BytesGenerated": "bytes_generated",
+    "MEStream_BytesWritten": "bytes_written",
+    "MEStream_FlushCount": "flush_count",
+    "MEStream_PeakBufferUsageBytes": "peak_buffer_usage_bytes",
+    "MEStream_MaxRowSizeBytes": "max_row_size_bytes",
+}
 DIV_STREAM_MANIFEST_KEYS = (
     "enabled",
     "buffer_threshold_bytes",
     "max_batch_rows",
+    "rows_generated",
+    "rows_buffered",
+    "rows_successfully_written",
+    "rows_failed",
+    "bytes_generated",
+    "bytes_written",
+    "flush_count",
+    "peak_buffer_usage_bytes",
+    "max_row_size_bytes",
+)
+ME_STREAM_MANIFEST_KEYS = (
+    "enabled",
+    "schema_version",
+    "buffer_threshold_bytes",
+    "max_batch_rows",
+    "candidates_registered",
+    "candidates_completed",
+    "candidates_censored",
+    "candidates_executed",
+    "candidates_rejected",
+    "active_peak",
+    "peak_memory_bytes",
     "rows_generated",
     "rows_buffered",
     "rows_successfully_written",
@@ -131,12 +210,31 @@ PERF_AUDIT_PROFILES = {
             + len(PERF_AUDIT_COUNTER_NAMES_V2)
         ),
     },
+    "V3": {
+        "version": "V3",
+        "functions": PERF_AUDIT_FUNCTION_NAMES_V3,
+        "ops": PERF_AUDIT_OP_NAMES,
+        "counters": PERF_AUDIT_COUNTER_NAMES_V3,
+        "allowed_record_types": frozenset({"FUNCTION", "OP", "COUNTER"}),
+        "expected_rows": (
+            len(PERF_AUDIT_FUNCTION_NAMES_V3)
+            + len(PERF_AUDIT_OP_NAMES)
+            + len(PERF_AUDIT_COUNTER_NAMES_V3)
+        ),
+    },
 }
+
+
+def is_phase_2_3(contract_phase: str) -> bool:
+    p = (contract_phase or "").strip()
+    return p == "2.3" or p.startswith("2.3.")
 
 
 def resolve_perf_audit_profile(contract_phase: str):
     """Return the versioned PERF_AUDIT profile for a given contract_phase string."""
     p = (contract_phase or "").strip()
+    if p == "2.3" or p.startswith("2.3."):
+        return PERF_AUDIT_PROFILES["V3"]
     if p == "2.2" or p.startswith("2.2."):
         return PERF_AUDIT_PROFILES["V2"]
     return PERF_AUDIT_PROFILES["V1"]
@@ -565,9 +663,74 @@ CSV_COLUMN_SCHEMAS = {
 
 DEFAULT_MTF_LAYOUT = ("M1", "M5", "M15", "M30", "H1", "H4")
 
-def resolve_expected_columns(dataset_id: str, mtf_layout=None):
-    """Return exact expected column tuple for dataset_id, adapting RX_Features TF prefixes if custom MTF layout."""
+# Phase 2.3 (V924_MARKET_EDGE_SCHEMA_V3) constants & additive dataset extensions
+MARKET_EDGE_HORIZONS_MIN = (5, 10, 15, 30, 60, 120, 240)
+VALID_TOUCH_ORDER_TOKENS = frozenset({"FAV_FIRST", "ADV_FIRST", "SAME_BAR_BOTH", "NONE"})
+VALID_REF_PRICE_TYPES = frozenset({"ASK_ENTRY_BID_EXIT", "BID_ENTRY_ASK_EXIT"})
+
+def _build_market_edge_v3_extension_cols():
+    cols = [
+        "CandidateID", "SignalID", "SetupID", "PositionID", "RunID",
+        "PatternType", "PivotScale", "PriceSlope12PerBar", "PriceSlope23PerBar",
+        "PriceSpreadATR4", "QualityScore", "LineClearPass", "LegacyFiltersPass",
+        "LegacyZonePass", "ReferencePriceType", "RefEntryBid", "RefEntryAsk",
+        "RefEntryPrice", "SignalAccepted", "RejectionReason",
+        "GannM1Valid", "GannM1PrimaryBull", "GannM1Above1x1",
+        "GannM1SignedDist1x1ATR", "GannM1Zone", "GannM1SlopePricePerBar",
+        "GannM1AnchorAgeBars", "GannM1Main1x1",
+    ]
+    for hm in MARKET_EDGE_HORIZONS_MIN:
+        hs = f"{hm}m"
+        cols.extend([
+            f"MFE_{hs}", f"MAE_{hs}", f"MFE_ATR_{hs}", f"MAE_ATR_{hs}",
+            f"TimeToMFE_{hs}", f"TimeToMAE_{hs}", f"TouchOrder_1ATR_{hs}",
+            f"Return_{hs}", f"Complete_{hs}",
+        ])
+    cols.extend(["MaxHorizonComplete", "IsCensored"])
+    return tuple(cols)
+
+MARKET_EDGE_V3_EXTENSION_COLS = _build_market_edge_v3_extension_cols()
+
+CSV_COLUMN_V3_EXTENSIONS = {
+    "DS-02":  ("CandidateID",),
+    "DS-03":  ("CandidateID", "SignalID", "SetupID"),
+    "DS-04":  MARKET_EDGE_V3_EXTENSION_COLS,
+    "DS-05a": ("CandidateID", "SignalID"),
+    "DS-05b": ("CandidateID", "SignalID"),
+    "DS-05c": ("CandidateID", "SignalID", "PositionID"),
+    "DS-06":  ("CandidateID", "SignalID"),
+    "DS-07":  ("CandidateID", "SignalID", "PositionID"),
+}
+
+DATASET_CATALOG_V3_COL_OVERRIDES = {
+    "DS-02":  56,
+    "DS-03":  34,
+    "DS-04":  396,
+    "DS-05a": 465,
+    "DS-05b": 35,
+    "DS-05c": 11,
+    "DS-06":  485,
+    "DS-07":  79,
+}
+
+
+def resolve_dataset_spec(dataset_id: str, contract_phase=None) -> dict:
+    """Return DATASET_CATALOG entry adjusted for contract_phase (V1/V2 vs Phase 2.3 V3)."""
+    spec = dict(DATASET_CATALOG[dataset_id])
+    if is_phase_2_3(contract_phase):
+        if dataset_id in DATASET_CATALOG_V3_COL_OVERRIDES:
+            spec["cols"] = DATASET_CATALOG_V3_COL_OVERRIDES[dataset_id]
+        if dataset_id == "DS-04":
+            spec["runid_col"] = "RunID"
+            spec["runid_mode"] = "exact"
+    return spec
+
+
+def resolve_expected_columns(dataset_id: str, mtf_layout=None, contract_phase=None):
+    """Return exact expected column tuple for dataset_id, adapting RX_Features TF prefixes and Phase 2.3 V3 extensions."""
     base = CSV_COLUMN_SCHEMAS[dataset_id]
+    if is_phase_2_3(contract_phase) and dataset_id in CSV_COLUMN_V3_EXTENSIONS:
+        base = base + CSV_COLUMN_V3_EXTENSIONS[dataset_id]
     if dataset_id != "DS-05a" or not mtf_layout:
         return base
     if isinstance(mtf_layout, str):
