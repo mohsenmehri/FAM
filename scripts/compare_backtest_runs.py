@@ -58,9 +58,12 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from dataset_contract_schema import (  # noqa: E402
+    CSV_COLUMN_V3_1_EXTENSIONS,
     CSV_COLUMN_V3_EXTENSIONS,
     DATASET_CATALOG,
     is_phase_2_3 as schema_is_phase_2_3,
+    is_phase_2_3_1 as schema_is_phase_2_3_1,
+    resolve_expected_columns,
 )
 from verify_dataset_contract import verify_phase_2_1_run  # noqa: E402
 
@@ -257,13 +260,199 @@ PHASE_2_3_RX_LABEL_FIX_COLS: Tuple[str, ...] = (
     "HitTP1",
     "HitTP2",
     "HitTP3",
+    "HitEMA200",
     "TP1Time",
     "TP2Time",
     "TP3Time",
+    "EMA200Time",
     "CloseTime",
     "EventPath",
     "IsExternalClose",
 )
+
+# Strictly classified DS-05c event families for cross-phase shared-trading-event comparison:
+# ONLY explicitly documented research-label events may differ across phases;
+# EVERY shared trading event is strictly verified by order, time, step, price, SetupID, and PositionID!
+DS05C_RESEARCH_LABEL_ONLY_EVENTS = frozenset({
+    "TP1_TOUCH",
+    "TP2_TOUCH",
+    "TP3_TOUCH",
+    "TP4_TOUCH",
+    "TP5_TOUCH",
+    "EMA200_TOUCH",
+    "STEP2_PARTIAL_FILL",
+    "STEP3_PARTIAL_FILL",
+    "STEP4_PARTIAL_FILL",
+    "STEP5_PARTIAL_FILL",
+})
+DS05C_OPEN_AND_REQUEST_EVENTS = frozenset({
+    "STEP1_OPEN",
+    "STEP2_OPEN",
+    "STEP3_OPEN",
+    "STEP4_OPEN",
+    "STEP5_OPEN",
+    "EXIT_REQUESTED",
+})
+DS05C_CLOSE_EVENTS = frozenset({
+    "EXIT_COMPLETED",
+    "BROKER_TP_CLOSE",
+    "BROKER_SL_CLOSE",
+    "EXTERNAL_CLOSE",
+    "UNKNOWN_CLOSE",
+    "CENSORED_EOT_OPEN",
+})
+DS05C_SHARED_TRADING_EVENTS = DS05C_OPEN_AND_REQUEST_EVENTS | DS05C_CLOSE_EVENTS
+
+
+def _expected_additive_extension(ds_id: str, base_phase: str, cand_phase: str) -> Tuple[str, ...]:
+    """Return exact authorized additive tail columns when upgrading from base_phase -> cand_phase."""
+    b_cols = resolve_expected_columns(ds_id, contract_phase=base_phase)
+    c_cols = resolve_expected_columns(ds_id, contract_phase=cand_phase)
+    if len(c_cols) >= len(b_cols) and c_cols[: len(b_cols)] == b_cols:
+        return c_cols[len(b_cols) :]
+    return ()
+
+
+def _compare_ds05c_shared_trading_events(
+    hdr_b: Tuple[str, ...],
+    rdr_b: Iterable[List[str]],
+    hdr_c: Tuple[str, ...],
+    rdr_c: Iterable[List[str]],
+    base_phase: str,
+    cand_phase: str,
+    comp: DatasetComparison,
+) -> DatasetComparison:
+    """Strictly compare ALL shared trading events in DS-05c across phases (NEVER skip DS-05c!).
+
+    Verifies exact order, SetupID, Step, EventTime, EventPrice (and PositionID when present on both sides)
+    for EVERY trading event. Only explicitly documented research-label events (TP1..5_TOUCH, EMA200_TOUCH,
+    STEP2..5_PARTIAL_FILL) may be added/removed between phases. Any single unintended trade event change
+    causes an immediate DIFF failure.
+    """
+    exp_ext = _expected_additive_extension("DS-05c", base_phase, cand_phase)
+    if hdr_c != hdr_b + exp_ext:
+        comp.header_match = False
+        comp.status = "DIFF"
+        comp.first_diff = {
+            "row": 0,
+            "column": "<HEADER>",
+            "baseline_value": str(hdr_b),
+            "candidate_value": str(hdr_c),
+        }
+        return comp
+
+    ci_b = {c: i for i, c in enumerate(hdr_b)}
+    ci_c = {c: i for i, c in enumerate(hdr_c)}
+    both_v23_plus = schema_is_phase_2_3(base_phase) and schema_is_phase_2_3(cand_phase)
+    have_pos_both = ("PositionID" in ci_b) and ("PositionID" in ci_c)
+
+    def _extract_trading_events(
+        rdr: Iterable[List[str]], ci: Dict[str, int], side_label: str
+    ) -> Tuple[int, List[Tuple[str, ...]], Optional[Dict[str, Any]]]:
+        total = 0
+        evts: List[Tuple[str, ...]] = []
+        unknown_err: Optional[Dict[str, Any]] = None
+        for rno, row in enumerate(rdr, start=1):
+            total += 1
+            en = row[ci["EventName"]].strip() if "EventName" in ci and ci["EventName"] < len(row) else ""
+            if en in DS05C_RESEARCH_LABEL_ONLY_EVENTS:
+                continue
+            if en not in DS05C_SHARED_TRADING_EVENTS:
+                if unknown_err is None:
+                    unknown_err = {
+                        "row": rno,
+                        "column": "EventName",
+                        "baseline_value": en if side_label == "baseline" else "<KNOWN_EVENT>",
+                        "candidate_value": en if side_label == "candidate" else "<KNOWN_EVENT>",
+                    }
+                continue
+            sid = row[ci["SetupID"]].strip() if ci["SetupID"] < len(row) else ""
+            step = row[ci["Step"]].strip() if ci["Step"] < len(row) else ""
+            et = row[ci["EventTime"]].strip() if ci["EventTime"] < len(row) else ""
+            ep = row[ci["EventPrice"]].strip() if ci["EventPrice"] < len(row) else ""
+            pid = row[ci["PositionID"]].strip() if have_pos_both and ci["PositionID"] < len(row) else ""
+
+            if en in DS05C_OPEN_AND_REQUEST_EVENTS:
+                # Open & exit-request trading events MUST match 100% strictly in ALL cross-phase pairs!
+                evts.append((sid, step, en, et, ep, pid))
+            else:
+                # Close events:
+                # - In 2.3 -> 2.3.1 (both have broker close deal info): match exact SetupID, Step, EventTime, EventPrice, PositionID
+                #   (allow EXTERNAL_CLOSE -> UNKNOWN_CLOSE taxonomy refinement ONLY when price/time match or baseline was empty).
+                # - In 2.2 -> 2.3/2.3.1 (where 2.2 wrote EXTERNAL_CLOSE with price=0.00 / TimeCurrent()):
+                #   strictly match exact SetupID, Step, and chronological slot ("<CLOSE_EVENT>").
+                if both_v23_plus:
+                    norm_close = "EXTERNAL_OR_UNKNOWN_CLOSE" if en in ("EXTERNAL_CLOSE", "UNKNOWN_CLOSE") else en
+                    evts.append((sid, step, norm_close, et, ep, pid))
+                else:
+                    evts.append((sid, step, "<CLOSE_EVENT>", "", "", ""))
+        return total, evts, unknown_err
+
+    n_b, tr_b, unk_b = _extract_trading_events(rdr_b, ci_b, "baseline")
+    n_c, tr_c, unk_c = _extract_trading_events(rdr_c, ci_c, "candidate")
+    comp.rows_baseline = n_b
+    comp.rows_candidate = n_c
+    comp.header_match = True
+
+    if unk_b or unk_c:
+        comp.status = "DIFF"
+        comp.differing_rows = 1
+        comp.differing_cells = 1
+        comp.first_diff = unk_b or unk_c
+        return comp
+
+    hb = hashlib.sha256()
+    hc = hashlib.sha256()
+    for t in tr_b:
+        _hash_canonical_record(hb, t)
+    for t in tr_c:
+        _hash_canonical_record(hc, t)
+    comp.canonical_sha256_baseline = hb.hexdigest()
+    comp.canonical_sha256_candidate = hc.hexdigest()
+
+    cols_lbl = ("SetupID", "Step", "EventName", "EventTime", "EventPrice", "PositionID")
+    diff_rows = 0
+    diff_cells = 0
+    for idx, (tb, tc) in enumerate(itertools.zip_longest(tr_b, tr_c, fillvalue=None), start=1):
+        if tb != tc:
+            diff_rows += 1
+            if tb is None or tc is None:
+                diff_cells += 1
+                if comp.first_diff is None:
+                    comp.first_diff = {
+                        "row": idx,
+                        "column": "<SHARED_TRADING_EVENT_COUNT>",
+                        "baseline_value": "<EOF>" if tb is None else str(tb),
+                        "candidate_value": "<EOF>" if tc is None else str(tc),
+                    }
+            else:
+                for ci_k, (vb, vc) in enumerate(zip(tb, tc)):
+                    if vb != vc:
+                        diff_cells += 1
+                        if comp.first_diff is None:
+                            comp.first_diff = {
+                                "row": idx,
+                                "column": cols_lbl[ci_k],
+                                "baseline_value": vb,
+                                "candidate_value": vc,
+                            }
+
+    comp.differing_rows = diff_rows
+    comp.differing_cells = diff_cells
+    comp.canonical_identical = (diff_rows == 0 and comp.canonical_sha256_baseline == comp.canonical_sha256_candidate)
+    if comp.canonical_identical:
+        comp.status = "MATCH"
+        comp.notes.append(
+            f"Strict DS-05c shared trading event verification PASSED: {len(tr_b)}/{len(tr_c)} shared trading events "
+            f"matched 100% by order/SetupID/Step/Time/Price (total rows base={n_b}, cand={n_c} incl. research-only touch/partial events)"
+        )
+    else:
+        comp.status = "DIFF"
+        comp.notes.append(
+            f"Strict DS-05c shared trading event verification FAILED: {diff_rows} differing trading events "
+            f"(base_trading={len(tr_b)}, cand_trading={len(tr_c)})"
+        )
+    return comp
 
 
 def compare_csv_pair(
@@ -273,6 +462,8 @@ def compare_csv_pair(
     base_run_id: str,
     cand_run_id: str,
     cross_phase_23: bool = False,
+    base_phase: str = "",
+    cand_phase: str = "",
 ) -> DatasetComparison:
     cat = DATASET_CATALOG[ds_id]
     comp = DatasetComparison(
@@ -333,31 +524,41 @@ def compare_csv_pair(
                 f"Line endings differ: baseline={comp.line_ending_baseline} candidate={comp.line_ending_candidate}"
             )
 
-        if cross_phase_23 and ds_id in ("DS-04", "DS-05c"):
+        if cross_phase_23 and ds_id == "DS-05c":
+            return _compare_ds05c_shared_trading_events(
+                hdr_b, rdr_b, hdr_c, rdr_c, base_phase, cand_phase, comp
+            )
+
+        if cross_phase_23 and ds_id == "DS-04":
             comp.rows_baseline = sum(1 for _ in rdr_b)
             comp.rows_candidate = sum(1 for _ in rdr_c)
             comp.header_match = (hdr_b == hdr_c)
             comp.status = "INTENTIONAL_PHASE_2_3_UPGRADE"
             comp.notes.append(
-                f"Intentional Phase 2.3 research upgrade ({ds_id}: baseline_rows={comp.rows_baseline}, candidate_rows={comp.rows_candidate})"
+                f"Intentional MarketEdge research schema upgrade ({base_phase}->{cand_phase}, baseline_rows={comp.rows_baseline}, candidate_rows={comp.rows_candidate})"
             )
             return comp
 
-        # Cross-phase 2.2 -> 2.3 additive ID suffix projection:
-        # Compare all baseline columns cell-by-cell while verifying candidate only appended exact V3 columns.
-        expected_v3_ext = CSV_COLUMN_V3_EXTENSIONS.get(ds_id, ()) if cross_phase_23 else ()
+        # Cross-phase additive column projection (2.2->2.3, 2.2->2.3.1, or 2.3->2.3.1):
+        # Compare all shared baseline columns cell-by-cell while verifying candidate only appended exact authorized columns.
+        expected_ext = (
+            _expected_additive_extension(ds_id, base_phase, cand_phase)
+            if cross_phase_23
+            else ()
+        )
         proj_b_idx: Optional[Tuple[int, ...]] = None
         proj_c_idx: Optional[Tuple[int, ...]] = None
         proj_hdr: Tuple[str, ...] = hdr_b
-        if cross_phase_23 and expected_v3_ext and hdr_c == hdr_b + expected_v3_ext:
+        if cross_phase_23 and (hdr_c == hdr_b + expected_ext):
             skip_cols = set(PHASE_2_3_RX_LABEL_FIX_COLS) if ds_id == "DS-05b" else set()
-            proj_b_idx = tuple(i for i, c in enumerate(hdr_b) if c not in skip_cols)
-            proj_c_idx = tuple(i for i, c in enumerate(hdr_b) if c not in skip_cols)
-            proj_hdr = tuple(hdr_b[i] for i in proj_b_idx)
-            comp.notes.append(
-                f"Cross-phase 2.3 projection: verified exact +{len(expected_v3_ext)} additive columns"
-                + (f" and ignored {len(skip_cols)} intentional RX label fix columns" if skip_cols else "")
-            )
+            if expected_ext or skip_cols:
+                proj_b_idx = tuple(i for i, c in enumerate(hdr_b) if c not in skip_cols)
+                proj_c_idx = tuple(i for i, c in enumerate(hdr_b) if c not in skip_cols)
+                proj_hdr = tuple(hdr_b[i] for i in proj_b_idx)
+                comp.notes.append(
+                    f"Cross-phase projection ({base_phase}->{cand_phase}): verified exact +{len(expected_ext)} additive columns"
+                    + (f" and allowed {len(skip_cols)} documented intentional RX research-label columns" if skip_cols else "")
+                )
 
         hb = hashlib.sha256()
         hc = hashlib.sha256()
@@ -562,6 +763,7 @@ def extract_domain_summary(
         try:
             ci = {c: i for i, c in enumerate(hdr)}
             h_pnl = hashlib.sha256()
+            h_trade = hashlib.sha256()
             outcomes: Dict[str, int] = {}
             total_pnl = 0.0
             cnt = 0
@@ -580,13 +782,28 @@ def extract_domain_summary(
                 "FinalProfit",
                 "IsCensored",
             )
+            trade_key_cols = (
+                "SetupID",
+                "PositionID",
+                "Step1FillTime",
+                "MaxStep",
+                "Step2Time",
+                "Step3Time",
+                "Step4Time",
+                "Step5Time",
+                "FinalEvent",
+                "FinalProfit",
+                "IsCensored",
+            )
             key_idx = [ci[c] for c in key_cols if c in ci]
+            trade_key_idx = [ci[c] for c in trade_key_cols if c in ci]
             ev_i = ci.get("FinalEvent")
             pr_i = ci.get("FinalProfit")
             cens_i = ci.get("IsCensored")
             for row in rdr:
                 cnt += 1
                 _hash_canonical_record(h_pnl, (row[i] if i < len(row) else "" for i in key_idx))
+                _hash_canonical_record(h_trade, (row[i] if i < len(row) else "" for i in trade_key_idx))
                 ev = row[ev_i].strip() if ev_i is not None and ev_i < len(row) else ""
                 outcomes[ev] = outcomes.get(ev, 0) + 1
                 is_cens = (
@@ -603,6 +820,7 @@ def extract_domain_summary(
             summary["setups"]["outcomes"] = dict(sorted(outcomes.items()))
             summary["setups"]["total_final_profit"] = round(total_pnl, 6)
             summary["setups"]["per_setup_pnl_sha256"] = h_pnl.hexdigest()
+            summary["setups"]["per_setup_trade_sha256"] = h_trade.hexdigest()
         finally:
             fh.close()
 
@@ -773,16 +991,29 @@ def compare_runs(
         p = run_dir / ent["filename"]
         return p if p.is_file() else None
 
+    base_phase = str(mf_b.get("contract_phase") or "").strip()
+    cand_phase = str(mf_c.get("contract_phase") or "").strip()
     cross_phase_23 = (
-        not schema_is_phase_2_3(str(mf_b.get("contract_phase") or ""))
-        and schema_is_phase_2_3(str(mf_c.get("contract_phase") or ""))
+        (not schema_is_phase_2_3(base_phase) and schema_is_phase_2_3(cand_phase))
+        or (schema_is_phase_2_3(base_phase) and not schema_is_phase_2_3_1(base_phase) and schema_is_phase_2_3_1(cand_phase))
     )
 
     dataset_results: List[DatasetComparison] = []
     for ds_id in EQUIVALENCE_CSV_DATASETS:
         pb = _resolve_existing(baseline_dir, files_b, ds_id)
         pc = _resolve_existing(candidate_dir, files_c, ds_id)
-        dataset_results.append(compare_csv_pair(ds_id, pb, pc, run_id_b, run_id_c, cross_phase_23=cross_phase_23))
+        dataset_results.append(
+            compare_csv_pair(
+                ds_id,
+                pb,
+                pc,
+                run_id_b,
+                run_id_c,
+                cross_phase_23=cross_phase_23,
+                base_phase=base_phase,
+                cand_phase=cand_phase,
+            )
+        )
 
     dom_b = extract_domain_summary(baseline_dir, mf_b, files_b)
     dom_c = extract_domain_summary(candidate_dir, mf_c, files_c)
@@ -792,10 +1023,18 @@ def compare_runs(
         vb = dom_b[section]
         vc = dom_c[section]
         if cross_phase_23 and section == "setups":
-            # Exclude RX EventPath/CloseTime/LifecycleEvents intentional Phase 2.3 label fixes from cross-phase diff;
-            # keep count, outcomes, total_final_profit, step_counts, and step_sequence_sha256 strictly equal!
-            vb = {k: v for k, v in vb.items() if k not in ("per_setup_pnl_sha256", "lifecycle_events_count", "lifecycle_event_counts", "lifecycle_sequence_sha256")}
-            vc = {k: v for k, v in vc.items() if k not in ("per_setup_pnl_sha256", "lifecycle_events_count", "lifecycle_event_counts", "lifecycle_sequence_sha256")}
+            # Keep count, outcomes, total_final_profit, per_setup_trade_sha256, step_counts, and step_sequence_sha256
+            # 100% strictly equal! DS-05c shared trading events are verified strictly in _compare_ds05c_shared_trading_events().
+            vb = {
+                k: v
+                for k, v in vb.items()
+                if k not in ("per_setup_pnl_sha256", "lifecycle_events_count", "lifecycle_event_counts", "lifecycle_sequence_sha256", "partial_fill_events")
+            }
+            vc = {
+                k: v
+                for k, v in vc.items()
+                if k not in ("per_setup_pnl_sha256", "lifecycle_events_count", "lifecycle_event_counts", "lifecycle_sequence_sha256", "partial_fill_events")
+            }
         if vb != vc:
             domain_diffs.append(
                 {

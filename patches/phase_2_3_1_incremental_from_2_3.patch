@@ -1,0 +1,1309 @@
+--- a/FAM_v9_243_phase_2_3_market_edge.mq5
++++ b/FAM_v9_243_phase_2_3_1_research_integrity.mq5
+@@ -8,15 +8,15 @@
+ #define V923_BASELINE_SHA256 "34c7e44e89019e46fb4b93a3ac7e556c392839a536990c8508c8c4378fe5fdce"
+ #define V923_RESEARCH_PROTOCOL_VERSION "V923_PASSIVE_MARKET_EDGE_V1"
+ #define V923_MARKET_TARGET_VERSION "MARKET_EDGE_MFE_ATR_12_V1"
+-#define V923_FEATURE_SCHEMA_VERSION "V924_MARKET_EDGE_SCHEMA_V3"
++#define V923_FEATURE_SCHEMA_VERSION "V924_MARKET_EDGE_SCHEMA_V3_1"
+ #define V924_FEATURE_SNAPSHOT_VERSION "MARKET_EDGE_FEATURE_SNAPSHOT_T0_V2"
+ #define V923_MARKET_HORIZON_BARS 12
+ #define V923_TARGET_ATR_MULTIPLE 1.0
+-#define FAM_ME_HORIZON_COUNT        7
++#define FAM_ME_HORIZON_COUNT        8
+ #define FAM_ME_MAX_HORIZON_MIN      240
+ #define FAM_ME_BUF_THRESHOLD_BYTES  131072
+ #define FAM_ME_BUF_MAX_ROWS         64
+-#define FAM_ME_RECORD_EST_BYTES     4800
++#define FAM_ME_RECORD_EST_BYTES     5600
+ #include <Trade\Trade.mqh>
+ 
+ // FAM PERF_AUDIT_V3 (Phase 2.3): diagnostic-only, Strategy Tester.
+@@ -39,6 +39,8 @@
+    FAM_PF_ME_FORMAT, FAM_PF_ME_UTF8, FAM_PF_ME_OPEN,
+    FAM_PF_ME_BUF_APPEND, FAM_PF_ME_WRITE_ARRAY, FAM_PF_ME_FLUSH,
+    FAM_PF_ME_CLOSE, FAM_PF_ME_FINAL_DRAIN,
++   FAM_PF_ME_TICK_OHLC, FAM_PF_RX_CAPTURE, FAM_PF_RX_TOUCH, FAM_PF_RX_EXPORT,
++   FAM_PF_SHOT_STOP, FAM_PF_SHOT_WIN, FAM_PF_PO_RECORD, FAM_PF_PO_EXPORT,
+    FAM_PF_FN_COUNT
+ };
+ enum ENUM_FAM_PERF_OP
+@@ -78,7 +80,10 @@
+    "ME_RegisterCandidate","ME_UpdateOnNewClosedBar","ME_CaptureGannM1AsOf",
+    "MEStream_FormatRow","MEStream_StringToUTF8","MEStream_FileOpen",
+    "MEStream_BufferAppend","MEStream_FileWriteArray","MEStream_FileFlush",
+-   "MEStream_FileClose","MEStream_FinalBufferDrain"
++   "MEStream_FileClose","MEStream_FinalBufferDrain",
++   "ME_TickOHLCUpdate","RX_CaptureStep1Snapshot","RX_TrackTargetTouchesOnTick","RX_ExportAll",
++   "CaptureStopScreenshotForSetup","CaptureWinScreenshotForSetup",
++   "RecordPositionOpenBySetup","ExportPositionOpenDatasetCSV"
+ };
+ string g_fam_perf_op_names[FAM_PO_OP_COUNT]=
+ {
+@@ -155,10 +160,43 @@
+ ulong  g_fam_me_bytes_generated  = 0;
+ ulong  g_fam_me_bytes_written    = 0;
+ ulong  g_fam_me_flush_count      = 0;
+-ulong  g_fam_me_peak_buf_bytes   = 0;
+-ulong  g_fam_me_max_row_bytes    = 0;
+-string g_pending_candidate_id    = "";
+-string g_pending_signal_id       = "";
++ulong  g_fam_me_peak_buf_bytes     = 0;
++ulong  g_fam_me_max_row_bytes      = 0;
++ulong  g_fam_me_tick_bars_captured = 0;
++ulong  g_fam_me_tick_bars_fallback = 0;
++bool   g_fam_me_var_spread_seen    = false;
++double g_fam_me_first_spread_px    = -1.0;
++string g_pending_candidate_id      = "";
++string g_pending_signal_id         = "";
++string g_last_open_reject_reason   = "";
++
++// Phase 2.3.1: Strictly O(1) RAM per-bar real Bid & Ask OHLC tracker updated from OnTick
++struct SMETickBarTracker
++{
++   datetime cur_bar_time;
++   int      cur_tick_count;
++   double   cur_bid_open, cur_bid_high, cur_bid_low, cur_bid_close;
++   double   cur_ask_open, cur_ask_high, cur_ask_low, cur_ask_close;
++   double   cur_min_spread, cur_max_spread;
++   datetime prev_bar_time;
++   bool     prev_valid;
++   int      prev_tick_count;
++   double   prev_bid_open, prev_bid_high, prev_bid_low, prev_bid_close;
++   double   prev_ask_open, prev_ask_high, prev_ask_low, prev_ask_close;
++   double   prev_min_spread, prev_max_spread;
++   void Reset()
++   {
++      cur_bar_time=0; cur_tick_count=0;
++      cur_bid_open=cur_bid_high=cur_bid_low=cur_bid_close=0.0;
++      cur_ask_open=cur_ask_high=cur_ask_low=cur_ask_close=0.0;
++      cur_min_spread=DBL_MAX; cur_max_spread=0.0;
++      prev_bar_time=0; prev_valid=false; prev_tick_count=0;
++      prev_bid_open=prev_bid_high=prev_bid_low=prev_bid_close=0.0;
++      prev_ask_open=prev_ask_high=prev_ask_low=prev_ask_close=0.0;
++      prev_min_spread=DBL_MAX; prev_max_spread=0.0;
++   }
++};
++SMETickBarTracker g_me_tick_bar;
+ 
+ void MEStream_ResetState()
+ {
+@@ -189,10 +227,16 @@
+    g_fam_me_bytes_generated  = 0;
+    g_fam_me_bytes_written    = 0;
+    g_fam_me_flush_count      = 0;
+-   g_fam_me_peak_buf_bytes   = 0;
+-   g_fam_me_max_row_bytes    = 0;
+-   g_pending_candidate_id    = "";
+-   g_pending_signal_id       = "";
++   g_fam_me_peak_buf_bytes     = 0;
++   g_fam_me_max_row_bytes      = 0;
++   g_fam_me_tick_bars_captured = 0;
++   g_fam_me_tick_bars_fallback = 0;
++   g_fam_me_var_spread_seen    = false;
++   g_fam_me_first_spread_px    = -1.0;
++   g_pending_candidate_id      = "";
++   g_pending_signal_id         = "";
++   g_last_open_reject_reason   = "";
++   g_me_tick_bar.Reset();
+ }
+ 
+ void FAMPerfStart(const bool tester)
+@@ -322,7 +366,7 @@
+    string hist_key="";
+    for(int b=0;b<FAM_PERF_BUCKETS;b++)
+       hist_key+=(b==0 ? "" : "|")+FAMPerfBucketLabel(b);
+-   Print("PERF_AUDIT|BEGIN|version=3|clock=GetMicrosecondCount|timing=inclusive_parents_exclusive_stream_leaves|unit=us|hist_bins=",hist_key,
++   Print("PERF_AUDIT|BEGIN|version=3.1|clock=GetMicrosecondCount|timing=inclusive_parents_exclusive_stream_leaves|unit=us|hist_bins=",hist_key,
+          "|ops_scope=research_only|ops_semantics=attempted|reason=",reason,"|symbol=",_Symbol,"|period=",EnumToString(_Period));
+    int perf_attempted=0, perf_written=0, perf_failed=0;
+    bool perf_hdr_ok=false;
+@@ -1550,7 +1594,7 @@
+ #define FAM_BUILD_COMMIT          "UNKNOWN"
+ #endif
+ #define FAM_MANIFEST_SCHEMA_VER   "FAM_RUN_MANIFEST_V1"
+-#define FAM_CONTRACT_PHASE        "2.3"
++#define FAM_CONTRACT_PHASE        "2.3.1"
+ #define FAM_CLAIM_LOCK_FILENAME   ".fam_run_claim.lock"
+ 
+ struct SFAMDatasetWriteStats
+@@ -11045,6 +11089,17 @@
+    int      mh_run_mae_bar;
+    int      mh_first_fav_1atr_bar;
+    int      mh_first_adv_1atr_bar;
++   int      valid_combo_count;
++   int      candidate_rank;
++   double   runner_up_score;
++   bool     trading_pattern_exact_match;
++   bool     spread_approx_used;
++   int      spread_approx_bar_count;
++   int      ontick_bar_count;
++   string   price_source;
++   string   tick_data_quality;
++   datetime signal_timestamp;
++   datetime execution_fill_time;
+    double   mh_mfe[FAM_ME_HORIZON_COUNT];
+    double   mh_mae[FAM_ME_HORIZON_COUNT];
+    double   mh_mfe_atr[FAM_ME_HORIZON_COUNT];
+@@ -11054,6 +11109,11 @@
+    string   mh_touch_order[FAM_ME_HORIZON_COUNT];
+    double   mh_return[FAM_ME_HORIZON_COUNT];
+    bool     mh_complete[FAM_ME_HORIZON_COUNT];
++   bool     mh_resolved[FAM_ME_HORIZON_COUNT];
++   int      mh_bars_observed[FAM_ME_HORIZON_COUNT];
++   int      mh_elapsed_sec[FAM_ME_HORIZON_COUNT];
++   int      mh_max_gap_sec[FAM_ME_HORIZON_COUNT];
++   bool     mh_gap_contaminated[FAM_ME_HORIZON_COUNT];
+    bool     max_horizon_complete;
+    bool     is_censored;
+    SMarketEdgeFeatureSnapshotV2 feature_v2;
+@@ -11128,6 +11188,17 @@
+       mh_run_mae_bar=0;
+       mh_first_fav_1atr_bar=0;
+       mh_first_adv_1atr_bar=0;
++      valid_combo_count=1;
++      candidate_rank=1;
++      runner_up_score=EMPTY_VALUE;
++      trading_pattern_exact_match=false;
++      spread_approx_used=false;
++      spread_approx_bar_count=0;
++      ontick_bar_count=0;
++      price_source="UNKNOWN";
++      tick_data_quality="UNKNOWN";
++      signal_timestamp=0;
++      execution_fill_time=0;
+       for(int hi=0;hi<FAM_ME_HORIZON_COUNT;hi++)
+       {
+          mh_mfe[hi]=0.0;
+@@ -11139,6 +11210,11 @@
+          mh_touch_order[hi]="";
+          mh_return[hi]=0.0;
+          mh_complete[hi]=false;
++         mh_resolved[hi]=false;
++         mh_bars_observed[hi]=0;
++         mh_elapsed_sec[hi]=0;
++         mh_max_gap_sec[hi]=0;
++         mh_gap_contaminated[hi]=false;
+       }
+       max_horizon_complete=false;
+       is_censored=false;
+@@ -11153,8 +11229,8 @@
+ int g_me_free_stack[];
+ int g_me_free_cnt=0;
+ int g_me_pool_capacity=0;
+-const int g_me_horizon_mins[FAM_ME_HORIZON_COUNT]={5,10,15,30,60,120,240};
+-int g_me_horizon_bars[FAM_ME_HORIZON_COUNT]={5,10,15,30,60,120,240};
++const int g_me_horizon_mins[FAM_ME_HORIZON_COUNT]={5,10,15,30,60,120,180,240};
++int g_me_horizon_bars[FAM_ME_HORIZON_COUNT]={5,10,15,30,60,120,180,240};
+ struct SMarketEdgeBarCache
+ {
+    datetime bar_time;
+@@ -12038,12 +12114,15 @@
+    string h="CandidateID,SignalID,SetupID,PositionID,RunID,";
+    h+="PatternType,PivotScale,PriceSlope12PerBar,PriceSlope23PerBar,PriceSpreadATR4,QualityScore,";
+    h+="LineClearPass,LegacyFiltersPass,LegacyZonePass,";
+-   h+="ReferencePriceType,RefEntryBid,RefEntryAsk,RefEntryPrice,SignalAccepted,RejectionReason,";
++   h+="ValidComboCountOnPivot,CandidateRankOnPivot,RunnerUpQualityScore,TradingPatternExactMatch,";
++   h+="ReferencePriceType,RefEntryBid,RefEntryAsk,RefEntryPrice,";
++   h+="SpreadApproximation,SpreadApproxBarCount,TickDataQuality,";
++   h+="SignalTimestamp,ExecutionFillTime,SignalAccepted,RejectionReason,";
+    h+="GannM1Valid,GannM1PrimaryBull,GannM1Above1x1,GannM1SignedDist1x1ATR,GannM1Zone,GannM1SlopePricePerBar,GannM1AnchorAgeBars,GannM1Main1x1";
+    for(int hi=0;hi<FAM_ME_HORIZON_COUNT;hi++)
+    {
+       string hs=IntegerToString(g_me_horizon_mins[hi])+"m";
+-      h+=",MFE_"+hs+",MAE_"+hs+",MFE_ATR_"+hs+",MAE_ATR_"+hs+",TimeToMFE_"+hs+",TimeToMAE_"+hs+",TouchOrder_1ATR_"+hs+",Return_"+hs+",Complete_"+hs;
++      h+=",MFE_"+hs+",MAE_"+hs+",MFE_ATR_"+hs+",MAE_ATR_"+hs+",TimeToMFE_"+hs+",TimeToMAE_"+hs+",TouchOrder_1ATR_"+hs+",Return_"+hs+",Complete_"+hs+",BarsObserved_"+hs+",ElapsedSec_"+hs+",MaxGapSec_"+hs+",GapContaminated_"+hs;
+    }
+    h+=",MaxHorizonComplete,IsCensored";
+    return h;
+@@ -12142,6 +12221,19 @@
+ {
+    string setup_str = (rec.was_executed && rec.executed_setup_id > 0) ? IntegerToString(rec.executed_setup_id) : "";
+    string pos_str   = (rec.was_executed && rec.executed_position_id > 0) ? StringFormat("%I64u", rec.executed_position_id) : "";
++   string tdq = rec.tick_data_quality;
++   if(tdq == "" || tdq == "UNKNOWN")
++   {
++      bool in_tester = (MQLInfoInteger(MQL_TESTER) != 0);
++      if(rec.ontick_bar_count > 0 && !rec.spread_approx_used)
++         tdq = (!in_tester ? "LIVE_TICKS" : (g_fam_me_var_spread_seen ? "TESTER_TICKS_VARIABLE_SPREAD" : "TESTER_TICKS_CONST_OR_4PT_SPREAD"));
++      else if(rec.ontick_bar_count > 0 && rec.spread_approx_used)
++         tdq = "MIXED_TICKS_AND_APPROX";
++      else if(rec.spread_approx_used)
++         tdq = "APPROX_BAR_SPREAD";
++      else
++         tdq = "UNKNOWN";
++   }
+    string row = EscapeCSV(rec.candidate_id) + "," +
+       EscapeCSV(rec.signal_id) + "," +
+       setup_str + "," +
+@@ -12156,12 +12248,21 @@
+       (rec.line_clear_pass ? "1" : "0") + "," +
+       (rec.legacy_filters_pass ? "1" : "0") + "," +
+       (rec.legacy_zone_pass ? "1" : "0") + "," +
++      IntegerToString(MathMax(1, rec.valid_combo_count)) + "," +
++      IntegerToString(MathMax(1, rec.candidate_rank)) + "," +
++      MEV2_FamilyNum(rec.valid_combo_count >= 2 && MEV2_NumberValid(rec.runner_up_score), rec.runner_up_score, 4) + "," +
++      (rec.signal_id != "" ? (rec.trading_pattern_exact_match ? "1" : "0") : "") + "," +
+       EscapeCSV(rec.ref_price_type) + "," +
+       MEV2_FamilyNum(rec.ref_entry_bid > 0.0, rec.ref_entry_bid, _Digits) + "," +
+       MEV2_FamilyNum(rec.ref_entry_ask > 0.0, rec.ref_entry_ask, _Digits) + "," +
+       MEV2_FamilyNum(rec.ref_entry_price > 0.0, rec.ref_entry_price, _Digits) + "," +
++      (rec.spread_approx_used ? "1" : "0") + "," +
++      IntegerToString(rec.spread_approx_bar_count) + "," +
++      EscapeCSV(tdq) + "," +
++      (rec.signal_id != "" && rec.signal_timestamp > 0 ? ME_Time(rec.signal_timestamp) : "") + "," +
++      (rec.was_executed && rec.execution_fill_time > 0 ? ME_Time(rec.execution_fill_time) : "") + "," +
+       (rec.signal_accepted ? "1" : "0") + "," +
+-      EscapeCSV(rec.rejection_reason) + "," +
++      EscapeCSV(rec.rejection_reason != "" ? rec.rejection_reason : "UNKNOWN") + "," +
+       (rec.gann_m1_valid ? "1" : "0") + "," +
+       (rec.gann_m1_valid ? (rec.gann_m1_primary_bull ? "1" : "0") : "") + "," +
+       (rec.gann_m1_valid ? (rec.gann_m1_above_1x1 ? "1" : "0") : "") + "," +
+@@ -12173,6 +12274,7 @@
+    for(int hi = 0; hi < FAM_ME_HORIZON_COUNT; hi++)
+    {
+       bool hc = rec.mh_complete[hi];
++      bool hr = rec.mh_resolved[hi];
+       bool hc_atr = (hc && rec.t0_atr_valid);
+       row += "," + (hc ? DoubleToString(rec.mh_mfe[hi], _Digits) : "") +
+              "," + (hc ? DoubleToString(rec.mh_mae[hi], _Digits) : "") +
+@@ -12182,7 +12284,11 @@
+              "," + (hc ? IntegerToString(rec.mh_time_to_mae[hi]) : "") +
+              "," + (hc_atr ? EscapeCSV(rec.mh_touch_order[hi]) : "") +
+              "," + (hc ? DoubleToString(rec.mh_return[hi], _Digits) : "") +
+-             "," + (hc ? "1" : "0");
++             "," + (hc ? "1" : "0") +
++             "," + (hr ? IntegerToString(rec.mh_bars_observed[hi]) : IntegerToString(rec.mh_completed_bars)) +
++             "," + (hr ? IntegerToString(rec.mh_elapsed_sec[hi]) : (rec.last_future_bar_time > rec.t0_bar_time ? IntegerToString((int)(rec.last_future_bar_time - rec.t0_bar_time)) : "0")) +
++             "," + (hr ? IntegerToString(rec.mh_max_gap_sec[hi]) : IntegerToString(rec.max_interbar_gap_seconds)) +
++             "," + (hr ? (rec.mh_gap_contaminated[hi] ? "1" : "0") : "");
+    }
+    row += "," + (rec.max_horizon_complete ? "1" : "0") +
+           "," + (rec.is_censored ? "1" : "0");
+@@ -12203,7 +12309,10 @@
+    string strategy_pnl   = rec.strategy_outcome_complete ? DoubleToString(rec.strategy_final_pnl, 2) : "";
+    string row = IntegerToString(rec.market_signal_id) + "," + EscapeCSV(rec.market_signal_key) + "," +
+       EscapeCSV(_Symbol) + "," + EscapeCSV(EnumToString((ENUM_TIMEFRAMES)_Period)) + "," +
+-      (rec.is_bullish ? "BUY" : "SELL") + ",BID_OHLC," +
++      (rec.is_bullish ? "BUY" : "SELL") + "," +
++      EscapeCSV((rec.ontick_bar_count > 0 && !rec.spread_approx_used) ? "ONTICK_BID_ASK_OHLC"
++                : ((rec.ontick_bar_count > 0 && rec.spread_approx_used) ? "MIXED_ONTICK_AND_APPROX"
++                   : (rec.spread_approx_used ? "BAR_BID_OHLC_PLUS_SPREAD_APPROX" : "BID_OHLC_NO_FUTURE_BARS"))) + "," +
+       ME_Time(rec.p1_time) + "," + ME_Time(rec.p2_time) + "," + ME_Time(rec.p3_time) + "," +
+       ME_Time(rec.signal_time) + "," + ME_Time(rec.confirmation_time) + "," +
+       ME_Time(rec.detector_evaluation_time) + "," + ME_Time(rec.t0_bar_time) + "," +
+@@ -12662,12 +12771,21 @@
+    for(int tf = 0; tf < TF_COUNT; tf++)
+    {
+       int sh = (tf == TF_IDX_MAIN) ? t0_shift : 1;
++      int tf_sec = MathMax(1, PeriodSeconds(g_tf[tf].timeframe));
+       datetime tf_bt = iTime(_Symbol, g_tf[tf].timeframe, sh);
+-      if(tf != TF_IDX_MAIN && tf_bt >= strict_cutoff)
++      if(tf != TF_IDX_MAIN && (tf_bt <= 0 || (tf_bt + tf_sec) > strict_cutoff))
+       {
+          int cs = iBarShift(_Symbol, g_tf[tf].timeframe, t0_bar.time, false);
+-         if(cs >= 0) sh = cs + 1;
+-         tf_bt = iTime(_Symbol, g_tf[tf].timeframe, sh);
++         if(cs >= 0)
++         {
++            sh = cs + 1;
++            tf_bt = iTime(_Symbol, g_tf[tf].timeframe, sh);
++            while(tf_bt > 0 && (tf_bt + tf_sec) > strict_cutoff && sh < 500)
++            {
++               sh++;
++               tf_bt = iTime(_Symbol, g_tf[tf].timeframe, sh);
++            }
++         }
+       }
+       g_me_bar_cache.feature_shift[tf] = sh;
+       g_me_bar_cache.feature_bar_time[tf] = tf_bt;
+@@ -12693,7 +12811,7 @@
+       g_me_bar_cache.wpr[tf] = g_tf[tf].GetBufferValue(g_tf[tf].buffer_wpr, sh);
+       double bb_upper = g_tf[tf].GetBufferValue(g_tf[tf].buffer_bb_upper, sh);
+       double bb_lower = g_tf[tf].GetBufferValue(g_tf[tf].buffer_bb_lower, sh);
+-      bool time_ok = (tf_bt > 0 && tf_bt < strict_cutoff);
++      bool time_ok = (tf_bt > 0 && (tf_bt + tf_sec) <= strict_cutoff);
+       bool optional_ok = (ArraySize(g_tf[tf].buffer_macd_main) > sh &&
+                           ArraySize(g_tf[tf].buffer_macd_signal) > sh &&
+                           ArraySize(g_tf[tf].buffer_macd_hist) > sh &&
+@@ -12907,7 +13025,8 @@
+                           const int gap12_bars, const int gap23_bars, const int span_bars,
+                           const double price_spread_atr4, const double quality_score,
+                           const bool line_clear, const bool legacy_filters_pass,
+-                          const bool legacy_zone_pass, const bool scale_enabled)
++                          const bool legacy_zone_pass, const bool scale_enabled,
++                          const int valid_combo_cnt=1, const int cand_rank=1, const double runner_up=EMPTY_VALUE)
+ {
+    CFAMPerfScope fam_perf_scope(FAM_PF_ME_REGISTER, true);
+    if(!inp_enable_market_edge_collector || t0_bar.time <= 0) return;
+@@ -12961,16 +13080,22 @@
+    rec.legacy_filters_pass = legacy_filters_pass;
+    rec.legacy_zone_pass = legacy_zone_pass;
+    rec.ref_price_type = (is_bull ? "ASK_ENTRY_BID_EXIT" : "BID_ENTRY_ASK_EXIT");
++   rec.valid_combo_count = MathMax(1, valid_combo_cnt);
++   rec.candidate_rank    = MathMax(1, cand_rank);
++   rec.runner_up_score   = runner_up;
+    rec.ref_entry_bid = g_me_bar_cache.ref_bid;
+    rec.ref_entry_ask = g_me_bar_cache.ref_ask;
+    rec.ref_entry_price = (is_bull ? g_me_bar_cache.ref_ask : g_me_bar_cache.ref_bid);
++   if(!g_me_bar_cache.t0_tick_available)
++      rec.spread_approx_used = true;
+    rec.signal_accepted = false;
+    if(is_hidden)                 rec.rejection_reason = "HIDDEN_NOT_TRADED";
+    else if(!scale_enabled)       rec.rejection_reason = "SCALE_DISABLED";
++   else if(!(is_bull ? inp_reference_show_bull : inp_reference_show_bear)) rec.rejection_reason = "SIDE_DISPLAY_DISABLED";
+    else if(!legacy_filters_pass) rec.rejection_reason = "LEGACY_FILTER_FAIL";
+    else if(!legacy_zone_pass)    rec.rejection_reason = "LEGACY_ZONE_FAIL";
+    else if(!line_clear)          rec.rejection_reason = "LINE_CLEAR_FAIL";
+-   else                          rec.rejection_reason = "PIVOT_CONSUME_OR_LOWER_PRIORITY";
++   else                          rec.rejection_reason = "PIVOT_CONSUMED_BY_PRIOR_PATTERN";
+ 
+    rec.gann_m1_valid = g_me_bar_cache.gann_valid;
+    rec.gann_m1_primary_bull = g_me_bar_cache.gann_primary_bull;
+@@ -13020,8 +13145,10 @@
+ 
+ string ME_ResolvePrimaryCandidateOnBar(const bool is_bull, const datetime bar_time,
+                                        const int scale,
+-                                       const datetime p1_time, const datetime p2_time, const datetime p3_time)
++                                       const datetime p1_time, const datetime p2_time, const datetime p3_time,
++                                       bool &out_exact_match)
+ {
++   out_exact_match = false;
+    int best_slot = -1;
+    int best_rank = 99;
+    if(g_me_bar_slots_time == bar_time)
+@@ -13052,14 +13179,19 @@
+       }
+    }
+    if(best_slot >= 0)
++   {
++      out_exact_match = (best_rank == 1);
+       return g_market_edge_records[best_slot].candidate_id;
++   }
+    return FAM_BuildCandidateID(is_bull, false, scale, bar_time, p1_time, p2_time, p3_time);
+ }
+ 
+ void ME_AnnotateBarSignal(const datetime bar_time, const bool is_bull,
+                           const string primary_cand_id, const string signal_id,
+                           const bool executed, const string reason,
+-                          const int setup_id, const ulong position_id)
++                          const int setup_id, const ulong position_id,
++                          const datetime signal_ts=0, const datetime exec_fill_ts=0,
++                          const bool exact_match=true)
+ {
+    if(!inp_enable_market_edge_collector || g_me_bar_slots_time != bar_time) return;
+    for(int k = 0; k < g_me_bar_slot_cnt; k++)
+@@ -13070,19 +13202,22 @@
+       if(g_market_edge_records[slot].candidate_id == primary_cand_id)
+       {
+          g_market_edge_records[slot].signal_id = signal_id;
++         g_market_edge_records[slot].signal_timestamp = (signal_ts > 0 ? signal_ts : bar_time);
++         g_market_edge_records[slot].trading_pattern_exact_match = exact_match;
+          g_market_edge_records[slot].signal_accepted = executed;
+-         g_market_edge_records[slot].rejection_reason = (executed ? "ACCEPTED" : reason);
++         g_market_edge_records[slot].rejection_reason = (executed ? "ACCEPTED" : (reason != "" ? reason : "UNKNOWN_GATE_REJECT"));
+          if(executed && setup_id > 0)
+          {
+             g_market_edge_records[slot].was_executed = true;
+             g_market_edge_records[slot].executed_setup_id = setup_id;
+             g_market_edge_records[slot].executed_position_id = position_id;
++            g_market_edge_records[slot].execution_fill_time = exec_fill_ts;
+             g_market_edge_records[slot].strategy_outcome_pending = true;
+             g_market_edge_records[slot].actual_outcome_join_status = "PENDING_SETUP_CLOSE";
+          }
+       }
+       else if(g_market_edge_records[slot].is_bullish == is_bull && !g_market_edge_records[slot].is_hidden &&
+-              g_market_edge_records[slot].rejection_reason == "PIVOT_CONSUME_OR_LOWER_PRIORITY")
++              g_market_edge_records[slot].rejection_reason == "PIVOT_CONSUMED_BY_PRIOR_PATTERN")
+       {
+          g_market_edge_records[slot].rejection_reason = "MULTI_SCALE_LOWER_PRIORITY";
+       }
+@@ -13097,11 +13232,61 @@
+       int slot = g_me_bar_slots[k];
+       if(slot < 0 || slot >= g_me_pool_capacity || !g_market_edge_records[slot].active) continue;
+       if(g_market_edge_records[slot].t0_bar_time != bar_time || g_market_edge_records[slot].is_hidden) continue;
+-      if(g_market_edge_records[slot].rejection_reason == "PIVOT_CONSUME_OR_LOWER_PRIORITY")
++      if(g_market_edge_records[slot].rejection_reason == "PIVOT_CONSUMED_BY_PRIOR_PATTERN")
+          g_market_edge_records[slot].rejection_reason = reason;
+    }
+ }
+ 
++void ME_TickOHLCUpdate()
++{
++   CFAMPerfScope fam_perf_scope(FAM_PF_ME_TICK_OHLC, true);
++   if(!inp_enable_market_edge_collector) return;
++   MqlTick q;
++   if(!SymbolInfoTick(_Symbol, q)) return;
++   if(q.bid <= 0.0 || q.ask <= 0.0 || q.ask < q.bid) return;
++   datetime bt = iTime(_Symbol, PERIOD_CURRENT, 0);
++   if(bt <= 0) return;
++   double sp = q.ask - q.bid;
++   if(g_fam_me_first_spread_px < 0.0) g_fam_me_first_spread_px = sp;
++   else if(MathAbs(sp - g_fam_me_first_spread_px) > (_Point * 0.25)) g_fam_me_var_spread_seen = true;
++
++   if(g_me_tick_bar.cur_bar_time != bt)
++   {
++      if(g_me_tick_bar.cur_bar_time > 0 && g_me_tick_bar.cur_tick_count > 0)
++      {
++         g_me_tick_bar.prev_bar_time   = g_me_tick_bar.cur_bar_time;
++         g_me_tick_bar.prev_valid      = true;
++         g_me_tick_bar.prev_tick_count = g_me_tick_bar.cur_tick_count;
++         g_me_tick_bar.prev_bid_open   = g_me_tick_bar.cur_bid_open;
++         g_me_tick_bar.prev_bid_high   = g_me_tick_bar.cur_bid_high;
++         g_me_tick_bar.prev_bid_low    = g_me_tick_bar.cur_bid_low;
++         g_me_tick_bar.prev_bid_close  = g_me_tick_bar.cur_bid_close;
++         g_me_tick_bar.prev_ask_open   = g_me_tick_bar.cur_ask_open;
++         g_me_tick_bar.prev_ask_high   = g_me_tick_bar.cur_ask_high;
++         g_me_tick_bar.prev_ask_low    = g_me_tick_bar.cur_ask_low;
++         g_me_tick_bar.prev_ask_close  = g_me_tick_bar.cur_ask_close;
++         g_me_tick_bar.prev_min_spread = g_me_tick_bar.cur_min_spread;
++         g_me_tick_bar.prev_max_spread = g_me_tick_bar.cur_max_spread;
++      }
++      g_me_tick_bar.cur_bar_time   = bt;
++      g_me_tick_bar.cur_tick_count = 1;
++      g_me_tick_bar.cur_bid_open   = g_me_tick_bar.cur_bid_high = g_me_tick_bar.cur_bid_low = g_me_tick_bar.cur_bid_close = q.bid;
++      g_me_tick_bar.cur_ask_open   = g_me_tick_bar.cur_ask_high = g_me_tick_bar.cur_ask_low = g_me_tick_bar.cur_ask_close = q.ask;
++      g_me_tick_bar.cur_min_spread = sp;
++      g_me_tick_bar.cur_max_spread = sp;
++      return;
++   }
++   g_me_tick_bar.cur_tick_count++;
++   if(q.bid > g_me_tick_bar.cur_bid_high) g_me_tick_bar.cur_bid_high = q.bid;
++   if(q.bid < g_me_tick_bar.cur_bid_low)  g_me_tick_bar.cur_bid_low  = q.bid;
++   g_me_tick_bar.cur_bid_close = q.bid;
++   if(q.ask > g_me_tick_bar.cur_ask_high) g_me_tick_bar.cur_ask_high = q.ask;
++   if(q.ask < g_me_tick_bar.cur_ask_low)  g_me_tick_bar.cur_ask_low  = q.ask;
++   g_me_tick_bar.cur_ask_close = q.ask;
++   if(sp < g_me_tick_bar.cur_min_spread) g_me_tick_bar.cur_min_spread = sp;
++   if(sp > g_me_tick_bar.cur_max_spread) g_me_tick_bar.cur_max_spread = sp;
++}
++
+ void ME_MarkExecuted(int setup_id, bool is_bull, datetime p3_time)
+ {
+    if(!inp_enable_market_edge_collector || setup_id <= 0) return;
+@@ -13156,7 +13341,15 @@
+       !MathIsValidNumber(bar.high) || !MathIsValidNumber(bar.low) || !MathIsValidNumber(bar.close))
+       return;
+    const int expected_sec = MathMax(1, PeriodSeconds((ENUM_TIMEFRAMES)_Period));
++   const int gap_contam_sec = MathMax(300, 5 * expected_sec);
+    const double bar_spread_price = MathMax(0.0, (double)bar.spread * _Point);
++   const bool have_tick_ohlc = (g_me_tick_bar.prev_valid &&
++                                g_me_tick_bar.prev_bar_time == bar.time &&
++                                g_me_tick_bar.prev_tick_count > 0 &&
++                                g_me_tick_bar.prev_bid_high > 0.0 && g_me_tick_bar.prev_bid_low > 0.0 &&
++                                g_me_tick_bar.prev_ask_high > 0.0 && g_me_tick_bar.prev_ask_low > 0.0);
++   if(have_tick_ohlc) g_fam_me_tick_bars_captured++;
++   else               g_fam_me_tick_bars_fallback++;
+ 
+    int write_pos = 0;
+    for(int a = 0; a < g_me_active_cnt; a++)
+@@ -13164,10 +13357,12 @@
+       int slot = g_me_active_idx[a];
+       if(!g_market_edge_records[slot].active) continue;
+ 
++      bool horizons_done = (g_market_edge_records[slot].mh_resolved[FAM_ME_HORIZON_COUNT - 1] &&
++                            g_market_edge_records[slot].horizon_complete);
+       if(bar.time <= g_market_edge_records[slot].t0_bar_time ||
+          bar.time <= g_market_edge_records[slot].last_future_bar_time)
+       {
+-         if(g_market_edge_records[slot].max_horizon_complete && !g_market_edge_records[slot].strategy_outcome_pending)
++         if(horizons_done && !g_market_edge_records[slot].strategy_outcome_pending)
+          {
+             MEStream_AppendRecord(g_market_edge_records[slot]);
+             ME_ReleaseSlot(slot);
+@@ -13179,7 +13374,7 @@
+          continue;
+       }
+ 
+-      if(!g_market_edge_records[slot].max_horizon_complete)
++      if(!horizons_done)
+       {
+          int gap_sec = (int)(bar.time - g_market_edge_records[slot].last_future_bar_time);
+          if(gap_sec > g_market_edge_records[slot].max_interbar_gap_seconds)
+@@ -13228,22 +13423,44 @@
+ 
+          g_market_edge_records[slot].mh_completed_bars++;
+          int bno = g_market_edge_records[slot].mh_completed_bars;
++         int elapsed_sec = (int)(bar.time - g_market_edge_records[slot].t0_bar_time);
+          double ref_p = g_market_edge_records[slot].ref_entry_price;
+          double bar_fav = 0.0, bar_adv = 0.0, bar_ret = 0.0;
+-         if(g_market_edge_records[slot].is_bullish)
++         if(have_tick_ohlc)
+          {
+-            bar_fav = bar.high - ref_p;
+-            bar_adv = ref_p - bar.low;
+-            bar_ret = bar.close - ref_p;
++            g_market_edge_records[slot].ontick_bar_count++;
++            if(g_market_edge_records[slot].is_bullish)
++            {
++               bar_fav = g_me_tick_bar.prev_bid_high  - ref_p;
++               bar_adv = ref_p - g_me_tick_bar.prev_bid_low;
++               bar_ret = g_me_tick_bar.prev_bid_close - ref_p;
++            }
++            else
++            {
++               bar_fav = ref_p - g_me_tick_bar.prev_ask_low;
++               bar_adv = g_me_tick_bar.prev_ask_high  - ref_p;
++               bar_ret = ref_p - g_me_tick_bar.prev_ask_close;
++            }
+          }
+          else
+          {
+-            double ask_low   = bar.low   + bar_spread_price;
+-            double ask_high  = bar.high  + bar_spread_price;
+-            double ask_close = bar.close + bar_spread_price;
+-            bar_fav = ref_p - ask_low;
+-            bar_adv = ask_high - ref_p;
+-            bar_ret = ref_p - ask_close;
++            if(g_market_edge_records[slot].is_bullish)
++            {
++               bar_fav = bar.high - ref_p;
++               bar_adv = ref_p - bar.low;
++               bar_ret = bar.close - ref_p;
++            }
++            else
++            {
++               g_market_edge_records[slot].spread_approx_used = true;
++               g_market_edge_records[slot].spread_approx_bar_count++;
++               double ask_low   = bar.low   + bar_spread_price;
++               double ask_high  = bar.high  + bar_spread_price;
++               double ask_close = bar.close + bar_spread_price;
++               bar_fav = ref_p - ask_low;
++               bar_adv = ask_high - ref_p;
++               bar_ret = ref_p - ask_close;
++            }
+          }
+          if(bar_fav > g_market_edge_records[slot].mh_run_mfe)
+          {
+@@ -13265,39 +13482,66 @@
+          }
+          for(int hi = 0; hi < FAM_ME_HORIZON_COUNT; hi++)
+          {
+-            if(!g_market_edge_records[slot].mh_complete[hi] && bno >= g_me_horizon_bars[hi])
++            int target_sec = g_me_horizon_mins[hi] * 60;
++            if(!g_market_edge_records[slot].mh_resolved[hi] && elapsed_sec >= target_sec)
+             {
+-               g_market_edge_records[slot].mh_mfe[hi] = g_market_edge_records[slot].mh_run_mfe;
+-               g_market_edge_records[slot].mh_mae[hi] = g_market_edge_records[slot].mh_run_mae;
+-               g_market_edge_records[slot].mh_time_to_mfe[hi] = g_market_edge_records[slot].mh_run_mfe_bar;
+-               g_market_edge_records[slot].mh_time_to_mae[hi] = g_market_edge_records[slot].mh_run_mae_bar;
+-               g_market_edge_records[slot].mh_return[hi] = bar_ret;
+-               if(g_market_edge_records[slot].t0_atr_valid)
++               bool gcontam = (g_market_edge_records[slot].max_interbar_gap_seconds > gap_contam_sec ||
++                               elapsed_sec > (target_sec + gap_contam_sec));
++               g_market_edge_records[slot].mh_resolved[hi] = true;
++               g_market_edge_records[slot].mh_bars_observed[hi] = bno;
++               g_market_edge_records[slot].mh_elapsed_sec[hi] = elapsed_sec;
++               g_market_edge_records[slot].mh_max_gap_sec[hi] = g_market_edge_records[slot].max_interbar_gap_seconds;
++               g_market_edge_records[slot].mh_gap_contaminated[hi] = gcontam;
++               if(!gcontam)
++               {
++                  g_market_edge_records[slot].mh_mfe[hi] = g_market_edge_records[slot].mh_run_mfe;
++                  g_market_edge_records[slot].mh_mae[hi] = g_market_edge_records[slot].mh_run_mae;
++                  g_market_edge_records[slot].mh_time_to_mfe[hi] = g_market_edge_records[slot].mh_run_mfe_bar;
++                  g_market_edge_records[slot].mh_time_to_mae[hi] = g_market_edge_records[slot].mh_run_mae_bar;
++                  g_market_edge_records[slot].mh_return[hi] = bar_ret;
++                  if(g_market_edge_records[slot].t0_atr_valid)
++                  {
++                     g_market_edge_records[slot].mh_mfe_atr[hi] = g_market_edge_records[slot].mh_run_mfe / g_market_edge_records[slot].t0_atr;
++                     g_market_edge_records[slot].mh_mae_atr[hi] = g_market_edge_records[slot].mh_run_mae / g_market_edge_records[slot].t0_atr;
++                     int fb = g_market_edge_records[slot].mh_first_fav_1atr_bar;
++                     int ab = g_market_edge_records[slot].mh_first_adv_1atr_bar;
++                     if(fb == 0 && ab == 0)      g_market_edge_records[slot].mh_touch_order[hi] = "NONE";
++                     else if(fb > 0 && ab == 0)  g_market_edge_records[slot].mh_touch_order[hi] = "FAV_FIRST";
++                     else if(ab > 0 && fb == 0)  g_market_edge_records[slot].mh_touch_order[hi] = "ADV_FIRST";
++                     else if(fb < ab)            g_market_edge_records[slot].mh_touch_order[hi] = "FAV_FIRST";
++                     else if(ab < fb)            g_market_edge_records[slot].mh_touch_order[hi] = "ADV_FIRST";
++                     else                        g_market_edge_records[slot].mh_touch_order[hi] = "SAME_BAR_BOTH";
++                  }
++                  g_market_edge_records[slot].mh_complete[hi] = true;
++               }
++               else
+                {
+-                  g_market_edge_records[slot].mh_mfe_atr[hi] = g_market_edge_records[slot].mh_run_mfe / g_market_edge_records[slot].t0_atr;
+-                  g_market_edge_records[slot].mh_mae_atr[hi] = g_market_edge_records[slot].mh_run_mae / g_market_edge_records[slot].t0_atr;
+-                  int fb = g_market_edge_records[slot].mh_first_fav_1atr_bar;
+-                  int ab = g_market_edge_records[slot].mh_first_adv_1atr_bar;
+-                  if(fb == 0 && ab == 0)      g_market_edge_records[slot].mh_touch_order[hi] = "NONE";
+-                  else if(fb > 0 && ab == 0)  g_market_edge_records[slot].mh_touch_order[hi] = "FAV_FIRST";
+-                  else if(ab > 0 && fb == 0)  g_market_edge_records[slot].mh_touch_order[hi] = "ADV_FIRST";
+-                  else if(fb < ab)            g_market_edge_records[slot].mh_touch_order[hi] = "FAV_FIRST";
+-                  else if(ab < fb)            g_market_edge_records[slot].mh_touch_order[hi] = "ADV_FIRST";
+-                  else                        g_market_edge_records[slot].mh_touch_order[hi] = "SAME_BAR_BOTH";
++                  // Weekend/market closure gap: NEVER emit misleading Complete=1 return/MFE/MAE labels!
++                  g_market_edge_records[slot].mh_complete[hi] = false;
++                  g_market_edge_records[slot].is_censored = true;
++                  if(g_market_edge_records[slot].censor_reason == "")
++                     g_market_edge_records[slot].censor_reason = "MARKET_GAP_CONTAMINATED";
+                }
+-               g_market_edge_records[slot].mh_complete[hi] = true;
+             }
+          }
+-         if(g_market_edge_records[slot].mh_complete[FAM_ME_HORIZON_COUNT - 1] &&
++         if(g_market_edge_records[slot].mh_resolved[FAM_ME_HORIZON_COUNT - 1] &&
+             g_market_edge_records[slot].horizon_complete)
+          {
+-            g_market_edge_records[slot].max_horizon_complete = true;
+-            g_market_edge_records[slot].is_censored = false;
+-            g_market_edge_records[slot].censor_reason = "";
++            bool any_gap_contam = false;
++            for(int hi = 0; hi < FAM_ME_HORIZON_COUNT; hi++)
++               if(!g_market_edge_records[slot].mh_complete[hi]) { any_gap_contam = true; break; }
++            g_market_edge_records[slot].max_horizon_complete = !any_gap_contam;
++            if(!any_gap_contam)
++            {
++               g_market_edge_records[slot].is_censored = false;
++               g_market_edge_records[slot].censor_reason = "";
++            }
+          }
+       }
+ 
+-      if(g_market_edge_records[slot].max_horizon_complete && !g_market_edge_records[slot].strategy_outcome_pending)
++      if(g_market_edge_records[slot].mh_resolved[FAM_ME_HORIZON_COUNT - 1] &&
++         g_market_edge_records[slot].horizon_complete &&
++         !g_market_edge_records[slot].strategy_outcome_pending)
+       {
+          MEStream_AppendRecord(g_market_edge_records[slot]);
+          ME_ReleaseSlot(slot);
+@@ -15345,7 +15589,7 @@
+    int setup_id; ulong position_id; string candidate_id, signal_id; bool is_buy; string signal_source;
+    datetime signal_time, fill_time, feature_asof_time;
+    double fill_price, planned_entry, balance, equity, atr_distance, spread_points;
+-   double step_level[5], be_level[4], tp[3]; double ema200_at_entry;
++   double step_level[5], be_level[4], tp[5]; double ema200_at_entry;
+    bool use_ema200_target, counter_ema200;
+    datetime p1_time,p2_time,p3_time; double p1_price,p2_price,p3_price,p1_rsi,p2_rsi,p3_rsi;
+    int div_gap12,div_gap23,div_span; double div_gap_ratio,div_rsi_spread,div_price_spread_atr,div_prom_atr_p3;
+@@ -15380,9 +15624,11 @@
+    double stoch_d[TF_COUNT];
+    double wpr[TF_COUNT];
+    int mtf_ema200_align,mtf_di_align,mtf_valid_count;
+-   bool finalized, censored, external_close, hit_tp1,hit_tp2,hit_tp3,hit_ema200;
+-   int max_step; datetime step_time[5],tp1_time,tp2_time,tp3_time,ema200_time,close_time;
+-   string final_event,event_path,censor_reason; double final_profit,mfe_money,mae_money,max_dd_money,max_dd_pct;
++   bool finalized, censored, external_close, hit_tp1,hit_tp2,hit_tp3,hit_tp4,hit_tp5,hit_ema200;
++   int max_step; datetime step_time[5],tp1_time,tp2_time,tp3_time,tp4_time,tp5_time,ema200_time,close_time;
++   double tp1_touch_price,tp2_touch_price,tp3_touch_price,tp4_touch_price,tp5_touch_price,ema200_touch_price,close_price;
++   string final_event,event_path,rx_chron_path,censor_reason,close_reason_status,touch_price_source;
++   double final_profit,mfe_money,mae_money,max_dd_money,max_dd_pct;
+    // ========================================================================
+    // EXTENDED ML FEATURES (61 fields) - Added for complete Step1 ML schema
+    // ========================================================================
+@@ -15444,8 +15690,10 @@
+       div_gap_ratio=div_rsi_spread=div_price_spread_atr=div_prom_atr_p3=0.0;
+       price_div_strength=rsi_div_strength=div_price_slope=div_rsi_slope=divergence_angle=0.0;
+       confirmation_after_p3=rsi_reclaim_after_p3=false; mtf_ema200_align=mtf_di_align=mtf_valid_count=0;
+-      finalized=censored=external_close=hit_tp1=hit_tp2=hit_tp3=hit_ema200=false; max_step=0;
+-      tp1_time=tp2_time=tp3_time=ema200_time=close_time=0; final_event=event_path=censor_reason="";
++      finalized=censored=external_close=hit_tp1=hit_tp2=hit_tp3=hit_tp4=hit_tp5=hit_ema200=false; max_step=0;
++      tp1_time=tp2_time=tp3_time=tp4_time=tp5_time=ema200_time=close_time=0;
++      tp1_touch_price=tp2_touch_price=tp3_touch_price=tp4_touch_price=tp5_touch_price=ema200_touch_price=close_price=0.0;
++      final_event=event_path=rx_chron_path=censor_reason=close_reason_status=touch_price_source="";
+       final_profit=mfe_money=mae_money=max_dd_money=max_dd_pct=0.0;
+       ArrayInitialize(step_level,0.0); ArrayInitialize(be_level,0.0); ArrayInitialize(tp,0.0); ArrayInitialize(step_time,0);
+       for(int t=0;t<TF_COUNT;t++) { tf_bar_time[t]=0; tf_shift[t]=RX_FEATURE_SHIFT; tf_forming[t]=false; tf_valid[t]=false;
+@@ -15499,11 +15747,31 @@
+ SRXLifecycleEvent g_rx_events[];
+ int g_rx_row_count=0, g_rx_event_count=0, g_rx_seq=0;
+ bool g_rx_ready=false, g_rx_exported=false;
++int g_rx_setup_slot_map[MAX_SETUPS];
+ int RX_Find(const int setup_id)
+ {
+-   for(int i=0;i<g_rx_row_count;i++) if(g_rx_rows[i].setup_id==setup_id) return i;
++   for(int i=g_rx_row_count-1;i>=0;i--) if(g_rx_rows[i].setup_id==setup_id) return i;
+    return -1;
+ }
++int RX_FindBySetupSlot(const int setup_idx)
++{
++   if(setup_idx<0 || setup_idx>=g_setup_cnt) return -1;
++   const int sid=g_setups[setup_idx].setup_id;
++   if(setup_idx<MAX_SETUPS)
++   {
++      int ri=g_rx_setup_slot_map[setup_idx];
++      if(ri>=0 && ri<g_rx_row_count && g_rx_rows[ri].setup_id==sid) return ri;
++   }
++   int found=RX_Find(sid);
++   if(found>=0 && setup_idx<MAX_SETUPS) g_rx_setup_slot_map[setup_idx]=found;
++   return found;
++}
++void RX_AppendChronToken(const int ri, const string tok)
++{
++   if(ri<0 || ri>=g_rx_row_count || tok=="") return;
++   if(g_rx_rows[ri].rx_chron_path=="") g_rx_rows[ri].rx_chron_path=tok;
++   else g_rx_rows[ri].rx_chron_path+="->"+tok;
++}
+ string RX_Time(const datetime t) { return t>0 ? TimeToString(t,TIME_DATE|TIME_MINUTES|TIME_SECONDS) : ""; }
+ string RX_Bool(const bool v) { return v ? "1" : "0"; }
+ string RX_CSV(const string s) { return EscapeCSV(s); }
+@@ -15519,10 +15787,11 @@
+    g_rx_row_count=g_rx_event_count=g_rx_seq=0;
+    ArrayResize(g_rx_rows,0,2048);
+    ArrayResize(g_rx_events,0,8192);
++   ArrayInitialize(g_rx_setup_slot_map,-1);
+    g_rx_ready=true; g_rx_exported=false;
+    Print("RX|RUN_BEGIN|",g_rx_run.run_id,"|Schema=",RX_SCHEMA_VERSION);
+ }
+-void RX_Event(const int setup_id,const string name,const int step,const double price,const string source,const ulong ev_pos_id=0,const datetime ev_time=0)
++void RX_Event(const int setup_id,const string name,const int step,const double price,const string source,const ulong ev_pos_id=0,const datetime ev_time=0,const bool allow_unknown_time=false)
+ {
+    int ri=RX_Find(setup_id);
+    if(!g_rx_ready || ri<0) return;
+@@ -15531,12 +15800,12 @@
+    e.candidate_id=g_rx_rows[ri].candidate_id;
+    e.signal_id=g_rx_rows[ri].signal_id;
+    e.position_id=(ev_pos_id>0 ? ev_pos_id : g_rx_rows[ri].position_id);
+-   e.event_time=(ev_time>0 ? ev_time : TimeCurrent()); e.event_price=price; e.source=source;
++   e.event_time=(ev_time>0 ? ev_time : (allow_unknown_time ? 0 : TimeCurrent())); e.event_price=price; e.source=source;
+    g_rx_events[g_rx_event_count++]=e;
+ }
+ void RX_CaptureStep1Snapshot(const int setup_idx,const ulong position_id,const double fill_price,const datetime fill_time)
+ {
+-   CFAMPerfScope fam_perf_scope(FAM_PF_FN_COUNT,true);
++   CFAMPerfScope fam_perf_scope(FAM_PF_RX_CAPTURE,true);
+    if(!g_rx_ready || setup_idx<0 || setup_idx>=g_setup_cnt) return;
+    const int id=g_setups[setup_idx].setup_id;
+    if(RX_Find(id)>=0) return;
+@@ -15549,7 +15818,7 @@
+    r.counter_ema200=(r.is_buy ? fill_price<=r.ema200_at_entry : fill_price>=r.ema200_at_entry);
+    MqlTick q; if(SymbolInfoTick(_Symbol,q)) r.spread_points=(q.ask-q.bid)/_Point;
+    ArrayCopy(r.step_level,g_setups[setup_idx].stop_levels); ArrayCopy(r.be_level,g_setups[setup_idx].break_even_levels);
+-   r.tp[0]=g_setups[setup_idx].target_levels[0]; r.tp[1]=g_setups[setup_idx].target_levels[1]; r.tp[2]=g_setups[setup_idx].target_levels[2];
++   for(int tp_i=0;tp_i<5;tp_i++) r.tp[tp_i]=g_setups[setup_idx].target_levels[tp_i];
+    if(g_live_div_geometry_ready)
+    {
+       r.p1_time=g_live_div_time[0]; r.p2_time=g_live_div_time[1]; r.p3_time=g_live_div_time[2];
+@@ -15823,47 +16092,113 @@
+    r.rsi_high_gate = g_current_snapshot.rsi_high_gate;
+    r.rsi_low_gate = g_current_snapshot.rsi_low_gate;
+    r.rsi_gate_passed = g_current_snapshot.rsi_gate_passed;
+-   g_rx_rows[g_rx_row_count++]=r; RX_Event(id,"STEP1_OPEN",1,fill_price,"RX_CaptureStep1Snapshot");
++   r.rx_chron_path = "STEP1_OPEN";
++   int new_ri = g_rx_row_count++;
++   g_rx_rows[new_ri] = r;
++   if(setup_idx < MAX_SETUPS) g_rx_setup_slot_map[setup_idx] = new_ri;
++   RX_Event(id,"STEP1_OPEN",1,fill_price,"RX_CaptureStep1Snapshot",position_id,fill_time);
+ }
+ void RX_RecordStepOpen(const int setup_idx,const int step,const double fill_price,const ulong pos_id=0)
+ {
+-   if(setup_idx<0 || setup_idx>=g_setup_cnt) return; int ri=RX_Find(g_setups[setup_idx].setup_id); if(ri<0 || step<2 || step>5) return;
+-   if(g_rx_rows[ri].step_time[step-1]>0) return; g_rx_rows[ri].step_time[step-1]=g_setups[setup_idx].step_times[step-1]; RX_Event(g_setups[setup_idx].setup_id,"STEP"+IntegerToString(step)+"_OPEN",step,fill_price,"ManagePositions",pos_id);
+-}
+-void RX_RecordFirstTouch(const int setup_idx,const string target,const double price,const datetime touch_time=0,const string touch_src="UpdateTPTouchTracking")
+-{
+-   if(setup_idx<0 || setup_idx>=g_setup_cnt) return; int ri=RX_Find(g_setups[setup_idx].setup_id); if(ri<0) return;
+-   datetime ts=(touch_time>0 ? touch_time : TimeCurrent());
+-   if(target=="TP1") { if(g_rx_rows[ri].hit_tp1) return; g_rx_rows[ri].hit_tp1=true; g_rx_rows[ri].tp1_time=ts; }
+-   else if(target=="TP2") { if(g_rx_rows[ri].hit_tp2) return; g_rx_rows[ri].hit_tp2=true; g_rx_rows[ri].tp2_time=ts; }
+-   else if(target=="TP3") { if(g_rx_rows[ri].hit_tp3) return; g_rx_rows[ri].hit_tp3=true; g_rx_rows[ri].tp3_time=ts; }
+-   else if(target=="EMA200") { if(g_rx_rows[ri].hit_ema200) return; g_rx_rows[ri].hit_ema200=true; g_rx_rows[ri].ema200_time=ts; }
+-   else if(target=="TP4" || target=="TP5") { }
++   if(setup_idx<0 || setup_idx>=g_setup_cnt) return; int ri=RX_FindBySetupSlot(setup_idx); if(ri<0 || step<2 || step>5) return;
++   if(g_rx_rows[ri].step_time[step-1]>0) return;
++   g_rx_rows[ri].step_time[step-1]=g_setups[setup_idx].step_times[step-1];
++   string tok="STEP"+IntegerToString(step)+"_OPEN";
++   RX_AppendChronToken(ri, tok);
++   RX_Event(g_setups[setup_idx].setup_id,tok,step,fill_price,"ManagePositions",pos_id,g_setups[setup_idx].step_times[step-1]);
++}
++void RX_RecordFirstTouch(const int setup_idx,const string target,const double price,const datetime touch_time,const string touch_src)
++{
++   if(setup_idx<0 || setup_idx>=g_setup_cnt) return;
++   if(touch_time<=0 || price<=0.0 || !MathIsValidNumber(price)) return;
++   int ri=RX_FindBySetupSlot(setup_idx); if(ri<0) return;
++   if(target=="TP1")      { if(g_rx_rows[ri].hit_tp1) return; g_rx_rows[ri].hit_tp1=true; g_rx_rows[ri].tp1_time=touch_time; g_rx_rows[ri].tp1_touch_price=price; }
++   else if(target=="TP2") { if(g_rx_rows[ri].hit_tp2) return; g_rx_rows[ri].hit_tp2=true; g_rx_rows[ri].tp2_time=touch_time; g_rx_rows[ri].tp2_touch_price=price; }
++   else if(target=="TP3") { if(g_rx_rows[ri].hit_tp3) return; g_rx_rows[ri].hit_tp3=true; g_rx_rows[ri].tp3_time=touch_time; g_rx_rows[ri].tp3_touch_price=price; }
++   else if(target=="TP4") { if(g_rx_rows[ri].hit_tp4) return; g_rx_rows[ri].hit_tp4=true; g_rx_rows[ri].tp4_time=touch_time; g_rx_rows[ri].tp4_touch_price=price; }
++   else if(target=="TP5") { if(g_rx_rows[ri].hit_tp5) return; g_rx_rows[ri].hit_tp5=true; g_rx_rows[ri].tp5_time=touch_time; g_rx_rows[ri].tp5_touch_price=price; }
++   else if(target=="EMA200") { if(g_rx_rows[ri].hit_ema200) return; g_rx_rows[ri].hit_ema200=true; g_rx_rows[ri].ema200_time=touch_time; g_rx_rows[ri].ema200_touch_price=price; }
+    else return;
+-   RX_Event(g_setups[setup_idx].setup_id,target+"_TOUCH",g_setups[setup_idx].current_step,price,touch_src,0,ts);
++   if(g_rx_rows[ri].touch_price_source=="") g_rx_rows[ri].touch_price_source=touch_src;
++   else if(StringFind(g_rx_rows[ri].touch_price_source, touch_src)<0) g_rx_rows[ri].touch_price_source+="|"+touch_src;
++   RX_AppendChronToken(ri, target+"_TOUCH");
++   RX_Event(g_setups[setup_idx].setup_id,target+"_TOUCH",g_setups[setup_idx].current_step,price,touch_src,0,touch_time);
++}
++void RX_TrackTargetTouchesOnTick()
++{
++   CFAMPerfScope fam_perf_scope(FAM_PF_RX_TOUCH, true);
++   if(!g_rx_ready || g_setup_cnt <= 0) return;
++   MqlTick q;
++   if(!SymbolInfoTick(_Symbol, q) || q.time <= 0 || q.bid <= 0.0 || q.ask <= 0.0) return;
++   for(int idx = 0; idx < g_setup_cnt; idx++)
++   {
++      if(!g_setups[idx].is_active) continue;
++      int ri = RX_FindBySetupSlot(idx);
++      if(ri < 0 || g_rx_rows[ri].finalized) continue;
++      bool is_buy = g_rx_rows[ri].is_buy;
++      double px = (is_buy ? q.bid : q.ask);
++      string tsrc = (is_buy ? "TICK_BID" : "TICK_ASK");
++      if(!g_rx_rows[ri].hit_tp1 && g_rx_rows[ri].tp[0] > 0.0 && (is_buy ? (px >= g_rx_rows[ri].tp[0]) : (px <= g_rx_rows[ri].tp[0])))
++         RX_RecordFirstTouch(idx, "TP1", px, q.time, tsrc);
++      if(!g_rx_rows[ri].hit_tp2 && g_rx_rows[ri].tp[1] > 0.0 && (is_buy ? (px >= g_rx_rows[ri].tp[1]) : (px <= g_rx_rows[ri].tp[1])))
++         RX_RecordFirstTouch(idx, "TP2", px, q.time, tsrc);
++      if(!g_rx_rows[ri].hit_tp3 && g_rx_rows[ri].tp[2] > 0.0 && (is_buy ? (px >= g_rx_rows[ri].tp[2]) : (px <= g_rx_rows[ri].tp[2])))
++         RX_RecordFirstTouch(idx, "TP3", px, q.time, tsrc);
++      if(!g_rx_rows[ri].hit_tp4 && g_rx_rows[ri].tp[3] > 0.0 && (is_buy ? (px >= g_rx_rows[ri].tp[3]) : (px <= g_rx_rows[ri].tp[3])))
++         RX_RecordFirstTouch(idx, "TP4", px, q.time, tsrc);
++      if(!g_rx_rows[ri].hit_tp5 && g_rx_rows[ri].tp[4] > 0.0 && (is_buy ? (px >= g_rx_rows[ri].tp[4]) : (px <= g_rx_rows[ri].tp[4])))
++         RX_RecordFirstTouch(idx, "TP5", px, q.time, tsrc);
++      if(!g_rx_rows[ri].hit_ema200 && g_rx_rows[ri].ema200_at_entry > 0.0 && (is_buy ? (px >= g_rx_rows[ri].ema200_at_entry) : (px <= g_rx_rows[ri].ema200_at_entry)))
++         RX_RecordFirstTouch(idx, "EMA200", px, q.time, tsrc);
++   }
++}
++void RX_CheckCloseDealTouches(const int setup_idx, const double deal_price, const datetime deal_time, const string src)
++{
++   if(setup_idx < 0 || setup_idx >= g_setup_cnt || deal_price <= 0.0 || deal_time <= 0) return;
++   int ri = RX_FindBySetupSlot(setup_idx);
++   if(ri < 0 || g_rx_rows[ri].finalized) return;
++   bool is_buy = g_rx_rows[ri].is_buy;
++   if(!g_rx_rows[ri].hit_tp1 && g_rx_rows[ri].tp[0] > 0.0 && (is_buy ? (deal_price >= g_rx_rows[ri].tp[0]) : (deal_price <= g_rx_rows[ri].tp[0])))
++      RX_RecordFirstTouch(setup_idx, "TP1", deal_price, deal_time, src);
++   if(!g_rx_rows[ri].hit_tp2 && g_rx_rows[ri].tp[1] > 0.0 && (is_buy ? (deal_price >= g_rx_rows[ri].tp[1]) : (deal_price <= g_rx_rows[ri].tp[1])))
++      RX_RecordFirstTouch(setup_idx, "TP2", deal_price, deal_time, src);
++   if(!g_rx_rows[ri].hit_tp3 && g_rx_rows[ri].tp[2] > 0.0 && (is_buy ? (deal_price >= g_rx_rows[ri].tp[2]) : (deal_price <= g_rx_rows[ri].tp[2])))
++      RX_RecordFirstTouch(setup_idx, "TP3", deal_price, deal_time, src);
++   if(!g_rx_rows[ri].hit_tp4 && g_rx_rows[ri].tp[3] > 0.0 && (is_buy ? (deal_price >= g_rx_rows[ri].tp[3]) : (deal_price <= g_rx_rows[ri].tp[3])))
++      RX_RecordFirstTouch(setup_idx, "TP4", deal_price, deal_time, src);
++   if(!g_rx_rows[ri].hit_tp5 && g_rx_rows[ri].tp[4] > 0.0 && (is_buy ? (deal_price >= g_rx_rows[ri].tp[4]) : (deal_price <= g_rx_rows[ri].tp[4])))
++      RX_RecordFirstTouch(setup_idx, "TP5", deal_price, deal_time, src);
++   if(!g_rx_rows[ri].hit_ema200 && g_rx_rows[ri].ema200_at_entry > 0.0 && (is_buy ? (deal_price >= g_rx_rows[ri].ema200_at_entry) : (deal_price <= g_rx_rows[ri].ema200_at_entry)))
++      RX_RecordFirstTouch(setup_idx, "EMA200", deal_price, deal_time, src);
+ }
+ void RX_RecordExitRequested(const int setup_idx,const string reason)
+ {
+    if(setup_idx<0 || setup_idx>=g_setup_cnt) return; RX_Event(g_setups[setup_idx].setup_id,"EXIT_REQUESTED",g_setups[setup_idx].current_step,0.0,"CloseSetupWithReason:"+reason);
+ }
+-void RX_FinalizeSetup(const int setup_idx,const double profit,const string event,const bool censored,const string censor_reason,const bool external_close,const double close_price=0.0,const datetime close_ts=0,const string close_evt_name="",const string rx_event_path="")
++void RX_FinalizeSetup(const int setup_idx,const double profit,const string event,const bool censored,const string censor_reason,const bool external_close,const double close_price=0.0,const datetime close_ts=0,const string close_evt_name="",const string close_reason_status_in="")
+ {
+-   if(setup_idx<0 || setup_idx>=g_setup_cnt) return; int ri=RX_Find(g_setups[setup_idx].setup_id); if(ri<0 || g_rx_rows[ri].finalized) return;
++   if(setup_idx<0 || setup_idx>=g_setup_cnt) return; int ri=RX_FindBySetupSlot(setup_idx); if(ri<0 || g_rx_rows[ri].finalized) return;
+    SRXStep1Snapshot r=g_rx_rows[ri]; r.finalized=true; r.censored=censored; r.external_close=external_close; r.censor_reason=censor_reason;
+-   r.close_time=(close_ts>0 ? close_ts : TimeCurrent());
++   r.close_time=(censored ? 0 : (close_ts>0 ? close_ts : 0));
++   r.close_price=(censored ? 0.0 : (close_price>0.0 && MathIsValidNumber(close_price) ? close_price : 0.0));
+    r.final_event=NormalizeEventString(event);
+-   if(rx_event_path!="") r.event_path=NormalizeEventString(rx_event_path);
+-   else if(g_setups[setup_idx].event_path!="") r.event_path=NormalizeEventString(g_setups[setup_idx].event_path);
+-   else r.event_path=r.final_event;
++   string fin_ev=(close_evt_name!="" ? close_evt_name : (censored?"CENSORED_EOT_OPEN":(external_close?"EXTERNAL_CLOSE":"EXIT_COMPLETED")));
++   if(close_reason_status_in!="") r.close_reason_status=close_reason_status_in;
++   else if(censored)              r.close_reason_status=(censor_reason!="" ? censor_reason : "EOT_OPEN");
++   else if(r.close_time<=0)       r.close_reason_status="UNKNOWN";
++   else                           r.close_reason_status=fin_ev;
++   if(r.hit_tp1 && (r.tp1_time<=0 || r.tp1_touch_price<=0.0)) { r.hit_tp1=false; r.tp1_time=0; r.tp1_touch_price=0.0; }
++   if(r.hit_tp2 && (r.tp2_time<=0 || r.tp2_touch_price<=0.0)) { r.hit_tp2=false; r.tp2_time=0; r.tp2_touch_price=0.0; }
++   if(r.hit_tp3 && (r.tp3_time<=0 || r.tp3_touch_price<=0.0)) { r.hit_tp3=false; r.tp3_time=0; r.tp3_touch_price=0.0; }
++   if(r.hit_tp4 && (r.tp4_time<=0 || r.tp4_touch_price<=0.0)) { r.hit_tp4=false; r.tp4_time=0; r.tp4_touch_price=0.0; }
++   if(r.hit_tp5 && (r.tp5_time<=0 || r.tp5_touch_price<=0.0)) { r.hit_tp5=false; r.tp5_time=0; r.tp5_touch_price=0.0; }
++   if(r.hit_ema200 && (r.ema200_time<=0 || r.ema200_touch_price<=0.0)) { r.hit_ema200=false; r.ema200_time=0; r.ema200_touch_price=0.0; }
++   r.event_path=(r.rx_chron_path!="" ? (r.rx_chron_path+"->"+fin_ev) : fin_ev);
+    r.max_step=g_setups[setup_idx].max_step_reached; for(int s=0;s<5;s++) r.step_time[s]=g_setups[setup_idx].step_times[s];
+-   r.hit_tp1=(r.hit_tp1 || g_setups[setup_idx].hit_tp1);
+-   r.hit_tp2=(r.hit_tp2 || g_setups[setup_idx].hit_tp2);
+-   r.hit_tp3=(r.hit_tp3 || g_setups[setup_idx].hit_tp3);
+-   r.hit_ema200=(r.hit_ema200 || g_setups[setup_idx].hit_ema200);
+    r.final_profit=profit; r.mfe_money=g_setups[setup_idx].mfe_money; r.mae_money=g_setups[setup_idx].mae_money; r.max_dd_money=g_setups[setup_idx].max_drawdown_money; r.max_dd_pct=g_setups[setup_idx].max_drawdown_percent;
+    g_rx_rows[ri]=r;
+-   string fin_ev=(close_evt_name!="" ? close_evt_name : (censored?"CENSORED_EOT_OPEN":(external_close?"EXTERNAL_CLOSE":"EXIT_COMPLETED")));
+-   RX_Event(r.setup_id,fin_ev,r.max_step,close_price,"RX_FinalizeSetup",0,r.close_time);
++   if(setup_idx<MAX_SETUPS) g_rx_setup_slot_map[setup_idx]=-1;
++   RX_Event(r.setup_id,fin_ev,r.max_step,r.close_price,"RX_FinalizeSetup",0,r.close_time,true);
+ }
+ void RX_CensorOpenSetups()
+ {
+@@ -15899,7 +16234,7 @@
+    x+=",SpreadToLadderD";
+    x+=",RoomAgainstATR_H1,RoomWithATR_H1,RoomAgainstATR_H4,RoomWithATR_H4";
+    x+=",H1_EntryCandleDir,H1_EntryCandleBodyATR,H1_EntryCandleCLV";
+-   x+=",H4_EntryCandleDir,H4_EntryCandleBodyATR,H4_EntryCandleCLV,CandidateID,SignalID";
++   x+=",H4_EntryCandleDir,H4_EntryCandleBodyATR,H4_EntryCandleCLV,CandidateID,SignalID,TP4,TP5";
+    return x;
+ }
+ string RX_FeatureRow(const SRXStep1Snapshot &r)
+@@ -15948,18 +16283,18 @@
+    x+=","+RX_Num(r.spread_to_ladder_d,6);
+    x+=","+RX_Num(r.room_against_atr_h1,6)+","+RX_Num(r.room_with_atr_h1,6)+","+RX_Num(r.room_against_atr_h4,6)+","+RX_Num(r.room_with_atr_h4,6);
+    x+=","+RX_Num(r.h1_entry_candle_dir,2)+","+RX_Num(r.h1_entry_candle_body_atr,6)+","+RX_Num(r.h1_entry_candle_clv,6);
+-   x+=","+RX_Num(r.h4_entry_candle_dir,2)+","+RX_Num(r.h4_entry_candle_body_atr,6)+","+RX_Num(r.h4_entry_candle_clv,6)+","+RX_CSV(r.candidate_id)+","+RX_CSV(r.signal_id);
++   x+=","+RX_Num(r.h4_entry_candle_dir,2)+","+RX_Num(r.h4_entry_candle_body_atr,6)+","+RX_Num(r.h4_entry_candle_clv,6)+","+RX_CSV(r.candidate_id)+","+RX_CSV(r.signal_id)+","+DoubleToString(r.tp[3],_Digits)+","+DoubleToString(r.tp[4],_Digits);
+    return x;
+ }
+ // Post-outcome columns only. Kept in a separate file so a feature table can
+ // never be handed to a model with its own labels inside it.
+ string RX_LabelHeader()
+ {
+-   return "RunID,SetupID,PositionID,Step1FillTime,MaxStep,ReachedStep2,ReachedStep3,ReachedStep4,ReachedStep5,HitTP1,HitTP2,HitTP3,HitEMA200,Step2Time,Step3Time,Step4Time,Step5Time,TP1Time,TP2Time,TP3Time,EMA200Time,CloseTime,FinalEvent,EventPath,FinalProfit,MFEMoney,MAEMoney,MaxDDMoney,MaxDDPct,IsFinalized,IsCensored,CensorReason,IsExternalClose,CandidateID,SignalID";
++   return "RunID,SetupID,PositionID,Step1FillTime,MaxStep,ReachedStep2,ReachedStep3,ReachedStep4,ReachedStep5,HitTP1,HitTP2,HitTP3,HitEMA200,Step2Time,Step3Time,Step4Time,Step5Time,TP1Time,TP2Time,TP3Time,EMA200Time,CloseTime,FinalEvent,EventPath,FinalProfit,MFEMoney,MAEMoney,MaxDDMoney,MaxDDPct,IsFinalized,IsCensored,CensorReason,IsExternalClose,CandidateID,SignalID,HitTP4,HitTP5,TP4Time,TP5Time,TP1TouchPrice,TP2TouchPrice,TP3TouchPrice,TP4TouchPrice,TP5TouchPrice,EMA200TouchPrice,ClosePrice,CloseReasonStatus,TouchPriceSource";
+ }
+ string RX_LabelRow(const SRXStep1Snapshot &r)
+ {
+-   return g_rx_run.run_id+","+IntegerToString(r.setup_id)+","+StringFormat("%I64u",r.position_id)+","+RX_Time(r.fill_time)+","+IntegerToString(r.max_step)+","+RX_Bool(r.max_step>=2)+","+RX_Bool(r.max_step>=3)+","+RX_Bool(r.max_step>=4)+","+RX_Bool(r.max_step>=5)+","+RX_Bool(r.hit_tp1)+","+RX_Bool(r.hit_tp2)+","+RX_Bool(r.hit_tp3)+","+RX_Bool(r.hit_ema200)+","+RX_Time(r.step_time[1])+","+RX_Time(r.step_time[2])+","+RX_Time(r.step_time[3])+","+RX_Time(r.step_time[4])+","+RX_Time(r.tp1_time)+","+RX_Time(r.tp2_time)+","+RX_Time(r.tp3_time)+","+RX_Time(r.ema200_time)+","+RX_Time(r.close_time)+","+RX_CSV(r.final_event)+","+RX_CSV(r.event_path)+","+DoubleToString(r.final_profit,2)+","+DoubleToString(r.mfe_money,2)+","+DoubleToString(r.mae_money,2)+","+DoubleToString(r.max_dd_money,2)+","+DoubleToString(r.max_dd_pct,6)+","+RX_Bool(r.finalized)+","+RX_Bool(r.censored)+","+RX_CSV(r.censor_reason)+","+RX_Bool(r.external_close)+","+RX_CSV(r.candidate_id)+","+RX_CSV(r.signal_id);
++   return g_rx_run.run_id+","+IntegerToString(r.setup_id)+","+StringFormat("%I64u",r.position_id)+","+RX_Time(r.fill_time)+","+IntegerToString(r.max_step)+","+RX_Bool(r.max_step>=2)+","+RX_Bool(r.max_step>=3)+","+RX_Bool(r.max_step>=4)+","+RX_Bool(r.max_step>=5)+","+RX_Bool(r.hit_tp1)+","+RX_Bool(r.hit_tp2)+","+RX_Bool(r.hit_tp3)+","+RX_Bool(r.hit_ema200)+","+RX_Time(r.step_time[1])+","+RX_Time(r.step_time[2])+","+RX_Time(r.step_time[3])+","+RX_Time(r.step_time[4])+","+RX_Time(r.tp1_time)+","+RX_Time(r.tp2_time)+","+RX_Time(r.tp3_time)+","+RX_Time(r.ema200_time)+","+RX_Time(r.close_time)+","+RX_CSV(r.final_event)+","+RX_CSV(r.event_path)+","+DoubleToString(r.final_profit,2)+","+DoubleToString(r.mfe_money,2)+","+DoubleToString(r.mae_money,2)+","+DoubleToString(r.max_dd_money,2)+","+DoubleToString(r.max_dd_pct,6)+","+RX_Bool(r.finalized)+","+RX_Bool(r.censored)+","+RX_CSV(r.censor_reason)+","+RX_Bool(r.external_close)+","+RX_CSV(r.candidate_id)+","+RX_CSV(r.signal_id)+","+RX_Bool(r.hit_tp4)+","+RX_Bool(r.hit_tp5)+","+RX_Time(r.tp4_time)+","+RX_Time(r.tp5_time)+","+(r.hit_tp1 && r.tp1_touch_price>0.0 ? DoubleToString(r.tp1_touch_price,_Digits) : "")+","+(r.hit_tp2 && r.tp2_touch_price>0.0 ? DoubleToString(r.tp2_touch_price,_Digits) : "")+","+(r.hit_tp3 && r.tp3_touch_price>0.0 ? DoubleToString(r.tp3_touch_price,_Digits) : "")+","+(r.hit_tp4 && r.tp4_touch_price>0.0 ? DoubleToString(r.tp4_touch_price,_Digits) : "")+","+(r.hit_tp5 && r.tp5_touch_price>0.0 ? DoubleToString(r.tp5_touch_price,_Digits) : "")+","+(r.hit_ema200 && r.ema200_touch_price>0.0 ? DoubleToString(r.ema200_touch_price,_Digits) : "")+","+(r.close_price>0.0 ? DoubleToString(r.close_price,_Digits) : "")+","+RX_CSV(r.close_reason_status!="" ? r.close_reason_status : "UNKNOWN")+","+RX_CSV(r.touch_price_source);
+ }
+ string RX_JsonCols(const string header)
+ {
+@@ -15971,7 +16306,7 @@
+ }
+ void RX_ExportAll()
+ {
+-   CFAMPerfScope fam_perf_scope(FAM_PF_FN_COUNT,true);
++   CFAMPerfScope fam_perf_scope(FAM_PF_RX_EXPORT,true);
+    if(!g_rx_ready || g_rx_exported) return;
+    g_rx_run.finished_at=TimeCurrent();
+    const string stem="RX_"+_Symbol+"_"+g_rx_run.run_id;
+@@ -18844,6 +19179,8 @@
+    double price_atr4,price_atr14,rsi_spread,prom1,prom2,prom3,gap_symmetry;
+    double price_score,rsi_score,prominence_score,symmetry_score,zone_score,quality_score;
+    bool line_clear,zone_pass;
++   int valid_combo_count,candidate_rank;
++   double runner_up_score;
+ };
+ string ReferenceResearchRunId()
+ {
+@@ -18893,6 +19230,7 @@
+    int left=ReferenceResearchScaleLeft(scale);
+    for(int n=0;n<=k;n++) prominence[n]=ReferenceResearchProminenceATR(state.pairs[n].pi,bullish,left);
+    bool found=false; double best_score=-1e100;
++   int valid_combos=0; double second_score=-1e100;
+    for(int i=0;i<k-1;i++)
+    {
+       SReferencePair a=state.pairs[i];
+@@ -18935,8 +19273,10 @@
+          double rs=22.0*ReferenceResearchClamp01(rsi_spread/20.0);
+          double prs=ReferenceValid(min_prom)?22.0*ReferenceResearchClamp01(min_prom/2.0):0.0;
+          double gs=17.0*gap_sym, zs=11.0*zone, score=ps+rs+prs+gs+zs;
++         valid_combos++;
+          if(!found || score>best_score)
+          {
++            if(found) second_score=best_score;
+             found=true; best_score=score;
+             best.p1=a;best.p2=b;best.p3=c;best.gap12=gap12;best.gap23=gap23;
+             best.price_atr4=price4;best.price_atr14=price14;best.rsi_spread=rsi_spread;
+@@ -18944,10 +19284,17 @@
+             best.price_score=ps;best.rsi_score=rs;best.prominence_score=prs;
+             best.symmetry_score=gs;best.zone_score=zs;best.quality_score=score;
+          }
++         else if(score>second_score)
++         {
++            second_score=score;
++         }
+       }
+    }
+    if(found)
+    {
++      best.valid_combo_count=valid_combos;
++      best.candidate_rank=1;
++      best.runner_up_score=(valid_combos>=2 ? second_score : EMPTY_VALUE);
+       best.line_clear=ReferenceSegmentClear(best.p1,best.p2,bullish,pt)&&ReferenceSegmentClear(best.p2,best.p3,bullish,pt);
+       int kind=bullish?1:0;
+       best.zone_pass=CheckZoneConfig(kind,best.p1.rsi,inp_pivot_zone_config_1)&&
+@@ -18987,7 +19334,9 @@
+       ReferenceResearchNum(c.quality_score,4),ReferenceResearchNum(c.price_score,4),
+       ReferenceResearchNum(c.rsi_score,4),ReferenceResearchNum(c.prominence_score,4),
+       ReferenceResearchNum(c.symmetry_score,4),ReferenceResearchNum(c.zone_score,4),
+-      FAM_BuildCandidateID(bullish,hidden,scale,confirmation_time,p1t,p2t,p3t)) > 0);
++      FAM_BuildCandidateID(bullish,hidden,scale,confirmation_time,p1t,p2t,p3t),
++      MathMax(1,c.valid_combo_count),MathMax(1,c.candidate_rank),
++      (c.valid_combo_count>=2 ? ReferenceResearchNum(c.runner_up_score,4) : "")) > 0);
+ }
+ // =========================================================================
+ // Phase 2.2: Strategy Tester Persistent Buffered Writer for DivergenceCandidates
+@@ -19187,7 +19536,7 @@
+          "P1Price;P2Price;P3Price;P1RSI;P2RSI;P3RSI;RSILag1;RSILag2;RSILag3;" +
+          "Gap12;Gap23;Span;PriceSpreadATR4;PriceSpreadATR14;RSISpread;PromP1ATR14;PromP2ATR14;" +
+          "PromP3ATR14;MinPromATR14;GapSymmetry;LineClearPass;LegacyFiltersPass;LegacyZonePass;" +
+-         "QualityScore;PriceScore;RSIScore;ProminenceScore;SymmetryScore;ZoneScore;CandidateID\r\n";
++         "QualityScore;PriceScore;RSIScore;ProminenceScore;SymmetryScore;ZoneScore;CandidateID;ValidComboCountOnPivot;CandidateRankOnPivot;RunnerUpQualityScore\r\n";
+       uchar hdr_bytes[];
+       int hdr_len = DivStream_StringToUtf8NoNul(hdr, hdr_bytes);
+       if(hdr_len <= 0)
+@@ -19283,7 +19632,10 @@
+       ReferenceResearchNum(c.prominence_score, 4) + ";" +
+       ReferenceResearchNum(c.symmetry_score, 4) + ";" +
+       ReferenceResearchNum(c.zone_score, 4) + ";" +
+-      FAM_BuildCandidateID(bullish, hidden, scale, confirmation_time, p1t, p2t, p3t) + "\r\n";
++      FAM_BuildCandidateID(bullish, hidden, scale, confirmation_time, p1t, p2t, p3t) + ";" +
++      IntegerToString(MathMax(1, c.valid_combo_count)) + ";" +
++      IntegerToString(MathMax(1, c.candidate_rank)) + ";" +
++      (c.valid_combo_count >= 2 ? ReferenceResearchNum(c.runner_up_score, 4) : "") + "\r\n";
+    return s;
+ }
+ 
+@@ -19461,7 +19813,8 @@
+                         c.gap12, c.gap23, c.p3.pi - c.p1.pi,
+                         c.price_atr4, c.quality_score,
+                         c.line_clear, legacy_filters_pass, c.zone_pass,
+-                        (ReferenceLeft(scale) > 0));
++                        (ReferenceLeft(scale) > 0),
++                        c.valid_combo_count, c.candidate_rank, c.runner_up_score);
+ }
+ void ReferenceResearchLogCandidates(const SReferencePivotState &state,const bool bullish,const int scale,
+                                     const datetime confirmation_time,const datetime eval_time,
+@@ -19499,7 +19852,7 @@
+          "P1Price","P2Price","P3Price","P1RSI","P2RSI","P3RSI","RSILag1","RSILag2","RSILag3",
+          "Gap12","Gap23","Span","PriceSpreadATR4","PriceSpreadATR14","RSISpread","PromP1ATR14","PromP2ATR14",
+          "PromP3ATR14","MinPromATR14","GapSymmetry","LineClearPass","LegacyFiltersPass","LegacyZonePass",
+-         "QualityScore","PriceScore","RSIScore","ProminenceScore","SymmetryScore","ZoneScore","CandidateID");
++         "QualityScore","PriceScore","RSIScore","ProminenceScore","SymmetryScore","ZoneScore","CandidateID","ValidComboCountOnPivot","CandidateRankOnPivot","RunnerUpQualityScore");
+       FAMRun_RecordHeaderWrite(g_fam_st_div, hw>0);
+    }
+    if(has_regular) FAMRun_RecordRowWrite(g_fam_st_div, ReferenceResearchWriteCandidate(h,bullish,false,scale,confirmation_time,legacy_filters_pass,regular));
+@@ -20098,7 +20451,8 @@
+    datetime sig_p2t = g_ref_history[pattern.points[1].pi % REF_HISTORY].time;
+    datetime sig_p3t = g_ref_history[pattern.points[2].pi % REF_HISTORY].time;
+    string sig_id = FAM_BuildSignalID(bullish, bar.time, sig_p1t, sig_p2t, sig_p3t);
+-   string primary_cand_id = ME_ResolvePrimaryCandidateOnBar(bullish, bar.time, pattern.scale, sig_p1t, sig_p2t, sig_p3t);
++   bool primary_exact_match = false;
++   string primary_cand_id = ME_ResolvePrimaryCandidateOnBar(bullish, bar.time, pattern.scale, sig_p1t, sig_p2t, sig_p3t, primary_exact_match);
+    datetime asof_time = (next_open > 0 ? next_open - 1 : bar.time + PeriodSeconds(_Period) - 1);
+    Print("DIVERGENCE_TXT_SIGNAL|Side=",(bullish ? "BUY" : "SELL"),"|Source=",source,
+          "|Bar=",TimeToString(bar.time,TIME_DATE|TIME_MINUTES),"|Close=",DoubleToString(bar.close,_Digits),
+@@ -20107,7 +20461,7 @@
+    if(!(bullish ? inp_trade_long_positions : inp_trade_short_positions))
+    {
+       Print("DIVERGENCE_TXT_SIGNAL_BLOCKED|Reason=DIRECTION|Side=", bullish ? "BUY" : "SELL");
+-      ME_AnnotateBarSignal(bar.time, bullish, primary_cand_id, sig_id, false, "GATE_DIRECTION_DISABLED", 0, 0);
++      ME_AnnotateBarSignal(bar.time, bullish, primary_cand_id, sig_id, false, "GATE_DIRECTION_DISABLED", 0, 0, bar.time, 0, primary_exact_match);
+       if(inp_gann_research_export && inp_gann_enable)
+          GannResearchExportAtSignal(bullish, bar.time, asof_time, bar.close, primary_cand_id, sig_id, "");
+       return;
+@@ -20116,7 +20470,7 @@
+    {
+       Print("DIVERGENCE_TXT_SIGNAL_BLOCKED|Reason=SESSION_FILTER|Side=", bullish ? "BUY" : "SELL",
+             "|Hint=inp_use_session_filter");
+-      ME_AnnotateBarSignal(bar.time, bullish, primary_cand_id, sig_id, false, "GATE_SESSION_FILTER", 0, 0);
++      ME_AnnotateBarSignal(bar.time, bullish, primary_cand_id, sig_id, false, "GATE_SESSION_FILTER", 0, 0, bar.time, 0, primary_exact_match);
+       if(inp_gann_research_export && inp_gann_enable)
+          GannResearchExportAtSignal(bullish, bar.time, asof_time, bar.close, primary_cand_id, sig_id, "");
+       return;
+@@ -20126,7 +20480,7 @@
+    {
+       Print("DIVERGENCE_TXT_SIGNAL_BLOCKED|Reason=", gate_reason, "|Side=", bullish ? "BUY" : "SELL",
+             gate_reason == "NETTING_ACCOUNT" ? "|Hint=HEDGING_ACCOUNT_REQUIRED" : "");
+-      ME_AnnotateBarSignal(bar.time, bullish, primary_cand_id, sig_id, false, "GATE_" + gate_reason, 0, 0);
++      ME_AnnotateBarSignal(bar.time, bullish, primary_cand_id, sig_id, false, "GATE_" + gate_reason, 0, 0, bar.time, 0, primary_exact_match);
+       if(inp_gann_research_export && inp_gann_enable)
+          GannResearchExportAtSignal(bullish, bar.time, asof_time, bar.close, primary_cand_id, sig_id, "");
+       return;
+@@ -20159,11 +20513,13 @@
+    // the BUY/SELL chart label only after the market order is submitted.
+    g_pending_candidate_id = primary_cand_id;
+    g_pending_signal_id = sig_id;
++   g_last_open_reject_reason = "";
+    bool opened = OpenReferenceTrade(bullish, bar, source);
+    g_pending_candidate_id = "";
+    g_pending_signal_id = "";
+    int exec_sid = 0;
+    ulong exec_pid = 0;
++   datetime exec_fill_t = 0;
+    if(opened && g_current_setup_id > 0)
+    {
+       for(int si = 0; si < g_setup_cnt; si++)
+@@ -20172,14 +20528,16 @@
+          {
+             exec_sid = g_setups[si].setup_id;
+             exec_pid = g_setups[si].step1_position_id;
++            exec_fill_t = g_setups[si].step_times[0];
+             break;
+          }
+       }
+    }
++   string open_fail_reason = (g_last_open_reject_reason != "" ? g_last_open_reject_reason : "GATE_ORDER_OPEN_FAILED");
+    ME_AnnotateBarSignal(bar.time, bullish, primary_cand_id, sig_id,
+                         (opened && exec_sid > 0),
+-                        (opened && exec_sid > 0 ? "ACCEPTED" : "GATE_ORDER_OPEN_FAILED"),
+-                        exec_sid, exec_pid);
++                        (opened && exec_sid > 0 ? "ACCEPTED" : open_fail_reason),
++                        exec_sid, exec_pid, bar.time, exec_fill_t, primary_exact_match);
+    if(inp_gann_research_export && inp_gann_enable)
+       GannResearchExportAtSignal(bullish, bar.time, asof_time, bar.close,
+                                  primary_cand_id, sig_id,
+@@ -21111,8 +21469,10 @@
+ // broker reports a position. Legacy filters/prediction never veto this entry.
+ bool OpenReferenceTrade(const bool bullish, const MqlRates &bar, const string source)
+ {
+-   if(!IsMarketOpen() || !IsSpreadOK()) return false;
+-   if(bar.time != iTime(_Symbol, PERIOD_CURRENT, 1) || ReferenceTickSize() <= 0.0) return false;
++   if(!IsMarketOpen()) { g_last_open_reject_reason = "GATE_MARKET_CLOSED"; return false; }
++   if(!IsSpreadOK())   { g_last_open_reject_reason = "GATE_SPREAD_TOO_HIGH"; return false; }
++   if(bar.time != iTime(_Symbol, PERIOD_CURRENT, 1)) { g_last_open_reject_reason = "GATE_STALE_BAR_TIME"; return false; }
++   if(ReferenceTickSize() <= 0.0) { g_last_open_reject_reason = "GATE_INVALID_TICK_SIZE"; return false; }
+    double distance = ReferenceStepDistance();
+    SReferenceLadder preview;
+    ReferenceBuildLadder(bullish, bar.close, distance, preview);
+@@ -21503,7 +21863,7 @@
+                                double fill_price,
+                                datetime fill_time)
+ {
+-   CFAMPerfScope fam_perf_scope(FAM_PF_FN_COUNT,true);
++   CFAMPerfScope fam_perf_scope(FAM_PF_PO_RECORD,true);
+    if(setup_idx < 0 || setup_idx >= g_setup_cnt) return;
+    if(step_no < 1 || step_no > 5) return;
+    if(g_position_open_count >= ArraySize(g_position_open_records))
+@@ -21979,7 +22339,7 @@
+ }
+ void ExportPositionOpenDatasetCSV()
+ {
+-   CFAMPerfScope fam_perf_scope(FAM_PF_FN_COUNT,true);
++   CFAMPerfScope fam_perf_scope(FAM_PF_PO_EXPORT,true);
+    if(g_position_open_count <= 0)
+    {
+       Print("ExportPositionOpenDatasetCSV: no records.");
+@@ -23422,10 +23782,11 @@
+ bool CreateSetupWithPrediction(bool is_bull, double &ent[], double &be[], double &tp[], double dist,
+                                datetime signal_time)
+ {
+-   if(!IsMarketOpen()|| !IsSpreadOK()) return false;
++   if(!IsMarketOpen()) { g_last_open_reject_reason = "GATE_MARKET_CLOSED"; return false; }
++   if(!IsSpreadOK())   { g_last_open_reject_reason = "GATE_SPREAD_TOO_HIGH"; return false; }
+    int idx = -1;
+    for(int i = 0; i < g_setup_cnt; i++) if(!g_setups[i].is_active) { idx = i; break; }
+-   if(idx < 0) { if(g_setup_cnt >= MAX_SETUPS) { LogWarning("Max setups reached"); return false; } idx = g_setup_cnt++; }
++   if(idx < 0) { if(g_setup_cnt >= MAX_SETUPS) { g_last_open_reject_reason = "GATE_MAX_SETUPS_REACHED"; LogWarning("Max setups reached"); return false; } idx = g_setup_cnt++; }
+    // Reference ent[0] is the confirmation close, not a signal wick.
+    // It will be replaced by the broker's actual first fill.
+    double price = ent[0];
+@@ -23502,6 +23863,7 @@
+       ReferenceSyncFirstFill(idx);
+       return g_setups[idx].is_active;
+    }
++   g_last_open_reject_reason = "GATE_ORDER_SEND_FAILED";
+    g_entry_date = g_entry_time = "";
+    g_pos_open_time = 0;
+    g_current_setup_id = 0;
+@@ -47142,6 +47504,7 @@
+    g_setups[idx].reference_leg_filled[leg]=!is_partial_now;
+    if(is_partial_now)
+    {
++      RX_Event(g_setups[idx].setup_id,"STEP"+IntegerToString(step)+"_PARTIAL_FILL",step,fill_price,"ReferenceRecordLegFill",position_id,fill_time);
+       SaveSetupBackup(idx);
+       Print("DIVERGENCE_TXT_LEG_PARTIAL_OBSERVED|Setup=",g_setups[idx].setup_id,
+             "|Step=",step,"|AvgPrice=",DoubleToString(fill_price,_Digits),
+@@ -47707,6 +48070,7 @@
+                "|Step=", step, "|Target=", DoubleToString(target, _Digits),
+                "|Price=", DoubleToString(g_setups[idx].is_bullish ? bid : ask, _Digits));
+          g_setups[idx].hit_ema200 = true;
++         RX_RecordFirstTouch(idx, "EMA200", (g_setups[idx].is_bullish ? bid : ask), TimeCurrent(), "EMA200DynamicTarget");
+          CloseSetupWithReason(idx, "EMA200");
+          return;
+       }
+@@ -47878,8 +48242,10 @@
+       FinalizePositionOpenRecordsForSetup(idx, realized, evt_str);
+       string close_deal_reason = ""; double close_deal_price = 0.0; datetime close_deal_time = 0;
+       GetCloseDealInfo(g_setups[idx].setup_id, g_setups[idx].created_time, close_deal_reason, close_deal_price, close_deal_time);
++      if(close_deal_price > 0.0 && close_deal_time > 0)
++         RX_CheckCloseDealTouches(idx, close_deal_price, close_deal_time, "CLOSE_DEAL_PRICE");
+       // RX final label is written only after EXIT_COMPLETED core finalization.
+-      RX_FinalizeSetup(idx, realized, evt_str, false, "", false, close_deal_price, close_deal_time, "EXIT_COMPLETED", NormalizeEventString(evt_str));
++      RX_FinalizeSetup(idx, realized, evt_str, false, "", false, close_deal_price, close_deal_time, "EXIT_COMPLETED", (close_deal_time > 0 ? "EXIT_COMPLETED" : "UNKNOWN"));
+       if(inp_export_on_close)
+          ExportToExcel(g_setups[idx].is_bullish, evt_str, realized, step,
+                        g_setups[idx].max_drawdown_money, g_setups[idx].max_drawdown_percent);
+@@ -49586,7 +49952,10 @@
+    ok = ok && FAMRun_WriteChecked(h, "    \"bytes_written\": " + StringFormat("%I64u", g_fam_me_bytes_written) + ",\n", bytes_written);
+    ok = ok && FAMRun_WriteChecked(h, "    \"flush_count\": " + StringFormat("%I64u", g_fam_me_flush_count) + ",\n", bytes_written);
+    ok = ok && FAMRun_WriteChecked(h, "    \"peak_buffer_usage_bytes\": " + StringFormat("%I64u", g_fam_me_peak_buf_bytes) + ",\n", bytes_written);
+-   ok = ok && FAMRun_WriteChecked(h, "    \"max_row_size_bytes\": " + StringFormat("%I64u", g_fam_me_max_row_bytes) + "\n", bytes_written);
++   ok = ok && FAMRun_WriteChecked(h, "    \"max_row_size_bytes\": " + StringFormat("%I64u", g_fam_me_max_row_bytes) + ",\n", bytes_written);
++   ok = ok && FAMRun_WriteChecked(h, "    \"tick_ohlc_bars_captured\": " + StringFormat("%I64u", g_fam_me_tick_bars_captured) + ",\n", bytes_written);
++   ok = ok && FAMRun_WriteChecked(h, "    \"tick_ohlc_fallback_bars\": " + StringFormat("%I64u", g_fam_me_tick_bars_fallback) + ",\n", bytes_written);
++   ok = ok && FAMRun_WriteChecked(h, "    \"tick_variable_spread_observed\": " + (g_fam_me_var_spread_seen ? "true" : "false") + "\n", bytes_written);
+    ok = ok && FAMRun_WriteChecked(h, "  },\n", bytes_written);
+    ok = ok && FAMRun_WriteChecked(h, "  \"screenshots\": {\n", bytes_written);
+    ok = ok && FAMRun_WriteChecked(h, "    \"tester_screenshots_enabled\": " + (inp_tester_screenshot_enable ? "true" : "false") + ",\n", bytes_written);
+@@ -49620,7 +49989,7 @@
+       (inp_div_research_export && g_fam_st_div.rows_attempted > 0),
+       g_fam_st_div.rows_attempted, g_fam_st_div.rows_written, g_fam_st_div.rows_failed, g_fam_st_div.write_errors,
+       g_fam_st_div.open_failed, true, g_fam_st_div.header_written,
+-      ";", false, false, "crlf", 56, g_fam_st_div.flushed_and_closed, true, false, dummy_ex, dummy_sz);
++      ";", false, false, "crlf", 59, g_fam_st_div.flushed_and_closed, true, false, dummy_ex, dummy_sz);
+    ok = ok && FAMRun_WriteFileEntryJson(h, bytes_written, "DS-03", "GannSignal", gann_fn, "FILE_COMMON",
+       (inp_gann_enable && inp_gann_research_export && g_fam_st_gann.rows_attempted > 0),
+       g_fam_st_gann.rows_attempted, g_fam_st_gann.rows_written, g_fam_st_gann.rows_failed, g_fam_st_gann.write_errors,
+@@ -49630,17 +49999,17 @@
+       inp_enable_market_edge_collector,
+       g_fam_st_me.rows_attempted, g_fam_st_me.rows_written, g_fam_st_me.rows_failed, g_fam_st_me.write_errors,
+       g_fam_st_me.open_failed, true, g_fam_st_me.header_written,
+-      ",", true, true, "crlf", 396, g_fam_st_me.flushed_and_closed, true, false, dummy_ex, dummy_sz);
++      ",", true, true, "crlf", 446, g_fam_st_me.flushed_and_closed, true, false, dummy_ex, dummy_sz);
+    ok = ok && FAMRun_WriteFileEntryJson(h, bytes_written, "DS-05a", "RX_Features", rx_stem + "_Features.csv", "FILE_COMMON",
+       true,
+       g_fam_st_rx_feat.rows_attempted, g_fam_st_rx_feat.rows_written, g_fam_st_rx_feat.rows_failed, g_fam_st_rx_feat.write_errors,
+       g_fam_st_rx_feat.open_failed, true, g_fam_st_rx_feat.header_written,
+-      ",", true, false, "crlf", 465, g_fam_st_rx_feat.flushed_and_closed, true, false, dummy_ex, dummy_sz);
++      ",", true, false, "crlf", 467, g_fam_st_rx_feat.flushed_and_closed, true, false, dummy_ex, dummy_sz);
+    ok = ok && FAMRun_WriteFileEntryJson(h, bytes_written, "DS-05b", "RX_Labels", rx_stem + "_Labels.csv", "FILE_COMMON",
+       true,
+       g_fam_st_rx_lbl.rows_attempted, g_fam_st_rx_lbl.rows_written, g_fam_st_rx_lbl.rows_failed, g_fam_st_rx_lbl.write_errors,
+       g_fam_st_rx_lbl.open_failed, true, g_fam_st_rx_lbl.header_written,
+-      ",", true, false, "crlf", 35, g_fam_st_rx_lbl.flushed_and_closed, true, false, dummy_ex, dummy_sz);
++      ",", true, false, "crlf", 48, g_fam_st_rx_lbl.flushed_and_closed, true, false, dummy_ex, dummy_sz);
+    ok = ok && FAMRun_WriteFileEntryJson(h, bytes_written, "DS-05c", "RX_SetupLifecycleEvents", rx_stem + "_SetupLifecycleEvents.csv", "FILE_COMMON",
+       true,
+       g_fam_st_rx_evt.rows_attempted, g_fam_st_rx_evt.rows_written, g_fam_st_rx_evt.rows_failed, g_fam_st_rx_evt.write_errors,
+@@ -52186,6 +52555,7 @@
+ void OnTick()
+ {
+    CFAMPerfScope fam_perf_scope(FAM_PF_TICK);
++   ME_TickOHLCUpdate();
+    if(g_pending_stop_shot_cnt > 0 || g_stop_shot_overlay_until_ms > 0)
+       FlushPendingStopShots(false);
+    static datetime last_bar = 0;
+@@ -52216,7 +52586,10 @@
+    AccountStopCheck();
+    int active_count = CountActiveSetups();
+    if(active_count > 0)
++   {
+       ManageSetups();
++      RX_TrackTargetTouchesOnTick();
++   }
+    if(g_pending_state_save && inp_enable_state_persistence)
+    {
+       if(g_fast_mode_active)
+@@ -52432,19 +52805,19 @@
+    // Finalize position-open research records for broker-side TP/SL/manual closes too.
+    FinalizePositionOpenRecordsForSetup(idx, profit, evt_str);
+    // RX final label is written only after core finalization (isolated research-only classification).
++   // Phase 2.3.1: NEVER map max_step_reached -> TP1..TP5! Check real directional deal price against actual TP1..TP5/EMA200 levels ONLY.
+    string rx_deal_reason = ""; double rx_close_price = 0.0; datetime rx_close_time = 0;
+    GetCloseDealInfo(g_setups[idx].setup_id, g_setups[idx].created_time, rx_deal_reason, rx_close_price, rx_close_time);
++   if(rx_close_price > 0.0 && rx_close_time > 0)
++      RX_CheckCloseDealTouches(idx, rx_close_price, rx_close_time, (reason == "TAKE_PROFIT" ? "BROKER_TP_DEAL" : "CLOSE_DEAL_PRICE"));
++   bool rx_reason_known = (reason == "TAKE_PROFIT" || reason == "SL" || reason == "CL_BY_EA" || reason == "MANUAL_CLOSE");
+    bool rx_is_external = (reason != "TAKE_PROFIT" && reason != "SL" && reason != "CL_BY_EA");
+-   string rx_evt_name = (reason == "TAKE_PROFIT" ? "BROKER_TP_CLOSE" : (reason == "SL" ? "BROKER_SL_CLOSE" : (reason == "CL_BY_EA" ? "EXIT_COMPLETED" : "EXTERNAL_CLOSE")));
+-   string rx_path = NormalizeEventString(evt_str);
+-   if(reason == "TAKE_PROFIT")
+-   {
+-      int rx_step = MathMax(1, MathMin(5, g_setups[idx].max_step_reached > 0 ? g_setups[idx].max_step_reached : g_setups[idx].current_step));
+-      string rx_tp_tok = "TP" + IntegerToString(rx_step);
+-      RX_RecordFirstTouch(idx, rx_tp_tok, rx_close_price, rx_close_time, "BrokerTPClose");
+-      rx_path = (final_path != "" ? NormalizeEventString(final_path + "->" + rx_tp_tok) : rx_tp_tok);
+-   }
+-   RX_FinalizeSetup(idx, profit, evt_str, false, "", rx_is_external, rx_close_price, rx_close_time, rx_evt_name, rx_path);
++   string rx_evt_name = (reason == "TAKE_PROFIT" ? "BROKER_TP_CLOSE"
++                         : (reason == "SL" ? "BROKER_SL_CLOSE"
++                            : (reason == "CL_BY_EA" ? "EXIT_COMPLETED"
++                               : (reason == "MANUAL_CLOSE" ? "EXTERNAL_CLOSE" : "UNKNOWN_CLOSE"))));
++   string rx_reason_status = (rx_close_time > 0 && rx_reason_known ? rx_evt_name : "UNKNOWN");
++   RX_FinalizeSetup(idx, profit, evt_str, false, "", rx_is_external, rx_close_price, rx_close_time, rx_evt_name, rx_reason_status);
+    if(inp_export_on_close)
+       ExportToExcel(g_setups[idx].is_bullish, evt_str, profit, step,
+                     g_setups[idx].max_drawdown_money,
+@@ -58542,6 +58915,7 @@
+                                    const string evt_str, const double pnl,
+                                    const string prebuilt_overlay)
+ {
++   CFAMPerfScope fam_perf_scope(FAM_PF_SHOT_STOP, true);
+    if(!StopScreenshotEnabled()) return;
+    if(idx < 0 || idx >= g_setup_cnt || idx >= MAX_SETUPS) return;
+    if(g_setup_stop_shot_taken[idx]) return;
+@@ -58555,6 +58929,7 @@
+ void CaptureWinScreenshotForSetup(const int idx, const string reason,
+                                   const string evt_str, const double pnl)
+ {
++   CFAMPerfScope fam_perf_scope(FAM_PF_SHOT_WIN, true);
+    if(!WinScreenshotEnabled()) return;
+    if(MQLInfoInteger(MQL_OPTIMIZATION)) return;
+    if(idx < 0 || idx >= g_setup_cnt || idx >= MAX_SETUPS) return;

@@ -1,11 +1,12 @@
-"""Ground-truth FAM v9.243 (7adff72) Dataset Contract Schema (Versioned: Phase 2.1.2, Phase 2.2, Phase 2.3).
+"""Ground-truth FAM v9.243 (7adff72) Dataset Contract Schema (Versioned: Phase 2.1.2, Phase 2.2, Phase 2.3, Phase 2.3.1).
 
 Independent schema authority for scripts/verify_dataset_contract.py and
 scripts/compare_backtest_runs.py.
 Never blindly trust FAM_RunManifest_<RunID>.json — every mandatory dataset,
 exact 219 EA input names, versioned Profiler contracts (Phase 2.1.2 V1:
 17 FUNCTION + 6 OP; Phase 2.2 V2: 26 FUNCTION + 6 OP + 9 COUNTER;
-Phase 2.3 V3: 37 FUNCTION + 6 OP + 25 COUNTER),
+Phase 2.3 V3: 37 FUNCTION + 6 OP + 25 COUNTER;
+Phase 2.3.1 V3_1: 45 FUNCTION + 6 OP + 25 COUNTER),
 exact run_completion_status allowlist, CSV dialects, and exact column names +
 column order for all 14 CSV datasets are verified against this independent contract.
 """
@@ -81,6 +82,20 @@ PERF_AUDIT_FUNCTION_NAMES_V2 = (
 )
 PERF_AUDIT_FUNCTION_NAMES_V3 = (
     PERF_AUDIT_FUNCTION_NAMES_V2 + PERF_AUDIT_ME_FUNCTION_NAMES
+)
+# Phase 2.3.1 (PERF_AUDIT_V3_1): 8 additional isolated subsystem timers (Tick OHLC, RX, Screenshots, PositionOpen)
+PERF_AUDIT_SUBSYSTEM_V3_1_FUNCTION_NAMES = (
+    "ME_TickOHLCUpdate",
+    "RX_CaptureStep1Snapshot",
+    "RX_TrackTargetTouchesOnTick",
+    "RX_ExportAll",
+    "CaptureStopScreenshotForSetup",
+    "CaptureWinScreenshotForSetup",
+    "RecordPositionOpenBySetup",
+    "ExportPositionOpenDatasetCSV",
+)
+PERF_AUDIT_FUNCTION_NAMES_V3_1 = (
+    PERF_AUDIT_FUNCTION_NAMES_V3 + PERF_AUDIT_SUBSYSTEM_V3_1_FUNCTION_NAMES
 )
 PERF_AUDIT_OP_NAMES = (
     "CopyBuffer",
@@ -187,6 +202,11 @@ ME_STREAM_MANIFEST_KEYS = (
     "peak_buffer_usage_bytes",
     "max_row_size_bytes",
 )
+ME_STREAM_MANIFEST_KEYS_V3_1 = ME_STREAM_MANIFEST_KEYS + (
+    "tick_ohlc_bars_captured",
+    "tick_ohlc_fallback_bars",
+    "tick_variable_spread_observed",
+)
 PERF_AUDIT_HIST_BINS = 18
 
 PERF_AUDIT_PROFILES = {
@@ -222,7 +242,24 @@ PERF_AUDIT_PROFILES = {
             + len(PERF_AUDIT_COUNTER_NAMES_V3)
         ),
     },
+    "V3_1": {
+        "version": "V3_1",
+        "functions": PERF_AUDIT_FUNCTION_NAMES_V3_1,
+        "ops": PERF_AUDIT_OP_NAMES,
+        "counters": PERF_AUDIT_COUNTER_NAMES_V3,
+        "allowed_record_types": frozenset({"FUNCTION", "OP", "COUNTER"}),
+        "expected_rows": (
+            len(PERF_AUDIT_FUNCTION_NAMES_V3_1)
+            + len(PERF_AUDIT_OP_NAMES)
+            + len(PERF_AUDIT_COUNTER_NAMES_V3)
+        ),
+    },
 }
+
+
+def is_phase_2_3_1(contract_phase: str) -> bool:
+    p = (contract_phase or "").strip()
+    return p == "2.3.1" or p.startswith("2.3.1.")
 
 
 def is_phase_2_3(contract_phase: str) -> bool:
@@ -233,6 +270,8 @@ def is_phase_2_3(contract_phase: str) -> bool:
 def resolve_perf_audit_profile(contract_phase: str):
     """Return the versioned PERF_AUDIT profile for a given contract_phase string."""
     p = (contract_phase or "").strip()
+    if is_phase_2_3_1(p):
+        return PERF_AUDIT_PROFILES["V3_1"]
     if p == "2.3" or p.startswith("2.3."):
         return PERF_AUDIT_PROFILES["V3"]
     if p == "2.2" or p.startswith("2.2."):
@@ -663,10 +702,25 @@ CSV_COLUMN_SCHEMAS = {
 
 DEFAULT_MTF_LAYOUT = ("M1", "M5", "M15", "M30", "H1", "H4")
 
-# Phase 2.3 (V924_MARKET_EDGE_SCHEMA_V3) constants & additive dataset extensions
+# Phase 2.3 (V924_MARKET_EDGE_SCHEMA_V3) & Phase 2.3.1 (V924_MARKET_EDGE_SCHEMA_V3_1)
 MARKET_EDGE_HORIZONS_MIN = (5, 10, 15, 30, 60, 120, 240)
+MARKET_EDGE_HORIZONS_MIN_V3_1 = (5, 10, 15, 30, 60, 120, 180, 240)
 VALID_TOUCH_ORDER_TOKENS = frozenset({"FAV_FIRST", "ADV_FIRST", "SAME_BAR_BOTH", "NONE"})
 VALID_REF_PRICE_TYPES = frozenset({"ASK_ENTRY_BID_EXIT", "BID_ENTRY_ASK_EXIT"})
+VALID_PRICE_SOURCES_V3_1 = frozenset({
+    "ONTICK_BID_ASK_OHLC",
+    "MIXED_ONTICK_AND_APPROX",
+    "BAR_BID_OHLC_PLUS_SPREAD_APPROX",
+    "BID_OHLC_NO_FUTURE_BARS",
+})
+VALID_TICK_DATA_QUALITY_V3_1 = frozenset({
+    "LIVE_TICKS",
+    "TESTER_TICKS_VARIABLE_SPREAD",
+    "TESTER_TICKS_CONST_OR_4PT_SPREAD",
+    "MIXED_TICKS_AND_APPROX",
+    "APPROX_BAR_SPREAD",
+    "UNKNOWN",
+})
 
 def _build_market_edge_v3_extension_cols():
     cols = [
@@ -689,7 +743,36 @@ def _build_market_edge_v3_extension_cols():
     cols.extend(["MaxHorizonComplete", "IsCensored"])
     return tuple(cols)
 
+
+def _build_market_edge_v3_1_extension_cols():
+    cols = [
+        "CandidateID", "SignalID", "SetupID", "PositionID", "RunID",
+        "PatternType", "PivotScale", "PriceSlope12PerBar", "PriceSlope23PerBar",
+        "PriceSpreadATR4", "QualityScore", "LineClearPass", "LegacyFiltersPass",
+        "LegacyZonePass",
+        "ValidComboCountOnPivot", "CandidateRankOnPivot", "RunnerUpQualityScore",
+        "TradingPatternExactMatch",
+        "ReferencePriceType", "RefEntryBid", "RefEntryAsk", "RefEntryPrice",
+        "SpreadApproximation", "SpreadApproxBarCount", "TickDataQuality",
+        "SignalTimestamp", "ExecutionFillTime", "SignalAccepted", "RejectionReason",
+        "GannM1Valid", "GannM1PrimaryBull", "GannM1Above1x1",
+        "GannM1SignedDist1x1ATR", "GannM1Zone", "GannM1SlopePricePerBar",
+        "GannM1AnchorAgeBars", "GannM1Main1x1",
+    ]
+    for hm in MARKET_EDGE_HORIZONS_MIN_V3_1:
+        hs = f"{hm}m"
+        cols.extend([
+            f"MFE_{hs}", f"MAE_{hs}", f"MFE_ATR_{hs}", f"MAE_ATR_{hs}",
+            f"TimeToMFE_{hs}", f"TimeToMAE_{hs}", f"TouchOrder_1ATR_{hs}",
+            f"Return_{hs}", f"Complete_{hs}",
+            f"BarsObserved_{hs}", f"ElapsedSec_{hs}", f"MaxGapSec_{hs}", f"GapContaminated_{hs}",
+        ])
+    cols.extend(["MaxHorizonComplete", "IsCensored"])
+    return tuple(cols)
+
+
 MARKET_EDGE_V3_EXTENSION_COLS = _build_market_edge_v3_extension_cols()
+MARKET_EDGE_V3_1_EXTENSION_COLS = _build_market_edge_v3_1_extension_cols()
 
 CSV_COLUMN_V3_EXTENSIONS = {
     "DS-02":  ("CandidateID",),
@@ -697,6 +780,22 @@ CSV_COLUMN_V3_EXTENSIONS = {
     "DS-04":  MARKET_EDGE_V3_EXTENSION_COLS,
     "DS-05a": ("CandidateID", "SignalID"),
     "DS-05b": ("CandidateID", "SignalID"),
+    "DS-05c": ("CandidateID", "SignalID", "PositionID"),
+    "DS-06":  ("CandidateID", "SignalID"),
+    "DS-07":  ("CandidateID", "SignalID", "PositionID"),
+}
+
+CSV_COLUMN_V3_1_EXTENSIONS = {
+    "DS-02":  ("CandidateID", "ValidComboCountOnPivot", "CandidateRankOnPivot", "RunnerUpQualityScore"),
+    "DS-03":  ("CandidateID", "SignalID", "SetupID"),
+    "DS-04":  MARKET_EDGE_V3_1_EXTENSION_COLS,
+    "DS-05a": ("CandidateID", "SignalID", "TP4", "TP5"),
+    "DS-05b": (
+        "CandidateID", "SignalID",
+        "HitTP4", "HitTP5", "TP4Time", "TP5Time",
+        "TP1TouchPrice", "TP2TouchPrice", "TP3TouchPrice", "TP4TouchPrice", "TP5TouchPrice",
+        "EMA200TouchPrice", "ClosePrice", "CloseReasonStatus", "TouchPriceSource",
+    ),
     "DS-05c": ("CandidateID", "SignalID", "PositionID"),
     "DS-06":  ("CandidateID", "SignalID"),
     "DS-07":  ("CandidateID", "SignalID", "PositionID"),
@@ -713,11 +812,28 @@ DATASET_CATALOG_V3_COL_OVERRIDES = {
     "DS-07":  79,
 }
 
+DATASET_CATALOG_V3_1_COL_OVERRIDES = {
+    "DS-02":  59,
+    "DS-03":  34,
+    "DS-04":  446,
+    "DS-05a": 467,
+    "DS-05b": 48,
+    "DS-05c": 11,
+    "DS-06":  485,
+    "DS-07":  79,
+}
+
 
 def resolve_dataset_spec(dataset_id: str, contract_phase=None) -> dict:
-    """Return DATASET_CATALOG entry adjusted for contract_phase (V1/V2 vs Phase 2.3 V3)."""
+    """Return DATASET_CATALOG entry adjusted for contract_phase (V1/V2 vs Phase 2.3 V3 vs Phase 2.3.1 V3_1)."""
     spec = dict(DATASET_CATALOG[dataset_id])
-    if is_phase_2_3(contract_phase):
+    if is_phase_2_3_1(contract_phase):
+        if dataset_id in DATASET_CATALOG_V3_1_COL_OVERRIDES:
+            spec["cols"] = DATASET_CATALOG_V3_1_COL_OVERRIDES[dataset_id]
+        if dataset_id == "DS-04":
+            spec["runid_col"] = "RunID"
+            spec["runid_mode"] = "exact"
+    elif is_phase_2_3(contract_phase):
         if dataset_id in DATASET_CATALOG_V3_COL_OVERRIDES:
             spec["cols"] = DATASET_CATALOG_V3_COL_OVERRIDES[dataset_id]
         if dataset_id == "DS-04":
@@ -727,9 +843,11 @@ def resolve_dataset_spec(dataset_id: str, contract_phase=None) -> dict:
 
 
 def resolve_expected_columns(dataset_id: str, mtf_layout=None, contract_phase=None):
-    """Return exact expected column tuple for dataset_id, adapting RX_Features TF prefixes and Phase 2.3 V3 extensions."""
+    """Return exact expected column tuple for dataset_id, adapting RX_Features TF prefixes and Phase 2.3/2.3.1 extensions."""
     base = CSV_COLUMN_SCHEMAS[dataset_id]
-    if is_phase_2_3(contract_phase) and dataset_id in CSV_COLUMN_V3_EXTENSIONS:
+    if is_phase_2_3_1(contract_phase) and dataset_id in CSV_COLUMN_V3_1_EXTENSIONS:
+        base = base + CSV_COLUMN_V3_1_EXTENSIONS[dataset_id]
+    elif is_phase_2_3(contract_phase) and dataset_id in CSV_COLUMN_V3_EXTENSIONS:
         base = base + CSV_COLUMN_V3_EXTENSIONS[dataset_id]
     if dataset_id != "DS-05a" or not mtf_layout:
         return base

@@ -62,7 +62,9 @@ from dataset_contract_schema import (  # noqa: E402
     DIV_STREAM_MANIFEST_KEYS,
     KNOWN_NONPASS_RUN_COMPLETION_STATUSES,
     MARKET_EDGE_HORIZONS_MIN,
+    MARKET_EDGE_HORIZONS_MIN_V3_1,
     ME_STREAM_MANIFEST_KEYS,
+    ME_STREAM_MANIFEST_KEYS_V3_1,
     PERF_AUDIT_COUNTER_TO_MANIFEST_KEY,
     PERF_AUDIT_FUNCTION_NAMES,
     PERF_AUDIT_HIST_BINS,
@@ -72,9 +74,12 @@ from dataset_contract_schema import (  # noqa: E402
     REQUIRED_INPUT_NAMES,
     SCHEMA_VERSION,
     VALID_PASS_RUN_COMPLETION_STATUSES,
+    VALID_PRICE_SOURCES_V3_1,
     VALID_REF_PRICE_TYPES,
+    VALID_TICK_DATA_QUALITY_V3_1,
     VALID_TOUCH_ORDER_TOKENS,
     is_phase_2_3 as schema_is_phase_2_3,
+    is_phase_2_3_1 as schema_is_phase_2_3_1,
     resolve_dataset_spec,
     resolve_expected_columns,
     resolve_perf_audit_profile,
@@ -534,16 +539,47 @@ def _record_capped_err(bucket: List[str], msg: str, cap: int = 10) -> None:
         bucket.append(msg)
 
 
-def _validate_market_edge_v3_row(
+def _validate_div_candidate_v3_1_row(
     row: List[str],
     col_idx: Dict[str, int],
     row_no: int,
     stats: StreamedCSVStats,
 ) -> None:
     errs = stats.me_v3_errors
+    try:
+        vcc = int(row[col_idx["ValidComboCountOnPivot"]].strip())
+        crk = int(row[col_idx["CandidateRankOnPivot"]].strip())
+        qs = float(row[col_idx["QualityScore"]].strip())
+        if vcc < 1:
+            _record_capped_err(errs, f"DS-02 row#{row_no}: ValidComboCountOnPivot={vcc} < 1")
+        if crk != 1:
+            _record_capped_err(errs, f"DS-02 row#{row_no}: CandidateRankOnPivot={crk} != 1")
+        ru_s = row[col_idx["RunnerUpQualityScore"]].strip()
+        if vcc >= 2:
+            if not ru_s:
+                _record_capped_err(errs, f"DS-02 row#{row_no}: ValidComboCountOnPivot={vcc} >= 2 but RunnerUpQualityScore empty")
+            else:
+                ru = float(ru_s)
+                if not math.isfinite(ru) or ru > qs + 1e-3:
+                    _record_capped_err(errs, f"DS-02 row#{row_no}: RunnerUpQualityScore={ru} > QualityScore={qs}")
+        elif ru_s != "":
+            _record_capped_err(errs, f"DS-02 row#{row_no}: ValidComboCountOnPivot=1 but RunnerUpQualityScore={ru_s!r} non-empty")
+    except ValueError:
+        _record_capped_err(errs, f"DS-02 row#{row_no}: non-numeric coverage fields")
+
+
+def _validate_market_edge_v3_row(
+    row: List[str],
+    col_idx: Dict[str, int],
+    row_no: int,
+    stats: StreamedCSVStats,
+    is_v3_1: bool = False,
+) -> None:
+    errs = stats.me_v3_errors
+    exp_sv = "V924_MARKET_EDGE_SCHEMA_V3_1" if is_v3_1 else "V924_MARKET_EDGE_SCHEMA_V3"
     sv = row[col_idx["SchemaVersion"]].strip()
-    if sv != "V924_MARKET_EDGE_SCHEMA_V3":
-        _record_capped_err(errs, f"row#{row_no}: SchemaVersion={sv!r} != V924_MARKET_EDGE_SCHEMA_V3")
+    if sv != exp_sv:
+        _record_capped_err(errs, f"row#{row_no}: SchemaVersion={sv!r} != {exp_sv}")
 
     cid = row[col_idx["CandidateID"]].strip()
     if not cid.startswith("CAND_"):
@@ -590,11 +626,79 @@ def _validate_market_edge_v3_row(
             _record_capped_err(errs, f"row#{row_no}: non-executed row fabricated SetupID={sid_str!r}/PositionID={pid_str!r}")
         if not rej:
             _record_capped_err(errs, f"row#{row_no}: non-executed row missing RejectionReason")
+        if is_v3_1 and sig_acc:
+            _record_capped_err(errs, f"row#{row_no}: WasExecuted=0 but SignalAccepted=1")
+
+    if is_v3_1:
+        # Bid/Ask & Spread honesty
+        psrc = row[col_idx["PriceSource"]].strip()
+        if psrc not in VALID_PRICE_SOURCES_V3_1:
+            _record_capped_err(errs, f"row#{row_no}: V3.1 PriceSource={psrc!r} invalid (approximated prices must never mask as plain BID_OHLC)")
+        tdq = row[col_idx["TickDataQuality"]].strip()
+        if tdq not in VALID_TICK_DATA_QUALITY_V3_1:
+            _record_capped_err(errs, f"row#{row_no}: V3.1 TickDataQuality={tdq!r} invalid")
+        sa_flag = row[col_idx["SpreadApproximation"]].strip()
+        if sa_flag not in ("0", "1"):
+            _record_capped_err(errs, f"row#{row_no}: invalid SpreadApproximation={sa_flag!r}")
+        try:
+            sa_cnt = int(row[col_idx["SpreadApproxBarCount"]].strip())
+            if sa_cnt < 0:
+                _record_capped_err(errs, f"row#{row_no}: negative SpreadApproxBarCount={sa_cnt}")
+            if sa_cnt > 0 and sa_flag != "1":
+                _record_capped_err(errs, f"row#{row_no}: SpreadApproxBarCount={sa_cnt} > 0 but SpreadApproximation!=1")
+            if sa_flag == "1" and psrc == "ONTICK_BID_ASK_OHLC":
+                _record_capped_err(errs, f"row#{row_no}: SpreadApproximation=1 cannot declare PriceSource=ONTICK_BID_ASK_OHLC")
+        except ValueError:
+            _record_capped_err(errs, f"row#{row_no}: non-integer SpreadApproxBarCount")
+
+        # Coverage stats
+        try:
+            vcc = int(row[col_idx["ValidComboCountOnPivot"]].strip())
+            crk = int(row[col_idx["CandidateRankOnPivot"]].strip())
+            qs = float(row[col_idx["QualityScore"]].strip())
+            ru_s = row[col_idx["RunnerUpQualityScore"]].strip()
+            if vcc < 1 or crk != 1:
+                _record_capped_err(errs, f"row#{row_no}: invalid ValidComboCountOnPivot={vcc}/CandidateRankOnPivot={crk}")
+            if vcc >= 2 and not ru_s:
+                _record_capped_err(errs, f"row#{row_no}: ValidComboCountOnPivot={vcc} >= 2 but RunnerUpQualityScore empty")
+            if ru_s and float(ru_s) > qs + 1e-3:
+                _record_capped_err(errs, f"row#{row_no}: RunnerUpQualityScore={ru_s} > QualityScore={qs}")
+        except ValueError:
+            _record_capped_err(errs, f"row#{row_no}: non-numeric coverage fields")
+
+        # 5-timestamp causality separation
+        p3t = row[col_idx["P3Time"]].strip()
+        conft = row[col_idx["ConfirmationTime"]].strip()
+        evalt = row[col_idx["DetectorEvaluationTime"]].strip()
+        sigts = row[col_idx["SignalTimestamp"]].strip()
+        exect = row[col_idx["ExecutionFillTime"]].strip()
+        if p3t and conft and p3t > conft:
+            _record_capped_err(errs, f"row#{row_no}: causality violation P3Time({p3t}) > ConfirmationTime({conft})")
+        if conft and evalt and conft > evalt:
+            _record_capped_err(errs, f"row#{row_no}: causality violation ConfirmationTime({conft}) > DetectorEvaluationTime({evalt})")
+        if sig_id:
+            if not sigts:
+                _record_capped_err(errs, f"row#{row_no}: SignalID={sig_id} present but SignalTimestamp empty")
+            elif conft and sigts < conft:
+                _record_capped_err(errs, f"row#{row_no}: SignalTimestamp({sigts}) < ConfirmationTime({conft})")
+        else:
+            if sigts != "":
+                _record_capped_err(errs, f"row#{row_no}: SignalID empty but SignalTimestamp={sigts!r} fabricated")
+        if was_exec:
+            if not exect:
+                _record_capped_err(errs, f"row#{row_no}: WasExecuted=1 but ExecutionFillTime empty")
+            elif sigts and exect < sigts:
+                _record_capped_err(errs, f"row#{row_no}: ExecutionFillTime({exect}) < SignalTimestamp({sigts})")
+        else:
+            if exect != "":
+                _record_capped_err(errs, f"row#{row_no}: WasExecuted=0 but ExecutionFillTime={exect!r} fabricated")
 
     t0_atr_valid = row[col_idx["T0ATRValid"]].strip() == "1"
+    horizons = MARKET_EDGE_HORIZONS_MIN_V3_1 if is_v3_1 else MARKET_EDGE_HORIZONS_MIN
     prev_comp = True
+    all_comp = True
     last_comp = False
-    for hm in MARKET_EDGE_HORIZONS_MIN:
+    for hm in horizons:
         hs = f"{hm}m"
         comp = row[col_idx[f"Complete_{hs}"]].strip() == "1"
         mfe_s = row[col_idx[f"MFE_{hs}"]].strip()
@@ -603,10 +707,32 @@ def _validate_market_edge_v3_row(
         tt_mae_s = row[col_idx[f"TimeToMAE_{hs}"]].strip()
         ret_s = row[col_idx[f"Return_{hs}"]].strip()
         to_s = row[col_idx[f"TouchOrder_1ATR_{hs}"]].strip()
+        if not comp:
+            all_comp = False
         if comp and not prev_comp:
             _record_capped_err(errs, f"row#{row_no}: horizon Complete_{hs}=1 while shorter horizon was incomplete")
         prev_comp = comp
         last_comp = comp
+
+        if is_v3_1:
+            gcontam_s = row[col_idx[f"GapContaminated_{hs}"]].strip()
+            bars_s = row[col_idx[f"BarsObserved_{hs}"]].strip()
+            elap_s = row[col_idx[f"ElapsedSec_{hs}"]].strip()
+            mgap_s = row[col_idx[f"MaxGapSec_{hs}"]].strip()
+            if gcontam_s == "1" and comp:
+                _record_capped_err(errs, f"row#{row_no}: GapContaminated_{hs}=1 MUST NOT mark Complete_{hs}=1 (weekend/gap contamination)")
+            if comp:
+                if gcontam_s != "0":
+                    _record_capped_err(errs, f"row#{row_no}: Complete_{hs}=1 requires GapContaminated_{hs}=0, got {gcontam_s!r}")
+                try:
+                    bo = int(bars_s)
+                    el = int(elap_s)
+                    mg = int(mgap_s)
+                    if bo < 1 or el < hm * 60 or mg < 0:
+                        _record_capped_err(errs, f"row#{row_no}: Complete_{hs}=1 invalid BarsObserved={bo}/ElapsedSec={el}/MaxGapSec={mg}")
+                except ValueError:
+                    _record_capped_err(errs, f"row#{row_no}: Complete_{hs}=1 non-integer horizon diagnostics")
+
         if comp:
             try:
                 mfe_v = float(mfe_s)
@@ -626,14 +752,15 @@ def _validate_market_edge_v3_row(
                 _record_capped_err(errs, f"row#{row_no}: invalid TouchOrder_1ATR_{hs}={to_s!r}")
         else:
             if any(v != "" for v in (mfe_s, mae_s, tt_mfe_s, tt_mae_s, ret_s, to_s)):
-                _record_capped_err(errs, f"row#{row_no}: incomplete horizon {hs} leaked partial label values")
+                _record_capped_err(errs, f"row#{row_no}: incomplete/gap-contaminated horizon {hs} leaked label values")
 
     h12_comp = row[col_idx["HorizonComplete"]].strip() == "1"
     max_comp = row[col_idx["MaxHorizonComplete"]].strip() == "1"
     is_cens = row[col_idx["IsCensored"]].strip() == "1"
     cens_reason = row[col_idx["CensorReason"]].strip()
-    if max_comp != (last_comp and h12_comp):
-        _record_capped_err(errs, f"row#{row_no}: MaxHorizonComplete={max_comp} mismatches Complete_240m={last_comp} & HorizonComplete={h12_comp}")
+    expected_max_comp = (all_comp and h12_comp) if is_v3_1 else (last_comp and h12_comp)
+    if max_comp != expected_max_comp:
+        _record_capped_err(errs, f"row#{row_no}: MaxHorizonComplete={max_comp} mismatches horizon completion={expected_max_comp}")
     if is_cens:
         stats.me_censored_rows += 1
         if not cens_reason:
@@ -649,6 +776,7 @@ def _validate_rx_labels_v3_row(
     col_idx: Dict[str, int],
     row_no: int,
     stats: StreamedCSVStats,
+    is_v3_1: bool = False,
 ) -> None:
     errs = stats.rx_quality_errors
     is_fin = row[col_idx["IsFinalized"]].strip() == "1"
@@ -656,6 +784,58 @@ def _validate_rx_labels_v3_row(
     fev = row[col_idx["FinalEvent"]].strip()
     epath = row[col_idx["EventPath"]].strip()
     is_ext = row[col_idx["IsExternalClose"]].strip() == "1"
+    if is_v3_1:
+        step1_t = row[col_idx["Step1FillTime"]].strip()
+        close_t = row[col_idx["CloseTime"]].strip()
+        close_p = row[col_idx["ClosePrice"]].strip()
+        crs = row[col_idx["CloseReasonStatus"]].strip()
+        if not crs:
+            _record_capped_err(errs, f"RX_Labels row#{row_no}: CloseReasonStatus must never be empty (use UNKNOWN if unknown)")
+        if is_cens:
+            if close_t != "" or close_p != "":
+                _record_capped_err(errs, f"RX_Labels row#{row_no}: censored setup fabricated CloseTime={close_t!r}/ClosePrice={close_p!r}")
+        else:
+            if close_t == "" and crs != "UNKNOWN":
+                _record_capped_err(errs, f"RX_Labels row#{row_no}: missing CloseTime must report CloseReasonStatus=UNKNOWN, got {crs!r}")
+            if close_t != "" and step1_t != "" and close_t < step1_t:
+                _record_capped_err(errs, f"RX_Labels row#{row_no}: CloseTime({close_t}) < Step1FillTime({step1_t})")
+
+        path_tokens = [tok.strip() for tok in epath.split("->") if tok.strip()] if epath else []
+        if is_fin and not epath:
+            _record_capped_err(errs, f"RX_Labels row#{row_no}: finalized setup has empty EventPath")
+        if is_fin and path_tokens and path_tokens[0] != "STEP1_OPEN":
+            _record_capped_err(errs, f"RX_Labels row#{row_no}: chronological EventPath must begin with STEP1_OPEN, got {epath!r}")
+
+        for tgt in ("TP1", "TP2", "TP3", "TP4", "TP5", "EMA200"):
+            hit = row[col_idx[f"Hit{tgt}"]].strip() == "1"
+            t_ts = row[col_idx[f"{tgt}Time"]].strip()
+            t_px = row[col_idx[f"{tgt}TouchPrice"]].strip()
+            tok = f"{tgt}_TOUCH"
+            if hit:
+                if not t_ts:
+                    _record_capped_err(errs, f"RX_Labels row#{row_no}: Hit{tgt}=1 without valid {tgt}Time (fabrication forbidden)")
+                elif step1_t and t_ts < step1_t:
+                    _record_capped_err(errs, f"RX_Labels row#{row_no}: {tgt}Time({t_ts}) < Step1FillTime({step1_t})")
+                try:
+                    pv = float(t_px)
+                    if not math.isfinite(pv) or pv <= 0.0:
+                        raise ValueError("non-pos")
+                except ValueError:
+                    _record_capped_err(errs, f"RX_Labels row#{row_no}: Hit{tgt}=1 without valid positive {tgt}TouchPrice={t_px!r}")
+                if tok not in path_tokens:
+                    _record_capped_err(errs, f"RX_Labels row#{row_no}: Hit{tgt}=1 missing {tok} in chronological EventPath={epath!r}")
+            else:
+                if t_ts != "" or t_px != "":
+                    _record_capped_err(errs, f"RX_Labels row#{row_no}: Hit{tgt}=0 but {tgt}Time={t_ts!r}/{tgt}TouchPrice={t_px!r} non-empty")
+                if tok in path_tokens:
+                    _record_capped_err(errs, f"RX_Labels row#{row_no}: Hit{tgt}=0 but {tok} appeared in EventPath={epath!r}")
+        if is_fin and not is_cens:
+            if fev == "TP" and is_ext:
+                _record_capped_err(errs, f"RX_Labels row#{row_no}: broker TP close misclassified as IsExternalClose=1")
+            if fev == "STOP" and is_ext:
+                _record_capped_err(errs, f"RX_Labels row#{row_no}: STOP close misclassified as IsExternalClose=1")
+        return
+
     if is_fin and not is_cens:
         if not epath:
             _record_capped_err(errs, f"RX_Labels row#{row_no}: finalized setup has empty EventPath")
@@ -679,11 +859,23 @@ def _validate_rx_events_v3_row(
     col_idx: Dict[str, int],
     row_no: int,
     stats: StreamedCSVStats,
+    is_v3_1: bool = False,
 ) -> None:
     errs = stats.rx_quality_errors
     ename = row[col_idx["EventName"]].strip()
     eprice_s = row[col_idx["EventPrice"]].strip()
-    if ename in ("BROKER_TP_CLOSE", "BROKER_SL_CLOSE", "EXIT_COMPLETED", "TP1_TOUCH", "TP2_TOUCH", "TP3_TOUCH", "TP4_TOUCH", "TP5_TOUCH"):
+    etime_s = row[col_idx["EventTime"]].strip() if "EventTime" in col_idx else ""
+    touch_evts = ("TP1_TOUCH", "TP2_TOUCH", "TP3_TOUCH", "TP4_TOUCH", "TP5_TOUCH", "EMA200_TOUCH")
+    if ename in touch_evts:
+        if is_v3_1 and not etime_s:
+            _record_capped_err(errs, f"RX_Events row#{row_no}: {ename} has empty EventTime (fabrication forbidden)")
+        try:
+            ep = float(eprice_s)
+            if not math.isfinite(ep) or ep <= 0.0:
+                _record_capped_err(errs, f"RX_Events row#{row_no}: {ename} has non-positive EventPrice={eprice_s!r}")
+        except ValueError:
+            _record_capped_err(errs, f"RX_Events row#{row_no}: {ename} has non-numeric EventPrice={eprice_s!r}")
+    elif ename in ("BROKER_TP_CLOSE", "BROKER_SL_CLOSE", "EXIT_COMPLETED"):
         try:
             ep = float(eprice_s)
             if not math.isfinite(ep) or ep <= 0.0:
@@ -707,6 +899,7 @@ def stream_validate_csv(
     expected_timeframe: Optional[str] = None,
     perf_profile: Optional[Dict[str, Any]] = None,
     is_phase_2_3: bool = False,
+    is_phase_2_3_1: bool = False,
 ) -> StreamedCSVStats:
     stats = StreamedCSVStats(dataset_id=dataset_id, filename=path.name)
     stats.file_size_bytes = path.stat().st_size
@@ -816,12 +1009,25 @@ def stream_validate_csv(
             sig_i = col_idx.get("SignalID")
             was_exec_i = col_idx.get("WasExecuted")
 
+            has_div_v3_1_cols = (
+                is_phase_2_3_1
+                and dataset_id == "DS-02"
+                and "ValidComboCountOnPivot" in col_idx
+                and "CandidateRankOnPivot" in col_idx
+                and "RunnerUpQualityScore" in col_idx
+            )
             has_me_v3_cols = (
                 is_phase_2_3
                 and dataset_id == "DS-04"
                 and "CandidateID" in col_idx
                 and "ReferencePriceType" in col_idx
                 and "Complete_240m" in col_idx
+            )
+            has_rx_feat_v3_1_cols = (
+                is_phase_2_3_1
+                and dataset_id == "DS-05a"
+                and "TP4" in col_idx
+                and "TP5" in col_idx
             )
             has_rx_lbl_v3_cols = (
                 is_phase_2_3
@@ -910,12 +1116,23 @@ def stream_validate_csv(
                             except ValueError:
                                 stats.rx_invalid_profit_rows += 1
 
+                if has_div_v3_1_cols:
+                    _validate_div_candidate_v3_1_row(row, col_idx, data_line_no, stats)
                 if has_me_v3_cols:
-                    _validate_market_edge_v3_row(row, col_idx, data_line_no, stats)
+                    _validate_market_edge_v3_row(row, col_idx, data_line_no, stats, is_v3_1=is_phase_2_3_1)
+                if has_rx_feat_v3_1_cols:
+                    for tp_col in ("TP4", "TP5"):
+                        v_s = row[col_idx[tp_col]].strip()
+                        try:
+                            v_f = float(v_s)
+                            if not math.isfinite(v_f) or v_f < 0.0:
+                                raise ValueError("invalid")
+                        except ValueError:
+                            _record_capped_err(stats.rx_quality_errors, f"RX_Features row#{data_line_no}: invalid {tp_col}={v_s!r}")
                 if has_rx_lbl_v3_cols:
-                    _validate_rx_labels_v3_row(row, col_idx, data_line_no, stats)
+                    _validate_rx_labels_v3_row(row, col_idx, data_line_no, stats, is_v3_1=is_phase_2_3_1)
                 if has_rx_evt_v3_cols:
-                    _validate_rx_events_v3_row(row, col_idx, data_line_no, stats)
+                    _validate_rx_events_v3_row(row, col_idx, data_line_no, stats, is_v3_1=is_phase_2_3_1)
 
                 if conn is None:
                     continue
@@ -1889,10 +2106,13 @@ def verify_phase_2_1_run(run_dir: Path) -> VerificationResult:
     contract_phase = str(manifest.get("contract_phase", ""))
     is_phase_2_2 = (contract_phase == "2.2" or contract_phase.startswith("2.2."))
     is_phase_2_3 = schema_is_phase_2_3(contract_phase)
+    is_phase_2_3_1 = schema_is_phase_2_3_1(contract_phase)
     is_phase_2_2_plus = (is_phase_2_2 or is_phase_2_3)
     require_v212_entry_flags = (contract_phase == "2.1.2" or is_phase_2_2_plus)
     perf_profile = resolve_perf_audit_profile(contract_phase)
-    if is_phase_2_3:
+    if is_phase_2_3_1:
+        res.mode = "PHASE_2_3_1_STRICT"
+    elif is_phase_2_3:
         res.mode = "PHASE_2_3_STRICT"
     elif is_phase_2_2:
         res.mode = "PHASE_2_2_STRICT"
@@ -2220,6 +2440,7 @@ def verify_phase_2_1_run(run_dir: Path) -> VerificationResult:
                     expected_timeframe=manifest_tf if ds_id == "DS-09" else None,
                     perf_profile=perf_profile if ds_id == "DS-09" else None,
                     is_phase_2_3=is_phase_2_3,
+                    is_phase_2_3_1=is_phase_2_3_1,
                 )
                 csv_stats[ds_id] = st
 
@@ -2312,13 +2533,15 @@ def verify_phase_2_1_run(run_dir: Path) -> VerificationResult:
                                         f"PERF_AUDIT COUNTER {c_name}={p_cnts[c_name]} != manifest div_stream_metrics.{m_key}={dsm[m_key]}",
                                     )
 
-            # Phase 2.3: Independent verification of me_stream_metrics & PERF_AUDIT V3 MarketEdge COUNTER reconciliation
+            # Phase 2.3 / 2.3.1: Independent verification of me_stream_metrics & PERF_AUDIT MarketEdge COUNTER reconciliation
             if is_phase_2_3:
                 msm = manifest.get("me_stream_metrics")
+                exp_msm_keys = ME_STREAM_MANIFEST_KEYS_V3_1 if is_phase_2_3_1 else ME_STREAM_MANIFEST_KEYS
+                exp_me_sv = "V924_MARKET_EDGE_SCHEMA_V3_1" if is_phase_2_3_1 else "V924_MARKET_EDGE_SCHEMA_V3"
                 if not isinstance(msm, dict):
-                    res.fail("MISSING_ME_STREAM_METRICS", "Phase 2.3 manifest missing required me_stream_metrics object")
+                    res.fail("MISSING_ME_STREAM_METRICS", "Phase 2.3+ manifest missing required me_stream_metrics object")
                 else:
-                    missing_msm = [k for k in ME_STREAM_MANIFEST_KEYS if k not in msm]
+                    missing_msm = [k for k in exp_msm_keys if k not in msm]
                     if missing_msm:
                         res.fail(
                             "INCOMPLETE_ME_STREAM_METRICS",
@@ -2327,10 +2550,12 @@ def verify_phase_2_1_run(run_dir: Path) -> VerificationResult:
                     else:
                         if not isinstance(msm["enabled"], bool):
                             res.fail("INVALID_ME_STREAM_METRIC", f"me_stream_metrics.enabled={msm['enabled']!r} must be bool")
-                        if msm["schema_version"] != "V924_MARKET_EDGE_SCHEMA_V3":
-                            res.fail("INVALID_ME_SCHEMA_VERSION", f"me_stream_metrics.schema_version={msm['schema_version']!r} != V924_MARKET_EDGE_SCHEMA_V3")
-                        for k in ME_STREAM_MANIFEST_KEYS:
-                            if k in ("enabled", "schema_version"):
+                        if is_phase_2_3_1 and not isinstance(msm["tick_variable_spread_observed"], bool):
+                            res.fail("INVALID_ME_STREAM_METRIC", f"me_stream_metrics.tick_variable_spread_observed={msm['tick_variable_spread_observed']!r} must be bool")
+                        if msm["schema_version"] != exp_me_sv:
+                            res.fail("INVALID_ME_SCHEMA_VERSION", f"me_stream_metrics.schema_version={msm['schema_version']!r} != {exp_me_sv}")
+                        for k in exp_msm_keys:
+                            if k in ("enabled", "schema_version", "tick_variable_spread_observed"):
                                 continue
                             if not _is_strict_int(msm[k]) or msm[k] < 0:
                                 res.fail("INVALID_ME_STREAM_METRIC", f"me_stream_metrics.{k}={msm[k]!r} must be non-negative int")
