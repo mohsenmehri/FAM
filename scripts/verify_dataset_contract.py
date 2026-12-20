@@ -80,6 +80,7 @@ from dataset_contract_schema import (  # noqa: E402
     VALID_TOUCH_ORDER_TOKENS,
     is_phase_2_3 as schema_is_phase_2_3,
     is_phase_2_3_1 as schema_is_phase_2_3_1,
+    is_phase_2_3_2 as schema_is_phase_2_3_2,
     resolve_dataset_spec,
     resolve_expected_columns,
     resolve_perf_audit_profile,
@@ -262,7 +263,8 @@ def init_sqlite(db_path: Path) -> sqlite3.Connection:
             setup_id TEXT PRIMARY KEY,
             position_id TEXT,
             candidate_id TEXT,
-            signal_id TEXT
+            signal_id TEXT,
+            counter_ema200 INTEGER NOT NULL DEFAULT -1
         );
         CREATE TABLE rx_labels (
             setup_id TEXT PRIMARY KEY,
@@ -270,7 +272,8 @@ def init_sqlite(db_path: Path) -> sqlite3.Connection:
             final_event TEXT,
             is_censored INTEGER,
             candidate_id TEXT,
-            signal_id TEXT
+            signal_id TEXT,
+            hit_ema200_at_entry INTEGER NOT NULL DEFAULT -1
         );
         CREATE TABLE rx_event_setups (
             setup_id TEXT PRIMARY KEY
@@ -574,9 +577,13 @@ def _validate_market_edge_v3_row(
     row_no: int,
     stats: StreamedCSVStats,
     is_v3_1: bool = False,
+    is_v3_2: bool = False,
 ) -> None:
     errs = stats.me_v3_errors
-    exp_sv = "V924_MARKET_EDGE_SCHEMA_V3_1" if is_v3_1 else "V924_MARKET_EDGE_SCHEMA_V3"
+    exp_sv = (
+        "V924_MARKET_EDGE_SCHEMA_V3_2" if is_v3_2
+        else ("V924_MARKET_EDGE_SCHEMA_V3_1" if is_v3_1 else "V924_MARKET_EDGE_SCHEMA_V3")
+    )
     sv = row[col_idx["SchemaVersion"]].strip()
     if sv != exp_sv:
         _record_capped_err(errs, f"row#{row_no}: SchemaVersion={sv!r} != {exp_sv}")
@@ -666,29 +673,48 @@ def _validate_market_edge_v3_row(
         except ValueError:
             _record_capped_err(errs, f"row#{row_no}: non-numeric coverage fields")
 
-        # 5-timestamp causality separation
+        # Strict causal timestamp separation (Phase 2.3.1 / 2.3.2):
+        # P3Time <= ConfirmationTime < ConfirmationAvailableTime <= DetectorEvaluationTime <= SignalTimestamp <= ExecutionFillTime
         p3t = row[col_idx["P3Time"]].strip()
         conft = row[col_idx["ConfirmationTime"]].strip()
+        conf_avail_t = row[col_idx["ConfirmationAvailableTime"]].strip() if (is_v3_2 and "ConfirmationAvailableTime" in col_idx) else ""
         evalt = row[col_idx["DetectorEvaluationTime"]].strip()
         sigts = row[col_idx["SignalTimestamp"]].strip()
         exect = row[col_idx["ExecutionFillTime"]].strip()
         if p3t and conft and p3t > conft:
             _record_capped_err(errs, f"row#{row_no}: causality violation P3Time({p3t}) > ConfirmationTime({conft})")
+        if is_v3_2:
+            if conft and not conf_avail_t:
+                _record_capped_err(errs, f"row#{row_no}: ConfirmationAvailableTime empty while ConfirmationTime={conft}")
+            if conft and conf_avail_t and conf_avail_t <= conft:
+                _record_capped_err(errs, f"row#{row_no}: causality violation ConfirmationAvailableTime({conf_avail_t}) <= ConfirmationTime({conft})")
+            if p3t and conf_avail_t and p3t > conf_avail_t:
+                _record_capped_err(errs, f"row#{row_no}: causality violation P3Time({p3t}) > ConfirmationAvailableTime({conf_avail_t})")
+            if conf_avail_t and evalt and conf_avail_t > evalt:
+                _record_capped_err(errs, f"row#{row_no}: causality violation ConfirmationAvailableTime({conf_avail_t}) > DetectorEvaluationTime({evalt})")
         if conft and evalt and conft > evalt:
             _record_capped_err(errs, f"row#{row_no}: causality violation ConfirmationTime({conft}) > DetectorEvaluationTime({evalt})")
         if sig_id:
             if not sigts:
                 _record_capped_err(errs, f"row#{row_no}: SignalID={sig_id} present but SignalTimestamp empty")
-            elif conft and sigts < conft:
-                _record_capped_err(errs, f"row#{row_no}: SignalTimestamp({sigts}) < ConfirmationTime({conft})")
+            else:
+                if conft and sigts < conft:
+                    _record_capped_err(errs, f"row#{row_no}: causality violation SignalTimestamp({sigts}) < ConfirmationTime({conft})")
+                if conf_avail_t and sigts < conf_avail_t:
+                    _record_capped_err(errs, f"row#{row_no}: causality violation SignalTimestamp({sigts}) < ConfirmationAvailableTime({conf_avail_t})")
+                if evalt and sigts < evalt:
+                    _record_capped_err(errs, f"row#{row_no}: causality violation SignalTimestamp({sigts}) < DetectorEvaluationTime({evalt})")
         else:
             if sigts != "":
                 _record_capped_err(errs, f"row#{row_no}: SignalID empty but SignalTimestamp={sigts!r} fabricated")
         if was_exec:
             if not exect:
                 _record_capped_err(errs, f"row#{row_no}: WasExecuted=1 but ExecutionFillTime empty")
-            elif sigts and exect < sigts:
-                _record_capped_err(errs, f"row#{row_no}: ExecutionFillTime({exect}) < SignalTimestamp({sigts})")
+            else:
+                if sigts and exect < sigts:
+                    _record_capped_err(errs, f"row#{row_no}: causality violation ExecutionFillTime({exect}) < SignalTimestamp({sigts})")
+                if evalt and exect < evalt:
+                    _record_capped_err(errs, f"row#{row_no}: causality violation ExecutionFillTime({exect}) < DetectorEvaluationTime({evalt})")
         else:
             if exect != "":
                 _record_capped_err(errs, f"row#{row_no}: WasExecuted=0 but ExecutionFillTime={exect!r} fabricated")
@@ -777,6 +803,7 @@ def _validate_rx_labels_v3_row(
     row_no: int,
     stats: StreamedCSVStats,
     is_v3_1: bool = False,
+    is_v3_2: bool = False,
 ) -> None:
     errs = stats.rx_quality_errors
     is_fin = row[col_idx["IsFinalized"]].strip() == "1"
@@ -806,7 +833,8 @@ def _validate_rx_labels_v3_row(
         if is_fin and path_tokens and path_tokens[0] != "STEP1_OPEN":
             _record_capped_err(errs, f"RX_Labels row#{row_no}: chronological EventPath must begin with STEP1_OPEN, got {epath!r}")
 
-        for tgt in ("TP1", "TP2", "TP3", "TP4", "TP5", "EMA200"):
+        tp_targets = ("TP1", "TP2", "TP3", "TP4", "TP5") if is_v3_2 else ("TP1", "TP2", "TP3", "TP4", "TP5", "EMA200")
+        for tgt in tp_targets:
             hit = row[col_idx[f"Hit{tgt}"]].strip() == "1"
             t_ts = row[col_idx[f"{tgt}Time"]].strip()
             t_px = row[col_idx[f"{tgt}TouchPrice"]].strip()
@@ -829,6 +857,51 @@ def _validate_rx_labels_v3_row(
                     _record_capped_err(errs, f"RX_Labels row#{row_no}: Hit{tgt}=0 but {tgt}Time={t_ts!r}/{tgt}TouchPrice={t_px!r} non-empty")
                 if tok in path_tokens:
                     _record_capped_err(errs, f"RX_Labels row#{row_no}: Hit{tgt}=0 but {tok} appeared in EventPath={epath!r}")
+
+        if is_v3_2:
+            if "EMA200_TOUCH" in path_tokens:
+                _record_capped_err(errs, f"RX_Labels row#{row_no}: conflated legacy EMA200_TOUCH forbidden in Phase 2.3.2 EventPath={epath!r}")
+            ema_specs = (
+                ("HitEMA200AtEntry", "EMA200AtEntryTouchTime", "EMA200AtEntryTouchPrice", "EMA200AtEntryTouchSource", "EMA200_ENTRY_TOUCH"),
+                ("HitEMA200DynamicTarget", "EMA200DynamicTouchTime", "EMA200DynamicTouchPrice", "EMA200DynamicTouchSource", "EMA200_DYNAMIC_TOUCH"),
+            )
+            for h_col, t_col, p_col, s_col, tok in ema_specs:
+                hit = row[col_idx[h_col]].strip() == "1"
+                t_ts = row[col_idx[t_col]].strip()
+                t_px = row[col_idx[p_col]].strip()
+                t_src = row[col_idx[s_col]].strip()
+                if hit:
+                    if not t_ts:
+                        _record_capped_err(errs, f"RX_Labels row#{row_no}: {h_col}=1 without valid {t_col}")
+                    elif step1_t and t_ts < step1_t:
+                        _record_capped_err(errs, f"RX_Labels row#{row_no}: {t_col}({t_ts}) < Step1FillTime({step1_t})")
+                    try:
+                        pv = float(t_px)
+                        if not math.isfinite(pv) or pv <= 0.0:
+                            raise ValueError("non-pos")
+                    except ValueError:
+                        _record_capped_err(errs, f"RX_Labels row#{row_no}: {h_col}=1 without valid positive {p_col}={t_px!r}")
+                    if not t_src:
+                        _record_capped_err(errs, f"RX_Labels row#{row_no}: {h_col}=1 missing {s_col}")
+                    if tok not in path_tokens:
+                        _record_capped_err(errs, f"RX_Labels row#{row_no}: {h_col}=1 missing {tok} in EventPath={epath!r}")
+                else:
+                    if t_ts != "" or t_px != "" or t_src != "":
+                        _record_capped_err(errs, f"RX_Labels row#{row_no}: {h_col}=0 but {t_col}/{p_col}/{s_col} non-empty")
+                    if tok in path_tokens:
+                        _record_capped_err(errs, f"RX_Labels row#{row_no}: {h_col}=0 but {tok} appeared in EventPath={epath!r}")
+
+            # Legacy HitEMA200/EMA200Time/EMA200TouchPrice MUST strictly mirror EMA200DynamicTarget (never conflated with EMA200AtEntry)
+            if (
+                row[col_idx["HitEMA200"]].strip() != row[col_idx["HitEMA200DynamicTarget"]].strip()
+                or row[col_idx["EMA200Time"]].strip() != row[col_idx["EMA200DynamicTouchTime"]].strip()
+                or row[col_idx["EMA200TouchPrice"]].strip() != row[col_idx["EMA200DynamicTouchPrice"]].strip()
+            ):
+                _record_capped_err(
+                    errs,
+                    f"RX_Labels row#{row_no}: legacy HitEMA200/EMA200Time/EMA200TouchPrice must mirror HitEMA200DynamicTarget fields",
+                )
+
         if is_fin and not is_cens:
             if fev == "TP" and is_ext:
                 _record_capped_err(errs, f"RX_Labels row#{row_no}: broker TP close misclassified as IsExternalClose=1")
@@ -860,12 +933,16 @@ def _validate_rx_events_v3_row(
     row_no: int,
     stats: StreamedCSVStats,
     is_v3_1: bool = False,
+    is_v3_2: bool = False,
 ) -> None:
     errs = stats.rx_quality_errors
     ename = row[col_idx["EventName"]].strip()
     eprice_s = row[col_idx["EventPrice"]].strip()
     etime_s = row[col_idx["EventTime"]].strip() if "EventTime" in col_idx else ""
-    touch_evts = ("TP1_TOUCH", "TP2_TOUCH", "TP3_TOUCH", "TP4_TOUCH", "TP5_TOUCH", "EMA200_TOUCH")
+    if is_v3_2 and ename == "EMA200_TOUCH":
+        _record_capped_err(errs, f"RX_Events row#{row_no}: conflated EMA200_TOUCH forbidden in Phase 2.3.2 (use EMA200_ENTRY_TOUCH or EMA200_DYNAMIC_TOUCH)")
+        return
+    touch_evts = ("TP1_TOUCH", "TP2_TOUCH", "TP3_TOUCH", "TP4_TOUCH", "TP5_TOUCH", "EMA200_TOUCH", "EMA200_ENTRY_TOUCH", "EMA200_DYNAMIC_TOUCH")
     if ename in touch_evts:
         if is_v3_1 and not etime_s:
             _record_capped_err(errs, f"RX_Events row#{row_no}: {ename} has empty EventTime (fabrication forbidden)")
@@ -900,6 +977,7 @@ def stream_validate_csv(
     perf_profile: Optional[Dict[str, Any]] = None,
     is_phase_2_3: bool = False,
     is_phase_2_3_1: bool = False,
+    is_phase_2_3_2: bool = False,
 ) -> StreamedCSVStats:
     stats = StreamedCSVStats(dataset_id=dataset_id, filename=path.name)
     stats.file_size_bytes = path.stat().st_size
@@ -1008,6 +1086,8 @@ def stream_validate_csv(
             cand_i = col_idx.get("CandidateID")
             sig_i = col_idx.get("SignalID")
             was_exec_i = col_idx.get("WasExecuted")
+            counter_ema200_i = col_idx.get("CounterEMA200")
+            hit_ema200_entry_i = col_idx.get("HitEMA200AtEntry")
 
             has_div_v3_1_cols = (
                 is_phase_2_3_1
@@ -1119,7 +1199,7 @@ def stream_validate_csv(
                 if has_div_v3_1_cols:
                     _validate_div_candidate_v3_1_row(row, col_idx, data_line_no, stats)
                 if has_me_v3_cols:
-                    _validate_market_edge_v3_row(row, col_idx, data_line_no, stats, is_v3_1=is_phase_2_3_1)
+                    _validate_market_edge_v3_row(row, col_idx, data_line_no, stats, is_v3_1=is_phase_2_3_1, is_v3_2=is_phase_2_3_2)
                 if has_rx_feat_v3_1_cols:
                     for tp_col in ("TP4", "TP5"):
                         v_s = row[col_idx[tp_col]].strip()
@@ -1130,9 +1210,9 @@ def stream_validate_csv(
                         except ValueError:
                             _record_capped_err(stats.rx_quality_errors, f"RX_Features row#{data_line_no}: invalid {tp_col}={v_s!r}")
                 if has_rx_lbl_v3_cols:
-                    _validate_rx_labels_v3_row(row, col_idx, data_line_no, stats, is_v3_1=is_phase_2_3_1)
+                    _validate_rx_labels_v3_row(row, col_idx, data_line_no, stats, is_v3_1=is_phase_2_3_1, is_v3_2=is_phase_2_3_2)
                 if has_rx_evt_v3_cols:
-                    _validate_rx_events_v3_row(row, col_idx, data_line_no, stats, is_v3_1=is_phase_2_3_1)
+                    _validate_rx_events_v3_row(row, col_idx, data_line_no, stats, is_v3_1=is_phase_2_3_1, is_v3_2=is_phase_2_3_2)
 
                 if conn is None:
                     continue
@@ -1174,11 +1254,13 @@ def stream_validate_csv(
                     pid = row[pos_i] if pos_i is not None else ""
                     cid = row[cand_i] if cand_i is not None else ""
                     sid_str = row[sig_i] if sig_i is not None else ""
-                    batch.append((row[setup_i], pid, cid, sid_str))
+                    ce_raw = row[counter_ema200_i].strip().lower() if counter_ema200_i is not None else ""
+                    ce_int = 1 if ce_raw in ("1", "true", "yes") else (0 if ce_raw in ("0", "false", "no") else -1)
+                    batch.append((row[setup_i], pid, cid, sid_str, ce_int))
                     if len(batch) >= BATCH_SIZE:
                         _flush_unique_batch(
                             conn,
-                            "INSERT INTO rx_features(setup_id, position_id, candidate_id, signal_id) VALUES (?, ?, ?, ?)",
+                            "INSERT INTO rx_features(setup_id, position_id, candidate_id, signal_id, counter_ema200) VALUES (?, ?, ?, ?, ?)",
                             batch,
                             stats,
                             "SetupID",
@@ -1190,11 +1272,13 @@ def stream_validate_csv(
                     cens_int = 1 if cens_raw in ("1", "true", "yes") else 0
                     cid = row[cand_i] if cand_i is not None else ""
                     sid_str = row[sig_i] if sig_i is not None else ""
-                    batch.append((row[setup_i], pid, fev, cens_int, cid, sid_str))
+                    he_raw = row[hit_ema200_entry_i].strip().lower() if hit_ema200_entry_i is not None else ""
+                    he_int = 1 if he_raw in ("1", "true", "yes") else (0 if he_raw in ("0", "false", "no") else -1)
+                    batch.append((row[setup_i], pid, fev, cens_int, cid, sid_str, he_int))
                     if len(batch) >= BATCH_SIZE:
                         _flush_unique_batch(
                             conn,
-                            "INSERT INTO rx_labels(setup_id, position_id, final_event, is_censored, candidate_id, signal_id) VALUES (?, ?, ?, ?, ?, ?)",
+                            "INSERT INTO rx_labels(setup_id, position_id, final_event, is_censored, candidate_id, signal_id, hit_ema200_at_entry) VALUES (?, ?, ?, ?, ?, ?, ?)",
                             batch,
                             stats,
                             "SetupID",
@@ -1280,7 +1364,7 @@ def stream_validate_csv(
                 elif dataset_id == "DS-05a":
                     _flush_unique_batch(
                         conn,
-                        "INSERT INTO rx_features(setup_id, position_id, candidate_id, signal_id) VALUES (?, ?, ?, ?)",
+                        "INSERT INTO rx_features(setup_id, position_id, candidate_id, signal_id, counter_ema200) VALUES (?, ?, ?, ?, ?)",
                         batch,
                         stats,
                         "SetupID",
@@ -1288,7 +1372,7 @@ def stream_validate_csv(
                 elif dataset_id == "DS-05b":
                     _flush_unique_batch(
                         conn,
-                        "INSERT INTO rx_labels(setup_id, position_id, final_event, is_censored, candidate_id, signal_id) VALUES (?, ?, ?, ?, ?, ?)",
+                        "INSERT INTO rx_labels(setup_id, position_id, final_event, is_censored, candidate_id, signal_id, hit_ema200_at_entry) VALUES (?, ?, ?, ?, ?, ?, ?)",
                         batch,
                         stats,
                         "SetupID",
@@ -1551,6 +1635,7 @@ def verify_sqlite_joins(
     has_div_cands: bool = False,
     has_gann: bool = False,
     has_market_edge: bool = False,
+    is_phase_2_3_2: bool = False,
 ) -> Dict[str, Any]:
     cur = conn.cursor()
 
@@ -1758,6 +1843,15 @@ def verify_sqlite_joins(
                     res.fail(
                         "STEP_PLACE_ID_PROPAGATION_MISMATCH",
                         f"{sp_cand_mismatch} StepPlacementResearch rows have CandidateID/SignalID != RX_Features",
+                    )
+            if is_phase_2_3_2:
+                false_ema200_touch = cur.execute(
+                    "SELECT COUNT(*) FROM rx_features f JOIN rx_labels l ON f.setup_id = l.setup_id WHERE f.counter_ema200 = 0 AND l.hit_ema200_at_entry = 1"
+                ).fetchone()[0]
+                if false_ema200_touch > 0:
+                    res.fail(
+                        "EMA200_FALSE_FIRST_TOUCH_AT_ENTRY",
+                        f"{false_ema200_touch} setups with CounterEMA200=0 (price already on favorable side of EMA200 at entry) falsely reported HitEMA200AtEntry=1",
                     )
 
         me_join_summary = {
@@ -2107,10 +2201,13 @@ def verify_phase_2_1_run(run_dir: Path) -> VerificationResult:
     is_phase_2_2 = (contract_phase == "2.2" or contract_phase.startswith("2.2."))
     is_phase_2_3 = schema_is_phase_2_3(contract_phase)
     is_phase_2_3_1 = schema_is_phase_2_3_1(contract_phase)
+    is_phase_2_3_2 = schema_is_phase_2_3_2(contract_phase)
     is_phase_2_2_plus = (is_phase_2_2 or is_phase_2_3)
     require_v212_entry_flags = (contract_phase == "2.1.2" or is_phase_2_2_plus)
     perf_profile = resolve_perf_audit_profile(contract_phase)
-    if is_phase_2_3_1:
+    if is_phase_2_3_2:
+        res.mode = "PHASE_2_3_2_STRICT"
+    elif is_phase_2_3_1:
         res.mode = "PHASE_2_3_1_STRICT"
     elif is_phase_2_3:
         res.mode = "PHASE_2_3_STRICT"
@@ -2441,6 +2538,7 @@ def verify_phase_2_1_run(run_dir: Path) -> VerificationResult:
                     perf_profile=perf_profile if ds_id == "DS-09" else None,
                     is_phase_2_3=is_phase_2_3,
                     is_phase_2_3_1=is_phase_2_3_1,
+                    is_phase_2_3_2=is_phase_2_3_2,
                 )
                 csv_stats[ds_id] = st
 
@@ -2533,11 +2631,14 @@ def verify_phase_2_1_run(run_dir: Path) -> VerificationResult:
                                         f"PERF_AUDIT COUNTER {c_name}={p_cnts[c_name]} != manifest div_stream_metrics.{m_key}={dsm[m_key]}",
                                     )
 
-            # Phase 2.3 / 2.3.1: Independent verification of me_stream_metrics & PERF_AUDIT MarketEdge COUNTER reconciliation
+            # Phase 2.3 / 2.3.1 / 2.3.2: Independent verification of me_stream_metrics & PERF_AUDIT MarketEdge COUNTER reconciliation
             if is_phase_2_3:
                 msm = manifest.get("me_stream_metrics")
                 exp_msm_keys = ME_STREAM_MANIFEST_KEYS_V3_1 if is_phase_2_3_1 else ME_STREAM_MANIFEST_KEYS
-                exp_me_sv = "V924_MARKET_EDGE_SCHEMA_V3_1" if is_phase_2_3_1 else "V924_MARKET_EDGE_SCHEMA_V3"
+                exp_me_sv = (
+                    "V924_MARKET_EDGE_SCHEMA_V3_2" if is_phase_2_3_2
+                    else ("V924_MARKET_EDGE_SCHEMA_V3_1" if is_phase_2_3_1 else "V924_MARKET_EDGE_SCHEMA_V3")
+                )
                 if not isinstance(msm, dict):
                     res.fail("MISSING_ME_STREAM_METRICS", "Phase 2.3+ manifest missing required me_stream_metrics object")
                 else:
@@ -2637,6 +2738,7 @@ def verify_phase_2_1_run(run_dir: Path) -> VerificationResult:
                 has_div_cands=("DS-02" in csv_stats),
                 has_gann=("DS-03" in csv_stats),
                 has_market_edge=("DS-04" in csv_stats),
+                is_phase_2_3_2=is_phase_2_3_2,
             )
 
             res.summary = {

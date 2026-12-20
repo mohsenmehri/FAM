@@ -1,4 +1,4 @@
-"""Ground-truth FAM v9.243 (7adff72) Dataset Contract Schema (Versioned: Phase 2.1.2, Phase 2.2, Phase 2.3, Phase 2.3.1).
+"""Ground-truth FAM v9.243 (7adff72) Dataset Contract Schema (Versioned: Phase 2.1.2, Phase 2.2, Phase 2.3, Phase 2.3.1, Phase 2.3.2).
 
 Independent schema authority for scripts/verify_dataset_contract.py and
 scripts/compare_backtest_runs.py.
@@ -6,7 +6,7 @@ Never blindly trust FAM_RunManifest_<RunID>.json — every mandatory dataset,
 exact 219 EA input names, versioned Profiler contracts (Phase 2.1.2 V1:
 17 FUNCTION + 6 OP; Phase 2.2 V2: 26 FUNCTION + 6 OP + 9 COUNTER;
 Phase 2.3 V3: 37 FUNCTION + 6 OP + 25 COUNTER;
-Phase 2.3.1 V3_1: 45 FUNCTION + 6 OP + 25 COUNTER),
+Phase 2.3.1/2.3.2 V3_1: 45 FUNCTION + 6 OP + 25 COUNTER),
 exact run_completion_status allowlist, CSV dialects, and exact column names +
 column order for all 14 CSV datasets are verified against this independent contract.
 """
@@ -257,9 +257,14 @@ PERF_AUDIT_PROFILES = {
 }
 
 
+def is_phase_2_3_2(contract_phase: str) -> bool:
+    p = (contract_phase or "").strip()
+    return p == "2.3.2" or p.startswith("2.3.2.")
+
+
 def is_phase_2_3_1(contract_phase: str) -> bool:
     p = (contract_phase or "").strip()
-    return p == "2.3.1" or p.startswith("2.3.1.")
+    return p == "2.3.1" or p.startswith("2.3.1.") or is_phase_2_3_2(p)
 
 
 def is_phase_2_3(contract_phase: str) -> bool:
@@ -773,6 +778,18 @@ def _build_market_edge_v3_1_extension_cols():
 
 MARKET_EDGE_V3_EXTENSION_COLS = _build_market_edge_v3_extension_cols()
 MARKET_EDGE_V3_1_EXTENSION_COLS = _build_market_edge_v3_1_extension_cols()
+MARKET_EDGE_V3_2_EXTENSION_COLS = MARKET_EDGE_V3_1_EXTENSION_COLS + ("ConfirmationAvailableTime",)
+
+RX_LABELS_V3_2_EMA200_COLS = (
+    "HitEMA200AtEntry",
+    "EMA200AtEntryTouchTime",
+    "EMA200AtEntryTouchPrice",
+    "EMA200AtEntryTouchSource",
+    "HitEMA200DynamicTarget",
+    "EMA200DynamicTouchTime",
+    "EMA200DynamicTouchPrice",
+    "EMA200DynamicTouchSource",
+)
 
 CSV_COLUMN_V3_EXTENSIONS = {
     "DS-02":  ("CandidateID",),
@@ -801,6 +818,12 @@ CSV_COLUMN_V3_1_EXTENSIONS = {
     "DS-07":  ("CandidateID", "SignalID", "PositionID"),
 }
 
+CSV_COLUMN_V3_2_EXTENSIONS = {
+    **CSV_COLUMN_V3_1_EXTENSIONS,
+    "DS-04":  MARKET_EDGE_V3_2_EXTENSION_COLS,
+    "DS-05b": CSV_COLUMN_V3_1_EXTENSIONS["DS-05b"] + RX_LABELS_V3_2_EMA200_COLS,
+}
+
 DATASET_CATALOG_V3_COL_OVERRIDES = {
     "DS-02":  56,
     "DS-03":  34,
@@ -823,11 +846,23 @@ DATASET_CATALOG_V3_1_COL_OVERRIDES = {
     "DS-07":  79,
 }
 
+DATASET_CATALOG_V3_2_COL_OVERRIDES = {
+    **DATASET_CATALOG_V3_1_COL_OVERRIDES,
+    "DS-04":  447,
+    "DS-05b": 56,
+}
+
 
 def resolve_dataset_spec(dataset_id: str, contract_phase=None) -> dict:
-    """Return DATASET_CATALOG entry adjusted for contract_phase (V1/V2 vs Phase 2.3 V3 vs Phase 2.3.1 V3_1)."""
+    """Return DATASET_CATALOG entry adjusted for contract_phase (V1/V2 vs Phase 2.3 V3 vs 2.3.1 V3_1 vs 2.3.2 V3_2)."""
     spec = dict(DATASET_CATALOG[dataset_id])
-    if is_phase_2_3_1(contract_phase):
+    if is_phase_2_3_2(contract_phase):
+        if dataset_id in DATASET_CATALOG_V3_2_COL_OVERRIDES:
+            spec["cols"] = DATASET_CATALOG_V3_2_COL_OVERRIDES[dataset_id]
+        if dataset_id == "DS-04":
+            spec["runid_col"] = "RunID"
+            spec["runid_mode"] = "exact"
+    elif is_phase_2_3_1(contract_phase):
         if dataset_id in DATASET_CATALOG_V3_1_COL_OVERRIDES:
             spec["cols"] = DATASET_CATALOG_V3_1_COL_OVERRIDES[dataset_id]
         if dataset_id == "DS-04":
@@ -843,9 +878,11 @@ def resolve_dataset_spec(dataset_id: str, contract_phase=None) -> dict:
 
 
 def resolve_expected_columns(dataset_id: str, mtf_layout=None, contract_phase=None):
-    """Return exact expected column tuple for dataset_id, adapting RX_Features TF prefixes and Phase 2.3/2.3.1 extensions."""
+    """Return exact expected column tuple for dataset_id, adapting RX_Features TF prefixes and Phase 2.3/2.3.1/2.3.2 extensions."""
     base = CSV_COLUMN_SCHEMAS[dataset_id]
-    if is_phase_2_3_1(contract_phase) and dataset_id in CSV_COLUMN_V3_1_EXTENSIONS:
+    if is_phase_2_3_2(contract_phase) and dataset_id in CSV_COLUMN_V3_2_EXTENSIONS:
+        base = base + CSV_COLUMN_V3_2_EXTENSIONS[dataset_id]
+    elif is_phase_2_3_1(contract_phase) and dataset_id in CSV_COLUMN_V3_1_EXTENSIONS:
         base = base + CSV_COLUMN_V3_1_EXTENSIONS[dataset_id]
     elif is_phase_2_3(contract_phase) and dataset_id in CSV_COLUMN_V3_EXTENSIONS:
         base = base + CSV_COLUMN_V3_EXTENSIONS[dataset_id]

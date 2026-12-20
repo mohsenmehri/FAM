@@ -59,10 +59,12 @@ if str(SCRIPT_DIR) not in sys.path:
 
 from dataset_contract_schema import (  # noqa: E402
     CSV_COLUMN_V3_1_EXTENSIONS,
+    CSV_COLUMN_V3_2_EXTENSIONS,
     CSV_COLUMN_V3_EXTENSIONS,
     DATASET_CATALOG,
     is_phase_2_3 as schema_is_phase_2_3,
     is_phase_2_3_1 as schema_is_phase_2_3_1,
+    is_phase_2_3_2 as schema_is_phase_2_3_2,
     resolve_expected_columns,
 )
 from verify_dataset_contract import verify_phase_2_1_run  # noqa: E402
@@ -232,7 +234,7 @@ def _hash_canonical_record(hasher: "hashlib._Hash", fields: Iterable[str]) -> No
 class DatasetComparison:
     dataset_id: str
     name: str
-    status: str  # "MATCH", "DIFF", "BOTH_ABSENT", "MISSING_SIDE"
+    status: str  # "MATCH", "MATCH_WITH_NOT_COMPARABLE", "DIFF", "BOTH_ABSENT", "MISSING_SIDE", "INTENTIONAL_PHASE_2_3_UPGRADE"
     baseline_file: Optional[str] = None
     candidate_file: Optional[str] = None
     baseline_bytes: int = 0
@@ -253,6 +255,10 @@ class DatasetComparison:
     differing_rows: int = 0
     differing_cells: int = 0
     first_diff: Optional[Dict[str, Any]] = None
+    not_comparable_fields: int = 0
+    not_comparable_events: int = 0
+    not_comparable_columns: List[str] = field(default_factory=list)
+    not_comparable_details: List[Dict[str, Any]] = field(default_factory=list)
     notes: List[str] = field(default_factory=list)
 
 
@@ -270,6 +276,16 @@ PHASE_2_3_RX_LABEL_FIX_COLS: Tuple[str, ...] = (
     "IsExternalClose",
 )
 
+# Narrower subset of DS-05b columns whose semantics changed between Phase 2.3.1 -> Phase 2.3.2
+# (independent EMA200AtEntry vs EMA200DynamicTarget separation; TP1..TP5, CloseTime, IsExternalClose MUST match 100% strictly!)
+PHASE_2_3_2_RX_LABEL_EMA200_FIX_COLS: Tuple[str, ...] = (
+    "HitEMA200",
+    "EMA200Time",
+    "EMA200TouchPrice",
+    "EventPath",
+    "TouchPriceSource",
+)
+
 # Strictly classified DS-05c event families for cross-phase shared-trading-event comparison:
 # ONLY explicitly documented research-label events may differ across phases;
 # EVERY shared trading event is strictly verified by order, time, step, price, SetupID, and PositionID!
@@ -280,6 +296,8 @@ DS05C_RESEARCH_LABEL_ONLY_EVENTS = frozenset({
     "TP4_TOUCH",
     "TP5_TOUCH",
     "EMA200_TOUCH",
+    "EMA200_ENTRY_TOUCH",
+    "EMA200_DYNAMIC_TOUCH",
     "STEP2_PARTIAL_FILL",
     "STEP3_PARTIAL_FILL",
     "STEP4_PARTIAL_FILL",
@@ -313,6 +331,27 @@ def _expected_additive_extension(ds_id: str, base_phase: str, cand_phase: str) -
     return ()
 
 
+def _phase_rank(contract_phase: str) -> int:
+    p = (contract_phase or "").strip()
+    if schema_is_phase_2_3_2(p):
+        return 3
+    if schema_is_phase_2_3_1(p):
+        return 2
+    if schema_is_phase_2_3(p):
+        return 1
+    return 0
+
+
+def _is_absent_or_zero_price(val: str) -> bool:
+    s = (val or "").strip()
+    if not s:
+        return True
+    try:
+        return float(s) <= 0.0
+    except ValueError:
+        return False
+
+
 def _compare_ds05c_shared_trading_events(
     hdr_b: Tuple[str, ...],
     rdr_b: Iterable[List[str]],
@@ -322,12 +361,22 @@ def _compare_ds05c_shared_trading_events(
     cand_phase: str,
     comp: DatasetComparison,
 ) -> DatasetComparison:
-    """Strictly compare ALL shared trading events in DS-05c across phases (NEVER skip DS-05c!).
+    """Strictly compare ALL valid shared trading event fields in DS-05c across phases (NEVER silently strip valid exit fields!).
 
-    Verifies exact order, SetupID, Step, EventTime, EventPrice (and PositionID when present on both sides)
-    for EVERY trading event. Only explicitly documented research-label events (TP1..5_TOUCH, EMA200_TOUCH,
-    STEP2..5_PARTIAL_FILL) may be added/removed between phases. Any single unintended trade event change
-    causes an immediate DIFF failure.
+    Rules (Phase 2.3.2 P2 — Honest Cross-Phase Comparator):
+    - Open & exit-request trading events (STEP1..5_OPEN, EXIT_REQUESTED): compare EVERY field strictly.
+    - Close events:
+        * SetupID and Step are ALWAYS compared strictly.
+        * PositionID is compared strictly when present in both phases; if absent in baseline (v2.2), recorded as NOT_COMPARABLE.
+        * EventPrice: if baseline has a valid positive price (> 0.0, e.g. EXIT_COMPLETED in v2.2 or any close in v2.3+),
+          compare strictly! Exclude ONLY when baseline price is genuinely absent/invalid ("" or <= 0.0, e.g. v2.2 EXTERNAL_CLOSE 0.00),
+          recording explicit NOT_COMPARABLE status and exact field count.
+        * EventTime: if baseline is v2.2 EXTERNAL_CLOSE (which logged detection-tick TimeCurrent() rather than broker DEAL_TIME)
+          or baseline EventTime is empty, record EventTime as NOT_COMPARABLE when differing; for EXIT_COMPLETED, CENSORED_EOT_OPEN,
+          and all v2.3+ close events, compare EventTime strictly!
+        * EventName: if baseline is v2.2 EXTERNAL_CLOSE (which conflated broker TP/SL/manual closes) or v2.3 EXTERNAL_CLOSE -> v2.3.1+ UNKNOWN_CLOSE,
+          record EventName as NOT_COMPARABLE when taxonomy differs; for EXIT_COMPLETED and CENSORED_EOT_OPEN, compare strictly!
+    - Whenever ANY field is NOT_COMPARABLE, status MUST be "MATCH_WITH_NOT_COMPARABLE" (never plain "MATCH" / "100% EQUIVALENT").
     """
     exp_ext = _expected_additive_extension("DS-05c", base_phase, cand_phase)
     if hdr_c != hdr_b + exp_ext:
@@ -346,11 +395,11 @@ def _compare_ds05c_shared_trading_events(
     both_v23_plus = schema_is_phase_2_3(base_phase) and schema_is_phase_2_3(cand_phase)
     have_pos_both = ("PositionID" in ci_b) and ("PositionID" in ci_c)
 
-    def _extract_trading_events(
+    def _extract_raw_trading_events(
         rdr: Iterable[List[str]], ci: Dict[str, int], side_label: str
-    ) -> Tuple[int, List[Tuple[str, ...]], Optional[Dict[str, Any]]]:
+    ) -> Tuple[int, List[Tuple[str, str, str, str, str, str]], Optional[Dict[str, Any]]]:
         total = 0
-        evts: List[Tuple[str, ...]] = []
+        evts: List[Tuple[str, str, str, str, str, str]] = []
         unknown_err: Optional[Dict[str, Any]] = None
         for rno, row in enumerate(rdr, start=1):
             total += 1
@@ -370,26 +419,12 @@ def _compare_ds05c_shared_trading_events(
             step = row[ci["Step"]].strip() if ci["Step"] < len(row) else ""
             et = row[ci["EventTime"]].strip() if ci["EventTime"] < len(row) else ""
             ep = row[ci["EventPrice"]].strip() if ci["EventPrice"] < len(row) else ""
-            pid = row[ci["PositionID"]].strip() if have_pos_both and ci["PositionID"] < len(row) else ""
-
-            if en in DS05C_OPEN_AND_REQUEST_EVENTS:
-                # Open & exit-request trading events MUST match 100% strictly in ALL cross-phase pairs!
-                evts.append((sid, step, en, et, ep, pid))
-            else:
-                # Close events:
-                # - In 2.3 -> 2.3.1 (both have broker close deal info): match exact SetupID, Step, EventTime, EventPrice, PositionID
-                #   (allow EXTERNAL_CLOSE -> UNKNOWN_CLOSE taxonomy refinement ONLY when price/time match or baseline was empty).
-                # - In 2.2 -> 2.3/2.3.1 (where 2.2 wrote EXTERNAL_CLOSE with price=0.00 / TimeCurrent()):
-                #   strictly match exact SetupID, Step, and chronological slot ("<CLOSE_EVENT>").
-                if both_v23_plus:
-                    norm_close = "EXTERNAL_OR_UNKNOWN_CLOSE" if en in ("EXTERNAL_CLOSE", "UNKNOWN_CLOSE") else en
-                    evts.append((sid, step, norm_close, et, ep, pid))
-                else:
-                    evts.append((sid, step, "<CLOSE_EVENT>", "", "", ""))
+            pid = row[ci["PositionID"]].strip() if "PositionID" in ci and ci["PositionID"] < len(row) else ""
+            evts.append((sid, step, en, et, ep, pid))
         return total, evts, unknown_err
 
-    n_b, tr_b, unk_b = _extract_trading_events(rdr_b, ci_b, "baseline")
-    n_c, tr_c, unk_c = _extract_trading_events(rdr_c, ci_c, "candidate")
+    n_b, raw_b, unk_b = _extract_raw_trading_events(rdr_b, ci_b, "baseline")
+    n_c, raw_c, unk_c = _extract_raw_trading_events(rdr_c, ci_c, "candidate")
     comp.rows_baseline = n_b
     comp.rows_candidate = n_c
     comp.header_match = True
@@ -403,54 +438,159 @@ def _compare_ds05c_shared_trading_events(
 
     hb = hashlib.sha256()
     hc = hashlib.sha256()
-    for t in tr_b:
-        _hash_canonical_record(hb, t)
-    for t in tr_c:
-        _hash_canonical_record(hc, t)
-    comp.canonical_sha256_baseline = hb.hexdigest()
-    comp.canonical_sha256_candidate = hc.hexdigest()
-
     cols_lbl = ("SetupID", "Step", "EventName", "EventTime", "EventPrice", "PositionID")
     diff_rows = 0
     diff_cells = 0
-    for idx, (tb, tc) in enumerate(itertools.zip_longest(tr_b, tr_c, fillvalue=None), start=1):
-        if tb != tc:
-            diff_rows += 1
-            if tb is None or tc is None:
-                diff_cells += 1
-                if comp.first_diff is None:
-                    comp.first_diff = {
-                        "row": idx,
-                        "column": "<SHARED_TRADING_EVENT_COUNT>",
-                        "baseline_value": "<EOF>" if tb is None else str(tb),
-                        "candidate_value": "<EOF>" if tc is None else str(tc),
-                    }
-            else:
-                for ci_k, (vb, vc) in enumerate(zip(tb, tc)):
-                    if vb != vc:
-                        diff_cells += 1
-                        if comp.first_diff is None:
-                            comp.first_diff = {
-                                "row": idx,
-                                "column": cols_lbl[ci_k],
-                                "baseline_value": vb,
-                                "candidate_value": vc,
-                            }
+    nc_fields = 0
+    nc_events = 0
+    nc_cols_seen: set = set()
+    nc_details: List[Dict[str, Any]] = []
 
+    def _record_nc(row_idx: int, setup_id: str, fld: str, vb: str, vc: str, reason: str) -> None:
+        nonlocal nc_fields
+        nc_fields += 1
+        nc_cols_seen.add(fld)
+        if len(nc_details) < 50:
+            nc_details.append({
+                "status": "NOT_COMPARABLE",
+                "row": row_idx,
+                "setup_id": setup_id,
+                "field": fld,
+                "baseline_value": vb,
+                "candidate_value": vc,
+                "reason": reason,
+            })
+
+    for idx, (tb, tc) in enumerate(itertools.zip_longest(raw_b, raw_c, fillvalue=None), start=1):
+        if tb is None or tc is None:
+            diff_rows += 1
+            diff_cells += 1
+            if tb is not None:
+                _hash_canonical_record(hb, tb)
+            if tc is not None:
+                _hash_canonical_record(hc, tc)
+            if comp.first_diff is None:
+                comp.first_diff = {
+                    "row": idx,
+                    "column": "<SHARED_TRADING_EVENT_COUNT>",
+                    "baseline_value": "<EOF>" if tb is None else str(tb),
+                    "candidate_value": "<EOF>" if tc is None else str(tc),
+                }
+            continue
+
+        sid_b, step_b, en_b, et_b, ep_b, pid_b = tb
+        sid_c, step_c, en_c, et_c, ep_c, pid_c = tc
+        is_close_pair = (en_b in DS05C_CLOSE_EVENTS) and (en_c in DS05C_CLOSE_EVENTS)
+        event_had_nc = False
+
+        # Determine per-field comparability strictly (ONLY genuinely invalid/absent baseline fields are NOT_COMPARABLE)
+        can_b: List[str] = [sid_b, step_b]
+        can_c: List[str] = [sid_c, step_c]
+
+        # EventName
+        if is_close_pair and not both_v23_plus and en_b == "EXTERNAL_CLOSE" and en_c in ("BROKER_TP_CLOSE", "BROKER_SL_CLOSE", "EXTERNAL_CLOSE", "UNKNOWN_CLOSE"):
+            if en_b != en_c:
+                _record_nc(idx, sid_b, "EventName", en_b, en_c, "baseline_v2_2_conflated_external_close_taxonomy")
+                event_had_nc = True
+                can_b.append("<NOT_COMPARABLE:EventName>")
+                can_c.append("<NOT_COMPARABLE:EventName>")
+            else:
+                can_b.append(en_b)
+                can_c.append(en_c)
+        elif is_close_pair and both_v23_plus and en_b == "EXTERNAL_CLOSE" and en_c == "UNKNOWN_CLOSE":
+            _record_nc(idx, sid_b, "EventName", en_b, en_c, "baseline_v2_3_external_close_refined_to_unknown_close")
+            event_had_nc = True
+            can_b.append("<NOT_COMPARABLE:EventName>")
+            can_c.append("<NOT_COMPARABLE:EventName>")
+        else:
+            can_b.append(en_b)
+            can_c.append(en_c)
+
+        # EventTime
+        if is_close_pair and not both_v23_plus and (en_b == "EXTERNAL_CLOSE" or not et_b):
+            if et_b != et_c:
+                _record_nc(idx, sid_b, "EventTime", et_b, et_c, "baseline_v2_2_external_close_uses_detection_time_not_broker_deal_time")
+                event_had_nc = True
+                can_b.append("<NOT_COMPARABLE:EventTime>")
+                can_c.append("<NOT_COMPARABLE:EventTime>")
+            else:
+                can_b.append(et_b)
+                can_c.append(et_c)
+        else:
+            can_b.append(et_b)
+            can_c.append(et_c)
+
+        # EventPrice
+        if is_close_pair and not both_v23_plus and _is_absent_or_zero_price(ep_b):
+            _record_nc(idx, sid_b, "EventPrice", ep_b, ep_c, "baseline_close_price_absent_or_zero")
+            event_had_nc = True
+            can_b.append("<NOT_COMPARABLE:EventPrice>")
+            can_c.append("<NOT_COMPARABLE:EventPrice>")
+        else:
+            can_b.append(ep_b)
+            can_c.append(ep_c)
+
+        # PositionID
+        if have_pos_both:
+            can_b.append(pid_b)
+            can_c.append(pid_c)
+        else:
+            # Absent in v2.2 baseline schema (added in Phase 2.3)
+            if "PositionID" in ci_c:
+                _record_nc(idx, sid_b, "PositionID", "<ABSENT_IN_BASELINE>", pid_c, "column_absent_in_baseline_schema")
+                event_had_nc = True
+            can_b.append("<NOT_COMPARABLE:PositionID>")
+            can_c.append("<NOT_COMPARABLE:PositionID>")
+
+        if event_had_nc:
+            nc_events += 1
+
+        _hash_canonical_record(hb, can_b)
+        _hash_canonical_record(hc, can_c)
+
+        if can_b != can_c:
+            diff_rows += 1
+            for ci_k, (vb, vc) in enumerate(zip(can_b, can_c)):
+                if vb != vc:
+                    diff_cells += 1
+                    if comp.first_diff is None:
+                        comp.first_diff = {
+                            "row": idx,
+                            "column": cols_lbl[ci_k],
+                            "baseline_value": vb,
+                            "candidate_value": vc,
+                        }
+
+    comp.canonical_sha256_baseline = hb.hexdigest()
+    comp.canonical_sha256_candidate = hc.hexdigest()
     comp.differing_rows = diff_rows
     comp.differing_cells = diff_cells
+    comp.not_comparable_fields = nc_fields
+    comp.not_comparable_events = nc_events
+    comp.not_comparable_columns = sorted(nc_cols_seen)
+    comp.not_comparable_details = nc_details
     comp.canonical_identical = (diff_rows == 0 and comp.canonical_sha256_baseline == comp.canonical_sha256_candidate)
+
     if comp.canonical_identical:
-        comp.status = "MATCH"
-        comp.notes.append(
-            f"Strict DS-05c shared trading event verification PASSED: {len(tr_b)}/{len(tr_c)} shared trading events "
-            f"matched 100% by order/SetupID/Step/Time/Price (total rows base={n_b}, cand={n_c} incl. research-only touch/partial events)"
-        )
+        if nc_fields > 0:
+            comp.status = "MATCH_WITH_NOT_COMPARABLE"
+            comp.notes.append(
+                f"DS-05c comparable trading fields matched ({len(raw_b)}/{len(raw_c)} shared events), "
+                f"with {nc_fields} field(s) across {nc_events} event(s) explicitly marked NOT_COMPARABLE "
+                f"(columns={sorted(nc_cols_seen)}); NOT a 100% full-field match."
+            )
+        else:
+            comp.status = "MATCH"
+            comp.notes.append(
+                f"Strict DS-05c shared trading event verification PASSED: {len(raw_b)}/{len(raw_c)} shared trading events "
+                f"matched 100% by order/SetupID/Step/EventName/EventTime/EventPrice/PositionID (0 NOT_COMPARABLE fields; "
+                f"total rows base={n_b}, cand={n_c} incl. research-only touch/partial events)"
+            )
     else:
         comp.status = "DIFF"
         comp.notes.append(
             f"Strict DS-05c shared trading event verification FAILED: {diff_rows} differing trading events "
-            f"(base_trading={len(tr_b)}, cand_trading={len(tr_c)})"
+            f"(base_trading={len(raw_b)}, cand_trading={len(raw_c)}, not_comparable_fields={nc_fields})"
         )
     return comp
 
@@ -539,8 +679,9 @@ def compare_csv_pair(
             )
             return comp
 
-        # Cross-phase additive column projection (2.2->2.3, 2.2->2.3.1, or 2.3->2.3.1):
-        # Compare all shared baseline columns cell-by-cell while verifying candidate only appended exact authorized columns.
+        # Cross-phase additive column projection (2.2->2.3/2.3.1/2.3.2, 2.3->2.3.1/2.3.2, 2.3.1->2.3.2):
+        # Compare all shared comparable columns cell-by-cell while verifying candidate only appended exact authorized columns,
+        # and explicitly tracking any non-comparable columns with exact NOT_COMPARABLE field counts.
         expected_ext = (
             _expected_additive_extension(ds_id, base_phase, cand_phase)
             if cross_phase_23
@@ -549,15 +690,21 @@ def compare_csv_pair(
         proj_b_idx: Optional[Tuple[int, ...]] = None
         proj_c_idx: Optional[Tuple[int, ...]] = None
         proj_hdr: Tuple[str, ...] = hdr_b
+        skip_cols: set = set()
         if cross_phase_23 and (hdr_c == hdr_b + expected_ext):
-            skip_cols = set(PHASE_2_3_RX_LABEL_FIX_COLS) if ds_id == "DS-05b" else set()
+            if ds_id == "DS-05b":
+                if _phase_rank(base_phase) == 2 and _phase_rank(cand_phase) == 3:
+                    # 2.3.1 -> 2.3.2: ONLY EMA200 semantic-separation columns are non-comparable; TP1..TP5, CloseTime, IsExternalClose compared strictly!
+                    skip_cols = set(c for c in PHASE_2_3_2_RX_LABEL_EMA200_FIX_COLS if c in hdr_b)
+                else:
+                    skip_cols = set(c for c in PHASE_2_3_RX_LABEL_FIX_COLS if c in hdr_b)
             if expected_ext or skip_cols:
                 proj_b_idx = tuple(i for i, c in enumerate(hdr_b) if c not in skip_cols)
                 proj_c_idx = tuple(i for i, c in enumerate(hdr_b) if c not in skip_cols)
                 proj_hdr = tuple(hdr_b[i] for i in proj_b_idx)
                 comp.notes.append(
                     f"Cross-phase projection ({base_phase}->{cand_phase}): verified exact +{len(expected_ext)} additive columns"
-                    + (f" and allowed {len(skip_cols)} documented intentional RX research-label columns" if skip_cols else "")
+                    + (f" and marked {len(skip_cols)} research-label columns NOT_COMPARABLE ({sorted(skip_cols)})" if skip_cols else "")
                 )
 
         hb = hashlib.sha256()
@@ -660,9 +807,22 @@ def compare_csv_pair(
             and comp.differing_rows == 0
             and comp.rows_baseline == comp.rows_candidate
         )
+        if skip_cols and comp.rows_baseline > 0:
+            comp.not_comparable_columns = sorted(skip_cols)
+            comp.not_comparable_events = comp.rows_baseline
+            comp.not_comparable_fields = len(skip_cols) * comp.rows_baseline
+            comp.not_comparable_details = [
+                {
+                    "status": "NOT_COMPARABLE",
+                    "field": col,
+                    "rows_affected": comp.rows_baseline,
+                    "reason": f"documented_cross_phase_research_label_change_{base_phase}_to_{cand_phase}",
+                }
+                for col in comp.not_comparable_columns
+            ]
         # Strict verdict: canonical match + exact line endings + exact BOM/sep preamble
         if comp.canonical_identical and comp.line_ending_match and bom_b == bom_c and sep_b == sep_c:
-            comp.status = "MATCH"
+            comp.status = "MATCH_WITH_NOT_COMPARABLE" if comp.not_comparable_fields > 0 else "MATCH"
         else:
             comp.status = "DIFF"
             if comp.first_diff is None and not comp.line_ending_match:
@@ -993,10 +1153,7 @@ def compare_runs(
 
     base_phase = str(mf_b.get("contract_phase") or "").strip()
     cand_phase = str(mf_c.get("contract_phase") or "").strip()
-    cross_phase_23 = (
-        (not schema_is_phase_2_3(base_phase) and schema_is_phase_2_3(cand_phase))
-        or (schema_is_phase_2_3(base_phase) and not schema_is_phase_2_3_1(base_phase) and schema_is_phase_2_3_1(cand_phase))
-    )
+    cross_phase_23 = _phase_rank(cand_phase) > _phase_rank(base_phase)
 
     dataset_results: List[DatasetComparison] = []
     for ds_id in EQUIVALENCE_CSV_DATASETS:
@@ -1047,7 +1204,11 @@ def compare_runs(
     perf_b = load_perf_audit(baseline_dir, files_b)
     perf_c = load_perf_audit(candidate_dir, files_c)
 
-    ok_statuses = ("MATCH", "BOTH_ABSENT", "INTENTIONAL_PHASE_2_3_UPGRADE") if cross_phase_23 else ("MATCH", "BOTH_ABSENT")
+    ok_statuses = (
+        ("MATCH", "MATCH_WITH_NOT_COMPARABLE", "BOTH_ABSENT", "INTENTIONAL_PHASE_2_3_UPGRADE")
+        if cross_phase_23
+        else ("MATCH", "BOTH_ABSENT")
+    )
     all_datasets_ok = all(r.status in ok_statuses for r in dataset_results)
     contracts_ok = (
         True
@@ -1056,9 +1217,41 @@ def compare_runs(
     )
     equivalent = inputs_match and not meta_diffs and all_datasets_ok and not domain_diffs and contracts_ok
 
+    total_nc_fields = sum(r.not_comparable_fields for r in dataset_results)
+    total_nc_events = sum(r.not_comparable_events for r in dataset_results)
+    upgraded_ds = [r.dataset_id for r in dataset_results if r.status == "INTENTIONAL_PHASE_2_3_UPGRADE"]
+    has_not_comparable = (total_nc_fields > 0) or bool(upgraded_ds)
+    nc_by_dataset = {
+        r.dataset_id: {
+            "status": r.status,
+            "not_comparable_fields": r.not_comparable_fields,
+            "not_comparable_events": r.not_comparable_events,
+            "not_comparable_columns": list(r.not_comparable_columns),
+        }
+        for r in dataset_results
+        if r.not_comparable_fields > 0 or r.status == "INTENTIONAL_PHASE_2_3_UPGRADE"
+    }
+    if not equivalent:
+        verdict_str = "FAIL (DIFFERENCES DETECTED)"
+    elif has_not_comparable:
+        verdict_str = (
+            f"PASS_COMPARABLE_FIELDS_ONLY ({total_nc_fields} NOT_COMPARABLE field(s) across "
+            f"{total_nc_events} row/event(s); upgraded_datasets={upgraded_ds} — partial cross-phase comparison)"
+        )
+    else:
+        verdict_str = "PASS (100% EQUIVALENT)"
+
     return {
         "equivalent": equivalent,
+        "verdict": verdict_str,
         "cross_phase_2_3_mode": cross_phase_23,
+        "not_comparable_summary": {
+            "has_not_comparable": has_not_comparable,
+            "total_not_comparable_fields": total_nc_fields,
+            "total_not_comparable_events": total_nc_events,
+            "upgraded_datasets": upgraded_ds,
+            "by_dataset": nc_by_dataset,
+        },
         "baseline": {
             "dir": str(baseline_dir),
             "manifest": mf_b_path.name,
@@ -1095,7 +1288,16 @@ def compare_runs(
 
 
 def _print_report(rep: Dict[str, Any]) -> None:
-    verdict = "PASS (100% EQUIVALENT)" if rep["equivalent"] else "FAIL (DIFFERENCES DETECTED)"
+    nc_sum = rep.get("not_comparable_summary") or {}
+    verdict = rep.get("verdict") or (
+        "FAIL (DIFFERENCES DETECTED)"
+        if not rep["equivalent"]
+        else (
+            f"PASS_COMPARABLE_FIELDS_ONLY ({nc_sum.get('total_not_comparable_fields', 0)} NOT_COMPARABLE field(s) — partial cross-phase comparison)"
+            if nc_sum.get("has_not_comparable")
+            else "PASS (100% EQUIVALENT)"
+        )
+    )
     print("=" * 84)
     print(f"FAM A/B BACKTEST EQUIVALENCE COMPARISON — {verdict}")
     print("=" * 84)
@@ -1130,6 +1332,22 @@ def _print_report(rep: Dict[str, Any]) -> None:
                 f"    FIRST MISMATCH   : row={fd['row']} col={fd['column']!r} "
                 f"baseline={fd['baseline_value']!r} candidate={fd['candidate_value']!r} "
                 f"(total_diff_rows={d['differing_rows']}, total_diff_cells={d['differing_cells']})"
+            )
+        if d.get("not_comparable_fields", 0) > 0:
+            print(
+                f"    NOT_COMPARABLE   : {d['not_comparable_fields']} field(s) across {d.get('not_comparable_events', 0)} event(s)/row(s) "
+                f"(columns={d.get('not_comparable_columns', [])})"
+            )
+
+    if nc_sum.get("has_not_comparable"):
+        print("\n--- Non-Comparable Fields Audit (NOT_COMPARABLE) ---")
+        print(f"  Total NOT_COMPARABLE Fields : {nc_sum.get('total_not_comparable_fields', 0)}")
+        print(f"  Total NOT_COMPARABLE Events : {nc_sum.get('total_not_comparable_events', 0)}")
+        print(f"  Upgraded Datasets           : {nc_sum.get('upgraded_datasets', [])}")
+        for ds_k, ds_v in (nc_sum.get("by_dataset") or {}).items():
+            print(
+                f"  {ds_k:6s} [{ds_v['status']}]: fields={ds_v['not_comparable_fields']}, "
+                f"events={ds_v['not_comparable_events']}, cols={ds_v['not_comparable_columns']}"
             )
 
     print("\n--- Trading & Research Domain Summary ---")
