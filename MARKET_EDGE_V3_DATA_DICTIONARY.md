@@ -1,10 +1,11 @@
-# FAM v9.243 — MarketEdge V3.2 Data Dictionary & Causality Specification (`DS-04`)
+# FAM v9.243 — MarketEdge V3.3 Data Dictionary & Causality Specification (`DS-04` + `DS-10`)
 
-**Schema Version:** `V924_MARKET_EDGE_SCHEMA_V3_2` (`FAM_CONTRACT_PHASE = "2.3.2"`)  
-**Dataset ID:** `DS-04`  
-**Filename Pattern:** `MarketEdge_MARKET_EDGE_MFE_ATR_12_V1_<SYMBOL>.csv`  
-**CSV Dialect:** UTF-8 with BOM (`EF BB BF`), Excel `sep=,` preamble on line 1, `,` delimiter, `CRLF` (`\r\n`) line endings, **447 columns** (`49` base + `254` V2 MTF context + `143` V3.1 extension + `1` V3.2 additive tail column `ConfirmationAvailableTime`).  
-*(Backward compatible: `scripts/verify_dataset_contract.py` also supports historical `V924_MARKET_EDGE_SCHEMA_V3_1` [446 cols, Phase 2.3.1], `V924_MARKET_EDGE_SCHEMA_V3` [396 cols, Phase 2.3], Phase 2.2, and Phase 2.1.2 runs automatically.)*
+**Schema Version:** `V924_MARKET_EDGE_SCHEMA_V3_3` (`FAM_CONTRACT_PHASE = "2.3.3"`)  
+**Dataset IDs:** `DS-04` (`MarketEdge`, **451 columns**) & **`DS-10`** (`TradingDivergenceSignals`, **54 columns**)  
+**Filename Pattern (`DS-04`):** `MarketEdge_MARKET_EDGE_MFE_ATR_12_V1_<SYMBOL>.csv`  
+**CSV Dialect (`DS-04`):** UTF-8 with BOM (`EF BB BF`), Excel `sep=,` preamble on line 1, `,` delimiter, `CRLF` (`\r\n`) line endings, **451 columns** (`49` base + `254` V2 MTF context + `143` V3.1 extension + `1` V3.2 `ConfirmationAvailableTime` + `4` V3.3 exact-pattern linkage columns: `TradingPatternID`, `RecordSource`, `NearestCandidateID`, `MatchType`).  
+**Filename Pattern (`DS-10`):** `FAM_<SYMBOL>_<TF>_<RunId>_TradingDivergenceSignals.csv` (`;` delimiter, UTF-8, `CRLF`, **54 columns**, 100% of trading-engine divergence signals — executed + rejected).  
+*(Backward compatible: `scripts/verify_dataset_contract.py` supports `V3_3` [451 cols, Phase 2.3.3], `V3_2` [447 cols, Phase 2.3.2], `V3_1` [446 cols, Phase 2.3.1], `V3` [396 cols, Phase 2.3], Phase 2.2, and Phase 2.1.2 runs automatically — from either an unzipped run folder or a byte-preserving `.zip` archive.)*
 
 ---
 
@@ -17,18 +18,19 @@
 
 ---
 
-## 2. Column Architecture (**447 Total Columns**)
+## 2. Column Architecture (**451 Total Columns in `DS-04` V3.3**)
 
 | Block | Column Range | Count | Source / Semantics |
 |---|---|---:|---|
 | **Block A — Base Core (`V1`)** | `1 .. 49` | 49 | Original `MarketSignalID`, `MarketSignalKey`, `Symbol`, `Timeframe`, `Direction`, `PriceSource`, T0 OHLC/ATR, legacy 12-bar horizon (`HorizonBars=12`, `CompletedFutureBars`, `HorizonComplete`, `FutureMFE/MAE[_ATR]`, `TargetHit`, `BarsToTarget`), gap diagnostics, `CensorReason`, `WasExecuted`, `ExecutedSetupID`, `ActualOutcomeJoinStatus`, `StrategyOutcomeComplete`, `StrategyStep4Plus`, `StrategyStopFlag`, `StrategyFinalPnL` |
 | **Block B — MTF Causal Features (`V2`)** | `50 .. 303` | 254 | Shift-1 closed-bar MTF technical context (`M1, M5, M15, M30, H1, H4, D1, W1`: RSI, MACD, Stoch, EMA alignment, BB width, ATR ratios, candle geometry, session/volatility regime, `T0SpreadPoints/Price/ToATR`). Populated from a **bar-level T0+MTF cache** (`ME_EnsureBarCache`) computed **at most once per closed M1 bar**. |
-| **Block C — V3.1 Cross-Dataset IDs** | `304 .. 308` | 5 | `CandidateID`, `SignalID`, `SetupID`, `PositionID`, `RunID` |
+| **Block C — V3.1 Cross-Dataset IDs** | `304 .. 308` | 5 | `CandidateID` *(strictly exact match or `""` on `TRADING_PATTERN_INDEPENDENT` rows!)*, `SignalID`, `SetupID`, `PositionID`, `RunID` |
 | **Block D — V3.1 Candidate, Execution Reference & Causality** | `309 .. 332` | 24 | `PatternType`, `PivotScale`, `Pivot1..3Time`, `Pivot1..3Price`, `DivergenceScore`, `ReferencePriceType`, `RefEntryBid`, `RefEntryAsk`, `RefEntryPrice`, `SignalAccepted`, `RejectionReason`, **Timestamps 1,2,4,5,6** (`P3Time`, `ConfirmationTime`, `DetectorEvaluationTime`, `SignalTimestamp`, `ExecutionFillTime`), **Spread/Tick Honesty** (`SpreadApproximation`, `SpreadApproxBarCount`, `TickDataQuality`), **Pivot Coverage** (`ValidComboCountOnPivot`, `CandidateRankOnPivot`, `RunnerUpQualityScore`) |
 | **Block E — V3.1 Causal M1 Gann As-Of Context** | `333 .. 340` | 8 | `GannM1Valid`, `GannM1PrimaryBull`, `GannM1Above1x1`, `GannM1SignedDist1x1ATR`, `GannM1Zone`, `GannM1SlopePricePerBar`, `GannM1AnchorAgeBars`, `GannM1Main1x1` |
 | **Block F — V3.1 Multi-Horizon Excursion Grid (`8 × 13`)** | `341 .. 444` | 104 | **8 horizons** (`5m, 10m, 15m, 30m, 60m, 120m, 180m, 240m`) × **13 metrics** (`Complete_*`, `BarsObserved_*`, `ElapsedSec_*`, `MaxGapSec_*`, `GapContaminated_*`, `MFE_*`, `MAE_*`, `MFE_ATR_*`, `MAE_ATR_*`, `TimeToMFE_*`, `TimeToMAE_*`, `TouchOrder_1ATR_*`, `Return_*`) |
 | **Block G — V3.1 Horizon Completion & Censoring** | `445 .. 446` | 2 | `MaxHorizonComplete`, `IsCensored` |
 | **Block H — V3.2 Additive Causal Availability Tail** | `447` | **1** | **`ConfirmationAvailableTime`** (`ConfirmationTime + PeriodSeconds()`, exact bar-close availability timestamp completing the 6-timestamp causal chain without reordering any existing column!) |
+| **Block I — V3.3 Exact Trading Pattern Linkage Tail** | `448 .. 451` | **4** | **`TradingPatternID`**, **`RecordSource`** (`RESEARCH_CANDIDATE`, `RESEARCH_AND_TRADING_EXACT`, `TRADING_PATTERN_INDEPENDENT`), **`NearestCandidateID`** *(diagnostic only — strictly `""` on `EXACT`!)*, **`MatchType`** (`EXACT`, `SAME_BAR_SAME_SIDE_SAME_SCALE_DIFF_PIVOTS`, `SAME_BAR_SAME_SIDE_DIFF_PIVOTS`, `SAME_PIVOTS_DIFF_SCALE`, `NO_RESEARCH_CANDIDATE_ON_BAR`). Eliminates non-exact fallback `CandidateID` fabrication permanently! |
 
 ---
 

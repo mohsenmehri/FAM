@@ -60,14 +60,16 @@ if str(SCRIPT_DIR) not in sys.path:
 from dataset_contract_schema import (  # noqa: E402
     CSV_COLUMN_V3_1_EXTENSIONS,
     CSV_COLUMN_V3_2_EXTENSIONS,
+    CSV_COLUMN_V3_3_EXTENSIONS,
     CSV_COLUMN_V3_EXTENSIONS,
     DATASET_CATALOG,
     is_phase_2_3 as schema_is_phase_2_3,
     is_phase_2_3_1 as schema_is_phase_2_3_1,
     is_phase_2_3_2 as schema_is_phase_2_3_2,
+    is_phase_2_3_3 as schema_is_phase_2_3_3,
     resolve_expected_columns,
 )
-from verify_dataset_contract import verify_phase_2_1_run  # noqa: E402
+from verify_dataset_contract import resolve_run_input, verify_phase_2_1_run  # noqa: E402
 
 # Explicitly authorized run-identity metadata columns normalized ONLY for Canonical SHA256
 # and cell-by-cell A/B comparison across two distinct RunIDs.
@@ -86,6 +88,7 @@ AUTHORIZED_RUN_ID_NORMALIZATION: Dict[str, Tuple[str, ...]] = {
     "DS-06f": (),
     "DS-07": (),
     "DS-08": (),
+    "DS-10": ("RunId",),
 }
 
 # Ordered list of all research & trading CSV datasets compared for A/B equivalence
@@ -104,6 +107,7 @@ EQUIVALENCE_CSV_DATASETS: Tuple[str, ...] = (
     "DS-06f",
     "DS-04",
     "DS-08",
+    "DS-10",
 )
 
 
@@ -286,6 +290,21 @@ PHASE_2_3_2_RX_LABEL_EMA200_FIX_COLS: Tuple[str, ...] = (
     "TouchPriceSource",
 )
 
+# Exact research-only columns updated in Phase 2.3.3 (First-Touch 3-definition semantics + exact-only CandidateID linkage;
+# ALL trading columns — SetupID, PositionID, Step1..5 times, MaxStep, CloseTime, FinalEvent, FinalProfit, ClosePrice — remain 100% strictly compared!)
+PHASE_2_3_3_RX_LABEL_FIX_COLS: Tuple[str, ...] = (
+    "CandidateID",
+    "HitTP1", "HitTP2", "HitTP3", "HitTP4", "HitTP5",
+    "TP1Time", "TP2Time", "TP3Time", "TP4Time", "TP5Time",
+    "TP1TouchPrice", "TP2TouchPrice", "TP3TouchPrice", "TP4TouchPrice", "TP5TouchPrice",
+    "HitEMA200", "EMA200Time", "EMA200TouchPrice",
+    "HitEMA200DynamicTarget", "EMA200DynamicTouchTime", "EMA200DynamicTouchPrice", "EMA200DynamicTouchSource",
+    "EventPath", "TouchPriceSource",
+)
+
+# Datasets where Phase 2.3.3 replaced non-exact fallback CandidateID with strictly empty "" (exact-match only)
+PHASE_2_3_3_CANDIDATE_ID_FIX_DATASETS = frozenset({"DS-03", "DS-05a", "DS-05b", "DS-06", "DS-07"})
+
 # Strictly classified DS-05c event families for cross-phase shared-trading-event comparison:
 # ONLY explicitly documented research-label events may differ across phases;
 # EVERY shared trading event is strictly verified by order, time, step, price, SetupID, and PositionID!
@@ -333,6 +352,8 @@ def _expected_additive_extension(ds_id: str, base_phase: str, cand_phase: str) -
 
 def _phase_rank(contract_phase: str) -> int:
     p = (contract_phase or "").strip()
+    if schema_is_phase_2_3_3(p):
+        return 4
     if schema_is_phase_2_3_2(p):
         return 3
     if schema_is_phase_2_3_1(p):
@@ -614,6 +635,21 @@ def compare_csv_pair(
     )
     if base_path is None and cand_path is None:
         return comp
+    if base_path is None and cand_path is not None and cross_phase_23 and ds_id == "DS-10" and schema_is_phase_2_3_3(cand_phase) and not schema_is_phase_2_3_3(base_phase):
+        comp.status = "INTENTIONAL_PHASE_2_3_UPGRADE"
+        comp.candidate_file = cand_path.name
+        comp.candidate_bytes = cand_path.stat().st_size
+        comp.raw_sha256_candidate = sha256_file(cand_path)
+        comp.line_ending_candidate = detect_line_endings(cand_path)
+        fh_c, _, _, _, rdr_c = _open_csv_rows(cand_path, cat["delimiter"])
+        try:
+            comp.rows_candidate = sum(1 for _ in rdr_c)
+        finally:
+            fh_c.close()
+        comp.notes.append(
+            f"New Phase 2.3.3 dataset DS-10 TradingDivergenceSignals ({base_phase}->{cand_phase}, candidate_rows={comp.rows_candidate})"
+        )
+        return comp
     if base_path is None or cand_path is None:
         comp.status = "MISSING_SIDE"
         comp.baseline_file = base_path.name if base_path else None
@@ -693,11 +729,25 @@ def compare_csv_pair(
         skip_cols: set = set()
         if cross_phase_23 and (hdr_c == hdr_b + expected_ext):
             if ds_id == "DS-05b":
-                if _phase_rank(base_phase) == 2 and _phase_rank(cand_phase) == 3:
+                if _phase_rank(base_phase) == 3 and _phase_rank(cand_phase) == 4:
+                    # 2.3.2 -> 2.3.3: First-Touch 3-definition & exact-only CandidateID research columns are NOT_COMPARABLE;
+                    # ALL trading columns (MaxStep, Step2..5Time, CloseTime, FinalEvent, FinalProfit, ClosePrice) compared strictly!
+                    skip_cols = set(c for c in PHASE_2_3_3_RX_LABEL_FIX_COLS if c in hdr_b)
+                elif _phase_rank(base_phase) == 2 and _phase_rank(cand_phase) == 3:
                     # 2.3.1 -> 2.3.2: ONLY EMA200 semantic-separation columns are non-comparable; TP1..TP5, CloseTime, IsExternalClose compared strictly!
                     skip_cols = set(c for c in PHASE_2_3_2_RX_LABEL_EMA200_FIX_COLS if c in hdr_b)
                 else:
                     skip_cols = set(c for c in PHASE_2_3_RX_LABEL_FIX_COLS if c in hdr_b)
+                    if _phase_rank(cand_phase) >= 4 and "CandidateID" in hdr_b:
+                        skip_cols.add("CandidateID")
+            elif (
+                _phase_rank(base_phase) in (1, 2, 3)
+                and _phase_rank(cand_phase) >= 4
+                and ds_id in PHASE_2_3_3_CANDIDATE_ID_FIX_DATASETS
+                and "CandidateID" in hdr_b
+            ):
+                # 2.3..2.3.2 -> 2.3.3: non-exact fallback CandidateID replaced with empty "" (exact-match only)
+                skip_cols = {"CandidateID"}
             if expected_ext or skip_cols:
                 proj_b_idx = tuple(i for i, c in enumerate(hdr_b) if c not in skip_cols)
                 proj_c_idx = tuple(i for i, c in enumerate(hdr_b) if c not in skip_cols)
@@ -1115,6 +1165,22 @@ COMPARABLE_TEST_CONDITION_KEYS: Tuple[str, ...] = (
 
 
 def compare_runs(
+    baseline_dir: Path,
+    candidate_dir: Path,
+    verify_contracts: bool = False,
+) -> Dict[str, Any]:
+    with resolve_run_input(baseline_dir) as (b_dir, b_err), resolve_run_input(candidate_dir) as (c_dir, c_err):
+        if b_err or b_dir is None:
+            raise RuntimeError(f"Baseline input error: {b_err}")
+        if c_err or c_dir is None:
+            raise RuntimeError(f"Candidate input error: {c_err}")
+        rep = _compare_run_dirs(b_dir, c_dir, verify_contracts=verify_contracts)
+        rep["baseline"]["dir"] = str(baseline_dir)
+        rep["candidate"]["dir"] = str(candidate_dir)
+        return rep
+
+
+def _compare_run_dirs(
     baseline_dir: Path,
     candidate_dir: Path,
     verify_contracts: bool = False,

@@ -40,6 +40,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import csv
 import json
 import math
@@ -47,10 +48,11 @@ import sqlite3
 import struct
 import sys
 import tempfile
+import zipfile
 import zlib
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Set, Tuple
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
@@ -65,6 +67,7 @@ from dataset_contract_schema import (  # noqa: E402
     MARKET_EDGE_HORIZONS_MIN_V3_1,
     ME_STREAM_MANIFEST_KEYS,
     ME_STREAM_MANIFEST_KEYS_V3_1,
+    ME_STREAM_MANIFEST_KEYS_V3_3,
     PERF_AUDIT_COUNTER_TO_MANIFEST_KEY,
     PERF_AUDIT_FUNCTION_NAMES,
     PERF_AUDIT_HIST_BINS,
@@ -73,14 +76,21 @@ from dataset_contract_schema import (  # noqa: E402
     PERF_AUDIT_PROFILES,
     REQUIRED_INPUT_NAMES,
     SCHEMA_VERSION,
+    VALID_ACTIVE_TARGET_TYPES_V3_3,
+    VALID_BROKER_TP_TARGET_TYPES_V3_3,
+    VALID_CROSS_TYPES_V3_3,
+    VALID_MATCH_TYPES_V3_3,
     VALID_PASS_RUN_COMPLETION_STATUSES,
     VALID_PRICE_SOURCES_V3_1,
+    VALID_RECORD_SOURCES_V3_3,
     VALID_REF_PRICE_TYPES,
     VALID_TICK_DATA_QUALITY_V3_1,
     VALID_TOUCH_ORDER_TOKENS,
+    get_catalog_dataset_ids,
     is_phase_2_3 as schema_is_phase_2_3,
     is_phase_2_3_1 as schema_is_phase_2_3_1,
     is_phase_2_3_2 as schema_is_phase_2_3_2,
+    is_phase_2_3_3 as schema_is_phase_2_3_3,
     resolve_dataset_spec,
     resolve_expected_columns,
     resolve_perf_audit_profile,
@@ -248,7 +258,63 @@ class StreamedCSVStats:
     me_censored_rows: int = 0
     me_executed_rows: int = 0
     me_rejected_rows: int = 0
+    me_research_rows: int = 0
+    me_trading_independent_rows: int = 0
     rx_quality_errors: List[str] = field(default_factory=list)
+    tds_errors: List[str] = field(default_factory=list)
+
+
+@contextlib.contextmanager
+def resolve_run_input(run_path: Path) -> Iterator[Tuple[Optional[Path], Optional[str]]]:
+    """Resolve either a run directory or a byte-preserving .zip archive into an extracted directory.
+
+    Strict byte preservation: ZIP entries are extracted raw (no CRLF/LF text translation),
+    path traversal entries are rejected, and exactly one manifest directory must exist.
+    """
+    if run_path.is_dir():
+        yield run_path, None
+        return
+    if run_path.is_file() and run_path.suffix.lower() == ".zip":
+        with tempfile.TemporaryDirectory(prefix="fam_zip_verify_") as tmp:
+            root = Path(tmp).resolve()
+            try:
+                with zipfile.ZipFile(run_path, "r") as zf:
+                    for info in zf.infolist():
+                        target = (root / info.filename).resolve()
+                        try:
+                            target.relative_to(root)
+                        except ValueError:
+                            yield None, f"ZIP path traversal rejected: {info.filename!r}"
+                            return
+                        if info.is_dir():
+                            target.mkdir(parents=True, exist_ok=True)
+                        else:
+                            target.parent.mkdir(parents=True, exist_ok=True)
+                            with zf.open(info, "r") as src, target.open("wb") as dst:
+                                while True:
+                                    chunk = src.read(65536)
+                                    if not chunk:
+                                        break
+                                    dst.write(chunk)
+            except (zipfile.BadZipFile, OSError) as exc:
+                yield None, f"Failed to read ZIP archive {run_path}: {exc}"
+                return
+            manifests = sorted(root.rglob("FAM_RunManifest_*.json"))
+            if len(manifests) == 1:
+                yield manifests[0].parent, None
+                return
+            if len(manifests) == 0:
+                # Support legacy ZIP archives containing a single folder or root CSVs
+                subdirs = [p for p in root.iterdir() if p.is_dir() and p.name != "__MACOSX"]
+                top_files = [p for p in root.iterdir() if p.is_file()]
+                if not top_files and len(subdirs) == 1:
+                    yield subdirs[0], None
+                else:
+                    yield root, None
+                return
+            yield None, f"ZIP archive contains {len(manifests)} manifests (expected 1): {[str(m.relative_to(root)) for m in manifests]}"
+            return
+    yield None, f"Path does not exist or is neither a directory nor a .zip archive: {run_path}"
 
 
 def init_sqlite(db_path: Path) -> sqlite3.Connection:
@@ -264,7 +330,20 @@ def init_sqlite(db_path: Path) -> sqlite3.Connection:
             position_id TEXT,
             candidate_id TEXT,
             signal_id TEXT,
-            counter_ema200 INTEGER NOT NULL DEFAULT -1
+            counter_ema200 INTEGER NOT NULL DEFAULT -1,
+            trading_pattern_id TEXT DEFAULT '',
+            nearest_candidate_id TEXT DEFAULT '',
+            match_type TEXT DEFAULT '',
+            direction TEXT DEFAULT '',
+            signal_source TEXT DEFAULT '',
+            p1_time TEXT DEFAULT '',
+            p2_time TEXT DEFAULT '',
+            p3_time TEXT DEFAULT '',
+            tp1 REAL DEFAULT 0.0,
+            tp2 REAL DEFAULT 0.0,
+            tp3 REAL DEFAULT 0.0,
+            tp4 REAL DEFAULT 0.0,
+            tp5 REAL DEFAULT 0.0
         );
         CREATE TABLE rx_labels (
             setup_id TEXT PRIMARY KEY,
@@ -273,17 +352,37 @@ def init_sqlite(db_path: Path) -> sqlite3.Connection:
             is_censored INTEGER,
             candidate_id TEXT,
             signal_id TEXT,
-            hit_ema200_at_entry INTEGER NOT NULL DEFAULT -1
+            hit_ema200_at_entry INTEGER NOT NULL DEFAULT -1,
+            trading_pattern_id TEXT DEFAULT '',
+            nearest_candidate_id TEXT DEFAULT '',
+            match_type TEXT DEFAULT '',
+            tp1_cross_px REAL DEFAULT 0.0,
+            tp2_cross_px REAL DEFAULT 0.0,
+            tp3_cross_px REAL DEFAULT 0.0,
+            tp4_cross_px REAL DEFAULT 0.0,
+            tp5_cross_px REAL DEFAULT 0.0,
+            tp1_post_px REAL DEFAULT 0.0,
+            tp2_post_px REAL DEFAULT 0.0,
+            tp3_post_px REAL DEFAULT 0.0,
+            tp4_post_px REAL DEFAULT 0.0,
+            tp5_post_px REAL DEFAULT 0.0
         );
         CREATE TABLE rx_event_setups (
             setup_id TEXT PRIMARY KEY
+        );
+        CREATE TABLE rx_event_tpats (
+            setup_id TEXT NOT NULL,
+            trading_pattern_id TEXT NOT NULL
         );
         CREATE TABLE pos_open (
             record_id TEXT PRIMARY KEY,
             setup_id TEXT NOT NULL,
             step_no INTEGER NOT NULL,
             candidate_id TEXT,
-            signal_id TEXT
+            signal_id TEXT,
+            trading_pattern_id TEXT DEFAULT '',
+            nearest_candidate_id TEXT DEFAULT '',
+            match_type TEXT DEFAULT ''
         );
         CREATE INDEX idx_pos_open_setup ON pos_open(setup_id);
         CREATE TABLE step_place (
@@ -291,7 +390,10 @@ def init_sqlite(db_path: Path) -> sqlite3.Connection:
             setup_id TEXT NOT NULL,
             step_no INTEGER NOT NULL,
             candidate_id TEXT,
-            signal_id TEXT
+            signal_id TEXT,
+            trading_pattern_id TEXT DEFAULT '',
+            nearest_candidate_id TEXT DEFAULT '',
+            match_type TEXT DEFAULT ''
         );
         CREATE INDEX idx_step_place_setup ON step_place(setup_id);
         CREATE TABLE s1_comp (
@@ -300,21 +402,63 @@ def init_sqlite(db_path: Path) -> sqlite3.Connection:
         );
         CREATE INDEX idx_s1_comp_setup ON s1_comp(setup_id);
         CREATE TABLE div_candidates (
-            candidate_id TEXT PRIMARY KEY
-        );
-        CREATE TABLE me_candidates (
             candidate_id TEXT PRIMARY KEY,
+            p1_time TEXT DEFAULT '',
+            p2_time TEXT DEFAULT '',
+            p3_time TEXT DEFAULT '',
+            conf_time TEXT DEFAULT '',
+            side TEXT DEFAULT '',
+            pivot_scale TEXT DEFAULT ''
+        );
+        CREATE INDEX idx_div_geom ON div_candidates(conf_time, side, pivot_scale, p1_time, p2_time, p3_time);
+        CREATE TABLE me_candidates (
+            row_key TEXT PRIMARY KEY,
+            candidate_id TEXT NOT NULL DEFAULT '',
             signal_id TEXT,
             setup_id TEXT,
             position_id TEXT,
-            was_executed INTEGER NOT NULL DEFAULT 0
+            was_executed INTEGER NOT NULL DEFAULT 0,
+            trading_pattern_id TEXT DEFAULT '',
+            record_source TEXT DEFAULT '',
+            nearest_candidate_id TEXT DEFAULT '',
+            match_type TEXT DEFAULT '',
+            exact_match INTEGER NOT NULL DEFAULT 0,
+            p1_time TEXT DEFAULT '',
+            p2_time TEXT DEFAULT '',
+            p3_time TEXT DEFAULT '',
+            conf_time TEXT DEFAULT '',
+            side TEXT DEFAULT '',
+            pivot_scale TEXT DEFAULT ''
         );
+        CREATE INDEX idx_me_cid ON me_candidates(candidate_id);
+        CREATE INDEX idx_me_tpat ON me_candidates(trading_pattern_id);
         CREATE INDEX idx_me_setup ON me_candidates(setup_id);
         CREATE TABLE gann_signals (
             candidate_id TEXT NOT NULL,
             signal_id TEXT NOT NULL,
-            setup_id TEXT
+            setup_id TEXT,
+            trading_pattern_id TEXT DEFAULT '',
+            nearest_candidate_id TEXT DEFAULT '',
+            match_type TEXT DEFAULT ''
         );
+        CREATE TABLE trading_div_signals (
+            trading_pattern_id TEXT PRIMARY KEY,
+            signal_id TEXT NOT NULL,
+            candidate_id TEXT DEFAULT '',
+            nearest_candidate_id TEXT DEFAULT '',
+            match_type TEXT DEFAULT '',
+            exact_match INTEGER NOT NULL DEFAULT 0,
+            setup_id TEXT DEFAULT '',
+            position_id TEXT DEFAULT '',
+            was_executed INTEGER NOT NULL DEFAULT 0,
+            p1_time TEXT DEFAULT '',
+            p2_time TEXT DEFAULT '',
+            p3_time TEXT DEFAULT '',
+            conf_time TEXT DEFAULT '',
+            side TEXT DEFAULT '',
+            pivot_scale TEXT DEFAULT ''
+        );
+        CREATE INDEX idx_tds_setup ON trading_div_signals(setup_id);
         """
     )
     return conn
@@ -578,19 +722,65 @@ def _validate_market_edge_v3_row(
     stats: StreamedCSVStats,
     is_v3_1: bool = False,
     is_v3_2: bool = False,
+    is_v3_3: bool = False,
 ) -> None:
     errs = stats.me_v3_errors
     exp_sv = (
-        "V924_MARKET_EDGE_SCHEMA_V3_2" if is_v3_2
-        else ("V924_MARKET_EDGE_SCHEMA_V3_1" if is_v3_1 else "V924_MARKET_EDGE_SCHEMA_V3")
+        "V924_MARKET_EDGE_SCHEMA_V3_3" if is_v3_3
+        else (
+            "V924_MARKET_EDGE_SCHEMA_V3_2" if is_v3_2
+            else ("V924_MARKET_EDGE_SCHEMA_V3_1" if is_v3_1 else "V924_MARKET_EDGE_SCHEMA_V3")
+        )
     )
     sv = row[col_idx["SchemaVersion"]].strip()
     if sv != exp_sv:
         _record_capped_err(errs, f"row#{row_no}: SchemaVersion={sv!r} != {exp_sv}")
 
     cid = row[col_idx["CandidateID"]].strip()
-    if not cid.startswith("CAND_"):
-        _record_capped_err(errs, f"row#{row_no}: invalid CandidateID={cid!r}")
+    rec_src = row[col_idx["RecordSource"]].strip() if (is_v3_3 and "RecordSource" in col_idx) else ""
+    tpat_id = row[col_idx["TradingPatternID"]].strip() if (is_v3_3 and "TradingPatternID" in col_idx) else ""
+    ncid = row[col_idx["NearestCandidateID"]].strip() if (is_v3_3 and "NearestCandidateID" in col_idx) else ""
+    mtype = row[col_idx["MatchType"]].strip() if (is_v3_3 and "MatchType" in col_idx) else ""
+    tp_exact = row[col_idx["TradingPatternExactMatch"]].strip() if "TradingPatternExactMatch" in col_idx else ""
+
+    if is_v3_3:
+        if rec_src not in VALID_RECORD_SOURCES_V3_3:
+            _record_capped_err(errs, f"row#{row_no}: invalid RecordSource={rec_src!r}")
+        elif rec_src == "TRADING_PATTERN_INDEPENDENT":
+            stats.me_trading_independent_rows += 1
+            if cid != "":
+                _record_capped_err(errs, f"row#{row_no}: TRADING_PATTERN_INDEPENDENT must have empty CandidateID, got {cid!r}")
+            if not tpat_id.startswith("TPAT_"):
+                _record_capped_err(errs, f"row#{row_no}: TRADING_PATTERN_INDEPENDENT invalid TradingPatternID={tpat_id!r}")
+            if tp_exact != "0":
+                _record_capped_err(errs, f"row#{row_no}: TRADING_PATTERN_INDEPENDENT must have TradingPatternExactMatch=0, got {tp_exact!r}")
+            if mtype not in (VALID_MATCH_TYPES_V3_3 - {"EXACT"}):
+                _record_capped_err(errs, f"row#{row_no}: TRADING_PATTERN_INDEPENDENT invalid MatchType={mtype!r}")
+            if ncid and not ncid.startswith("CAND_"):
+                _record_capped_err(errs, f"row#{row_no}: invalid NearestCandidateID={ncid!r}")
+        elif rec_src == "RESEARCH_AND_TRADING_EXACT":
+            stats.me_research_rows += 1
+            if not cid.startswith("CAND_"):
+                _record_capped_err(errs, f"row#{row_no}: RESEARCH_AND_TRADING_EXACT invalid CandidateID={cid!r}")
+            if not tpat_id.startswith("TPAT_"):
+                _record_capped_err(errs, f"row#{row_no}: RESEARCH_AND_TRADING_EXACT invalid TradingPatternID={tpat_id!r}")
+            if tp_exact != "1":
+                _record_capped_err(errs, f"row#{row_no}: RESEARCH_AND_TRADING_EXACT must have TradingPatternExactMatch=1, got {tp_exact!r}")
+            if mtype != "EXACT":
+                _record_capped_err(errs, f"row#{row_no}: RESEARCH_AND_TRADING_EXACT must have MatchType='EXACT', got {mtype!r}")
+            if ncid != "":
+                _record_capped_err(errs, f"row#{row_no}: RESEARCH_AND_TRADING_EXACT must have empty NearestCandidateID, got {ncid!r}")
+        else:  # RESEARCH_CANDIDATE
+            stats.me_research_rows += 1
+            if not cid.startswith("CAND_"):
+                _record_capped_err(errs, f"row#{row_no}: RESEARCH_CANDIDATE invalid CandidateID={cid!r}")
+            if tpat_id != "" or mtype != "" or ncid != "":
+                _record_capped_err(errs, f"row#{row_no}: non-trading RESEARCH_CANDIDATE must have empty TradingPatternID/MatchType/NearestCandidateID")
+            if row[col_idx["WasExecuted"]].strip() == "1":
+                _record_capped_err(errs, f"row#{row_no}: non-matching RESEARCH_CANDIDATE must NEVER be marked WasExecuted=1")
+    else:
+        if not cid.startswith("CAND_"):
+            _record_capped_err(errs, f"row#{row_no}: invalid CandidateID={cid!r}")
 
     direction = row[col_idx["Direction"]].strip()
     rpt = row[col_idx["ReferencePriceType"]].strip()
@@ -797,6 +987,92 @@ def _validate_market_edge_v3_row(
             _record_capped_err(errs, f"row#{row_no}: IsCensored=0 but MaxHorizonComplete=0")
 
 
+def _validate_trading_div_signal_row(
+    row: List[str],
+    col_idx: Dict[str, int],
+    row_no: int,
+    stats: StreamedCSVStats,
+) -> None:
+    errs = stats.tds_errors
+    sv = row[col_idx["SchemaVersion"]].strip()
+    if sv != "MT5_TRADING_DIV_SIGNAL_V1":
+        _record_capped_err(errs, f"DS-10 row#{row_no}: SchemaVersion={sv!r} != 'MT5_TRADING_DIV_SIGNAL_V1'")
+    tpat = row[col_idx["TradingPatternID"]].strip()
+    sig_id = row[col_idx["SignalID"]].strip()
+    cid = row[col_idx["CandidateID"]].strip()
+    ncid = row[col_idx["NearestCandidateID"]].strip()
+    mtype = row[col_idx["MatchType"]].strip()
+    exact_s = row[col_idx["TradingPatternExactMatch"]].strip()
+    sid_s = row[col_idx["SetupID"]].strip()
+    pid_s = row[col_idx["PositionID"]].strip()
+    wex_s = row[col_idx["WasExecuted"]].strip()
+    acc_s = row[col_idx["SignalAccepted"]].strip()
+    rej = row[col_idx["RejectionReason"]].strip()
+    side = row[col_idx["Side"]].strip()
+    if not tpat.startswith("TPAT_"):
+        _record_capped_err(errs, f"DS-10 row#{row_no}: invalid TradingPatternID={tpat!r}")
+    if not sig_id.startswith("SIG_"):
+        _record_capped_err(errs, f"DS-10 row#{row_no}: invalid SignalID={sig_id!r}")
+    if side not in ("BUY", "SELL"):
+        _record_capped_err(errs, f"DS-10 row#{row_no}: invalid Side={side!r}")
+    if mtype not in VALID_MATCH_TYPES_V3_3:
+        _record_capped_err(errs, f"DS-10 row#{row_no}: invalid MatchType={mtype!r}")
+    elif mtype == "EXACT":
+        if exact_s != "1":
+            _record_capped_err(errs, f"DS-10 row#{row_no}: MatchType=EXACT requires TradingPatternExactMatch=1")
+        if not cid.startswith("CAND_"):
+            _record_capped_err(errs, f"DS-10 row#{row_no}: MatchType=EXACT requires valid CandidateID, got {cid!r}")
+        if ncid != "":
+            _record_capped_err(errs, f"DS-10 row#{row_no}: MatchType=EXACT requires empty NearestCandidateID, got {ncid!r}")
+    else:
+        if exact_s != "0":
+            _record_capped_err(errs, f"DS-10 row#{row_no}: MatchType={mtype} requires TradingPatternExactMatch=0")
+        if cid != "":
+            _record_capped_err(errs, f"DS-10 row#{row_no}: non-exact MatchType={mtype} MUST leave CandidateID empty, got {cid!r}")
+        if ncid and not ncid.startswith("CAND_"):
+            _record_capped_err(errs, f"DS-10 row#{row_no}: invalid NearestCandidateID={ncid!r}")
+
+    if wex_s not in ("0", "1") or acc_s not in ("0", "1") or wex_s != acc_s:
+        _record_capped_err(errs, f"DS-10 row#{row_no}: WasExecuted={wex_s!r} / SignalAccepted={acc_s!r} invalid or inconsistent")
+    elif wex_s == "1":
+        if not sid_s.isdigit() or int(sid_s) <= 0:
+            _record_capped_err(errs, f"DS-10 row#{row_no}: WasExecuted=1 missing positive SetupID={sid_s!r}")
+        if rej != "ACCEPTED":
+            _record_capped_err(errs, f"DS-10 row#{row_no}: WasExecuted=1 requires RejectionReason='ACCEPTED', got {rej!r}")
+    else:
+        if sid_s != "" or pid_s != "":
+            _record_capped_err(errs, f"DS-10 row#{row_no}: WasExecuted=0 fabricated SetupID={sid_s!r}/PositionID={pid_s!r}")
+        if not rej or rej == "ACCEPTED":
+            _record_capped_err(errs, f"DS-10 row#{row_no}: WasExecuted=0 requires non-ACCEPTED RejectionReason, got {rej!r}")
+
+    p1t = row[col_idx["P1Time"]].strip()
+    p2t = row[col_idx["P2Time"]].strip()
+    p3t = row[col_idx["P3Time"]].strip()
+    conft = row[col_idx["ConfirmationTime"]].strip()
+    conf_av = row[col_idx["ConfirmationAvailableTime"]].strip()
+    det_ev = row[col_idx["DetectorEvaluationTime"]].strip()
+    sigts = row[col_idx["SignalTimestamp"]].strip()
+    exect = row[col_idx["ExecutionFillTime"]].strip()
+    if not (p1t and p2t and p3t and p1t < p2t < p3t):
+        _record_capped_err(errs, f"DS-10 row#{row_no}: invalid pivot ordering P1({p1t}) < P2({p2t}) < P3({p3t})")
+    if conft and p3t and p3t > conft:
+        _record_capped_err(errs, f"DS-10 row#{row_no}: causality P3Time({p3t}) > ConfirmationTime({conft})")
+    if conft and conf_av and conf_av <= conft:
+        _record_capped_err(errs, f"DS-10 row#{row_no}: causality ConfirmationAvailableTime({conf_av}) <= ConfirmationTime({conft})")
+    if conf_av and det_ev and conf_av > det_ev:
+        _record_capped_err(errs, f"DS-10 row#{row_no}: causality ConfirmationAvailableTime({conf_av}) > DetectorEvaluationTime({det_ev})")
+    if conf_av and sigts and sigts < conf_av:
+        _record_capped_err(errs, f"DS-10 row#{row_no}: causality SignalTimestamp({sigts}) < ConfirmationAvailableTime({conf_av})")
+    if wex_s == "1":
+        if not exect:
+            _record_capped_err(errs, f"DS-10 row#{row_no}: WasExecuted=1 missing ExecutionFillTime")
+        elif sigts and exect < sigts:
+            _record_capped_err(errs, f"DS-10 row#{row_no}: causality ExecutionFillTime({exect}) < SignalTimestamp({sigts})")
+    else:
+        if exect != "":
+            _record_capped_err(errs, f"DS-10 row#{row_no}: WasExecuted=0 fabricated ExecutionFillTime={exect!r}")
+
+
 def _validate_rx_labels_v3_row(
     row: List[str],
     col_idx: Dict[str, int],
@@ -804,6 +1080,7 @@ def _validate_rx_labels_v3_row(
     stats: StreamedCSVStats,
     is_v3_1: bool = False,
     is_v3_2: bool = False,
+    is_v3_3: bool = False,
 ) -> None:
     errs = stats.rx_quality_errors
     is_fin = row[col_idx["IsFinalized"]].strip() == "1"
@@ -916,6 +1193,132 @@ def _validate_rx_labels_v3_row(
                     f"RX_Labels row#{row_no}: legacy HitEMA200/EMA200Time/EMA200TouchPrice must mirror HitEMA200DynamicTarget fields",
                 )
 
+        if is_v3_3:
+            # Phase 2.3.3: Three independent First-Touch definitions per TP1..TP5 + active/broker/EMA200 separation
+            try:
+                mstep_v = int(row[col_idx["MaxStep"]].strip())
+            except ValueError:
+                mstep_v = 0
+            tpat_lbl = row[col_idx["TradingPatternID"]].strip()
+            mtype_lbl = row[col_idx["MatchType"]].strip()
+            cid_lbl = row[col_idx["CandidateID"]].strip()
+            if not tpat_lbl.startswith("TPAT_"):
+                _record_capped_err(errs, f"RX_Labels row#{row_no}: invalid TradingPatternID={tpat_lbl!r}")
+            if mtype_lbl not in VALID_MATCH_TYPES_V3_3:
+                _record_capped_err(errs, f"RX_Labels row#{row_no}: invalid MatchType={mtype_lbl!r}")
+            elif mtype_lbl == "EXACT" and not cid_lbl.startswith("CAND_"):
+                _record_capped_err(errs, f"RX_Labels row#{row_no}: MatchType=EXACT requires valid CandidateID")
+            elif mtype_lbl != "EXACT" and cid_lbl != "":
+                _record_capped_err(errs, f"RX_Labels row#{row_no}: non-exact MatchType={mtype_lbl} MUST leave CandidateID empty, got {cid_lbl!r}")
+
+            for k in range(1, 6):
+                p = f"TP{k}"
+                beyond_s = row[col_idx[f"{p}_AlreadyBeyondTargetAtEntry"]].strip()
+                if beyond_s not in ("0", "1", "UNKNOWN"):
+                    _record_capped_err(errs, f"RX_Labels row#{row_no}: {p}_AlreadyBeyondTargetAtEntry={beyond_s!r} invalid")
+                fc_hit = row[col_idx[f"{p}_FirstDirectionalCrossAfterEntry"]].strip()
+                fc_t = row[col_idx[f"{p}_FirstCrossTime"]].strip()
+                fc_p = row[col_idx[f"{p}_FirstCrossPrice"]].strip()
+                fc_ty = row[col_idx[f"{p}_FirstCrossType"]].strip()
+                if fc_hit not in ("0", "1"):
+                    _record_capped_err(errs, f"RX_Labels row#{row_no}: {p}_FirstDirectionalCrossAfterEntry={fc_hit!r} invalid")
+                elif fc_hit == "1":
+                    if not fc_t or (step1_t and fc_t < step1_t):
+                        _record_capped_err(errs, f"RX_Labels row#{row_no}: {p}_FirstCrossTime({fc_t}) invalid or < Step1FillTime({step1_t})")
+                    try:
+                        pv = float(fc_p)
+                        if not math.isfinite(pv) or pv <= 0.0:
+                            raise ValueError("non-pos")
+                    except ValueError:
+                        _record_capped_err(errs, f"RX_Labels row#{row_no}: {p}_FirstCrossPrice={fc_p!r} invalid")
+                    if fc_ty not in ("NORMAL_CROSS", "GAP_CROSS", "BROKER_TP_DEAL_CROSS"):
+                        _record_capped_err(errs, f"RX_Labels row#{row_no}: {p}_FirstCrossType={fc_ty!r} invalid for hit=1")
+                else:
+                    if fc_t != "" or fc_p != "":
+                        _record_capped_err(errs, f"RX_Labels row#{row_no}: {p}_FirstDirectionalCrossAfterEntry=0 but FirstCrossTime/Price non-empty")
+                    if fc_ty != "NOT_APPLICABLE":
+                        _record_capped_err(errs, f"RX_Labels row#{row_no}: {p}_FirstDirectionalCrossAfterEntry=0 requires FirstCrossType='NOT_APPLICABLE', got {fc_ty!r}")
+
+                pa_hit = row[col_idx[f"{p}_FirstTouchAfterStepActivation"]].strip()
+                pa_t = row[col_idx[f"{p}_PostActTouchTime"]].strip()
+                pa_p = row[col_idx[f"{p}_PostActTouchPrice"]].strip()
+                pa_ty = row[col_idx[f"{p}_PostActTouchType"]].strip()
+                # Must strictly mirror legacy HitTP{k} / TP{k}Time / TP{k}TouchPrice
+                if (
+                    pa_hit != row[col_idx[f"Hit{p}"]].strip()
+                    or pa_t != row[col_idx[f"{p}Time"]].strip()
+                    or pa_p != row[col_idx[f"{p}TouchPrice"]].strip()
+                ):
+                    _record_capped_err(errs, f"RX_Labels row#{row_no}: {p}_FirstTouchAfterStepActivation fields must mirror Hit{p}/{p}Time/{p}TouchPrice")
+                if pa_hit not in ("0", "1"):
+                    _record_capped_err(errs, f"RX_Labels row#{row_no}: {p}_FirstTouchAfterStepActivation={pa_hit!r} invalid")
+                elif pa_hit == "1":
+                    if k >= 2:
+                        if mstep_v < k or row[col_idx[f"ReachedStep{k}"]].strip() != "1":
+                            _record_capped_err(errs, f"RX_Labels row#{row_no}: unactivated Step{k} (MaxStep={mstep_v}) cannot have {p}_FirstTouchAfterStepActivation=1")
+                        sk_t = row[col_idx[f"Step{k}Time"]].strip()
+                        if not sk_t or not pa_t or pa_t < sk_t:
+                            _record_capped_err(errs, f"RX_Labels row#{row_no}: {p}_PostActTouchTime({pa_t}) < Step{k}Time({sk_t})")
+                    else:
+                        if not pa_t or (step1_t and pa_t < step1_t):
+                            _record_capped_err(errs, f"RX_Labels row#{row_no}: TP1_PostActTouchTime({pa_t}) < Step1FillTime({step1_t})")
+                    if pa_ty not in ("NORMAL_CROSS", "GAP_CROSS", "BROKER_TP_DEAL_CROSS", "ALREADY_BEYOND_AT_STEP_ACTIVATION"):
+                        _record_capped_err(errs, f"RX_Labels row#{row_no}: {p}_PostActTouchType={pa_ty!r} invalid for hit=1")
+                else:
+                    if pa_t != "" or pa_p != "":
+                        _record_capped_err(errs, f"RX_Labels row#{row_no}: {p}_FirstTouchAfterStepActivation=0 but PostActTouchTime/Price non-empty")
+                    if pa_ty != "NOT_APPLICABLE":
+                        _record_capped_err(errs, f"RX_Labels row#{row_no}: {p}_FirstTouchAfterStepActivation=0 requires PostActTouchType='NOT_APPLICABLE', got {pa_ty!r}")
+
+            latt = row[col_idx["LastActiveTargetType"]].strip()
+            if latt not in VALID_ACTIVE_TARGET_TYPES_V3_3:
+                _record_capped_err(errs, f"RX_Labels row#{row_no}: LastActiveTargetType={latt!r} invalid")
+            try:
+                atcc = int(row[col_idx["ActiveTargetChangedCount"]].strip())
+                if atcc < 0:
+                    raise ValueError("neg")
+            except ValueError:
+                _record_capped_err(errs, f"RX_Labels row#{row_no}: invalid ActiveTargetChangedCount")
+
+            btp_f = row[col_idx["BrokerTPExecutionFlag"]].strip()
+            btp_t = row[col_idx["BrokerTPExecutionTime"]].strip()
+            btp_p = row[col_idx["BrokerTPExecutionPrice"]].strip()
+            btp_ty = row[col_idx["BrokerTPExecutionTargetType"]].strip()
+            if btp_f not in ("0", "1"):
+                _record_capped_err(errs, f"RX_Labels row#{row_no}: BrokerTPExecutionFlag={btp_f!r} invalid")
+            elif btp_f == "1":
+                if not btp_t or (step1_t and btp_t < step1_t):
+                    _record_capped_err(errs, f"RX_Labels row#{row_no}: BrokerTPExecutionTime({btp_t}) invalid or < Step1FillTime({step1_t})")
+                try:
+                    pv = float(btp_p)
+                    if not math.isfinite(pv) or pv <= 0.0:
+                        raise ValueError("non-pos")
+                except ValueError:
+                    _record_capped_err(errs, f"RX_Labels row#{row_no}: BrokerTPExecutionPrice={btp_p!r} invalid")
+                if btp_ty not in (VALID_BROKER_TP_TARGET_TYPES_V3_3 - {"NOT_APPLICABLE"}):
+                    _record_capped_err(errs, f"RX_Labels row#{row_no}: BrokerTPExecutionTargetType={btp_ty!r} invalid for flag=1")
+            else:
+                if btp_t != "" or btp_p != "":
+                    _record_capped_err(errs, f"RX_Labels row#{row_no}: BrokerTPExecutionFlag=0 but Time/Price non-empty")
+                if btp_ty != "NOT_APPLICABLE":
+                    _record_capped_err(errs, f"RX_Labels row#{row_no}: BrokerTPExecutionFlag=0 requires BrokerTPExecutionTargetType='NOT_APPLICABLE', got {btp_ty!r}")
+
+            ema_bey = row[col_idx["EMA200AtEntry_AlreadyBeyondAtEntry"]].strip()
+            ema_ect = row[col_idx["EMA200AtEntry_CrossType"]].strip()
+            ema_dct = row[col_idx["EMA200Dynamic_CrossType"]].strip()
+            if ema_bey not in ("0", "1", "UNKNOWN"):
+                _record_capped_err(errs, f"RX_Labels row#{row_no}: EMA200AtEntry_AlreadyBeyondAtEntry={ema_bey!r} invalid")
+            if ema_bey == "1" and row[col_idx["HitEMA200AtEntry"]].strip() == "1":
+                _record_capped_err(errs, f"RX_Labels row#{row_no}: EMA200AtEntry_AlreadyBeyondAtEntry=1 forbids HitEMA200AtEntry=1")
+            if ema_ect not in VALID_CROSS_TYPES_V3_3:
+                _record_capped_err(errs, f"RX_Labels row#{row_no}: EMA200AtEntry_CrossType={ema_ect!r} invalid")
+            if row[col_idx["HitEMA200AtEntry"]].strip() == "0" and ema_ect != "NOT_APPLICABLE":
+                _record_capped_err(errs, f"RX_Labels row#{row_no}: HitEMA200AtEntry=0 requires EMA200AtEntry_CrossType='NOT_APPLICABLE'")
+            if ema_dct not in VALID_CROSS_TYPES_V3_3:
+                _record_capped_err(errs, f"RX_Labels row#{row_no}: EMA200Dynamic_CrossType={ema_dct!r} invalid")
+            if row[col_idx["HitEMA200DynamicTarget"]].strip() == "0" and ema_dct != "NOT_APPLICABLE":
+                _record_capped_err(errs, f"RX_Labels row#{row_no}: HitEMA200DynamicTarget=0 requires EMA200Dynamic_CrossType='NOT_APPLICABLE'")
+
         if is_fin and not is_cens:
             if fev == "TP" and is_ext:
                 _record_capped_err(errs, f"RX_Labels row#{row_no}: broker TP close misclassified as IsExternalClose=1")
@@ -992,6 +1395,7 @@ def stream_validate_csv(
     is_phase_2_3: bool = False,
     is_phase_2_3_1: bool = False,
     is_phase_2_3_2: bool = False,
+    is_phase_2_3_3: bool = False,
 ) -> StreamedCSVStats:
     stats = StreamedCSVStats(dataset_id=dataset_id, filename=path.name)
     stats.file_size_bytes = path.stat().st_size
@@ -1213,7 +1617,9 @@ def stream_validate_csv(
                 if has_div_v3_1_cols:
                     _validate_div_candidate_v3_1_row(row, col_idx, data_line_no, stats)
                 if has_me_v3_cols:
-                    _validate_market_edge_v3_row(row, col_idx, data_line_no, stats, is_v3_1=is_phase_2_3_1, is_v3_2=is_phase_2_3_2)
+                    _validate_market_edge_v3_row(row, col_idx, data_line_no, stats, is_v3_1=is_phase_2_3_1, is_v3_2=is_phase_2_3_2, is_v3_3=is_phase_2_3_3)
+                if is_phase_2_3_3 and dataset_id == "DS-10" and "TradingPatternID" in col_idx:
+                    _validate_trading_div_signal_row(row, col_idx, data_line_no, stats)
                 if has_rx_feat_v3_1_cols:
                     for tp_col in ("TP4", "TP5"):
                         v_s = row[col_idx[tp_col]].strip()
@@ -1224,45 +1630,92 @@ def stream_validate_csv(
                         except ValueError:
                             _record_capped_err(stats.rx_quality_errors, f"RX_Features row#{data_line_no}: invalid {tp_col}={v_s!r}")
                 if has_rx_lbl_v3_cols:
-                    _validate_rx_labels_v3_row(row, col_idx, data_line_no, stats, is_v3_1=is_phase_2_3_1, is_v3_2=is_phase_2_3_2)
+                    _validate_rx_labels_v3_row(row, col_idx, data_line_no, stats, is_v3_1=is_phase_2_3_1, is_v3_2=is_phase_2_3_2, is_v3_3=is_phase_2_3_3)
                 if has_rx_evt_v3_cols:
                     _validate_rx_events_v3_row(row, col_idx, data_line_no, stats, is_v3_1=is_phase_2_3_1, is_v3_2=is_phase_2_3_2)
 
                 if conn is None:
                     continue
 
+                def _g(cname: str) -> str:
+                    i = col_idx.get(cname)
+                    return row[i].strip() if i is not None and i < len(row) else ""
+
+                def _gf(cname: str) -> float:
+                    s = _g(cname)
+                    if not s:
+                        return 0.0
+                    try:
+                        v = float(s)
+                        return v if math.isfinite(v) else 0.0
+                    except ValueError:
+                        return 0.0
+
                 if is_phase_2_3 and dataset_id == "DS-02" and cand_i is not None:
-                    batch.append((row[cand_i],))
+                    batch.append((
+                        row[cand_i], _g("P1Time"), _g("P2Time"), _g("P3Time"),
+                        _g("ConfirmationTime"), _g("Side"), _g("PivotScale"),
+                    ))
                     if len(batch) >= BATCH_SIZE:
                         _flush_unique_batch(
                             conn,
-                            "INSERT INTO div_candidates(candidate_id) VALUES (?)",
+                            "INSERT INTO div_candidates(candidate_id, p1_time, p2_time, p3_time, conf_time, side, pivot_scale) VALUES (?, ?, ?, ?, ?, ?, ?)",
                             batch,
                             stats,
                             "CandidateID",
                         )
                 elif is_phase_2_3 and dataset_id == "DS-03" and cand_i is not None and sig_i is not None:
                     sid_v = row[setup_i] if setup_i is not None else ""
-                    batch.append((row[cand_i], row[sig_i], sid_v))
+                    batch.append((
+                        row[cand_i], row[sig_i], sid_v,
+                        _g("TradingPatternID"), _g("NearestCandidateID"), _g("MatchType"),
+                    ))
                     if len(batch) >= BATCH_SIZE:
                         _flush_ignore_batch(
                             conn,
-                            "INSERT INTO gann_signals(candidate_id, signal_id, setup_id) VALUES (?, ?, ?)",
+                            "INSERT INTO gann_signals(candidate_id, signal_id, setup_id, trading_pattern_id, nearest_candidate_id, match_type) VALUES (?, ?, ?, ?, ?, ?)",
                             batch,
                         )
                 elif is_phase_2_3 and dataset_id == "DS-04" and cand_i is not None:
+                    cid_v = row[cand_i].strip()
+                    tpat_v = _g("TradingPatternID")
+                    rkey = cid_v if cid_v else (f"TPAT:{tpat_v}" if tpat_v else f"ROW:{data_line_no}")
                     sig_v = row[sig_i] if sig_i is not None else ""
                     sid_v = row[setup_i] if setup_i is not None else ""
                     pid_v = row[pos_i] if pos_i is not None else ""
                     wex_v = 1 if (was_exec_i is not None and row[was_exec_i].strip() == "1") else 0
-                    batch.append((row[cand_i], sig_v, sid_v, pid_v, wex_v))
+                    exm_v = 1 if _g("TradingPatternExactMatch") == "1" else 0
+                    batch.append((
+                        rkey, cid_v, sig_v, sid_v, pid_v, wex_v,
+                        tpat_v, _g("RecordSource"), _g("NearestCandidateID"), _g("MatchType"), exm_v,
+                        _g("P1Time"), _g("P2Time"), _g("P3Time"), _g("ConfirmationTime"),
+                        _g("Direction"), _g("PivotScale"),
+                    ))
                     if len(batch) >= BATCH_SIZE:
                         _flush_unique_batch(
                             conn,
-                            "INSERT INTO me_candidates(candidate_id, signal_id, setup_id, position_id, was_executed) VALUES (?, ?, ?, ?, ?)",
+                            "INSERT INTO me_candidates(row_key, candidate_id, signal_id, setup_id, position_id, was_executed, trading_pattern_id, record_source, nearest_candidate_id, match_type, exact_match, p1_time, p2_time, p3_time, conf_time, side, pivot_scale) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                             batch,
                             stats,
-                            "CandidateID",
+                            "CandidateID/TradingPatternID",
+                        )
+                elif is_phase_2_3_3 and dataset_id == "DS-10" and "TradingPatternID" in col_idx:
+                    batch.append((
+                        _g("TradingPatternID"), _g("SignalID"), _g("CandidateID"),
+                        _g("NearestCandidateID"), _g("MatchType"),
+                        1 if _g("TradingPatternExactMatch") == "1" else 0,
+                        _g("SetupID"), _g("PositionID"),
+                        1 if _g("WasExecuted") == "1" else 0,
+                        _g("P1Time"), _g("P2Time"), _g("P3Time"), _g("ConfirmationTime"),
+                        _g("Side"), _g("PivotScale"),
+                    ))
+                    if len(batch) >= BATCH_SIZE:
+                        _flush_unique_batch(
+                            conn,
+                            "INSERT INTO trading_div_signals(trading_pattern_id, signal_id, candidate_id, nearest_candidate_id, match_type, exact_match, setup_id, position_id, was_executed, p1_time, p2_time, p3_time, conf_time, side, pivot_scale) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                            batch,
+                            stats,
+                            "TradingPatternID",
                         )
                 elif dataset_id == "DS-05a" and setup_i is not None:
                     pid = row[pos_i] if pos_i is not None else ""
@@ -1270,11 +1723,16 @@ def stream_validate_csv(
                     sid_str = row[sig_i] if sig_i is not None else ""
                     ce_raw = row[counter_ema200_i].strip().lower() if counter_ema200_i is not None else ""
                     ce_int = 1 if ce_raw in ("1", "true", "yes") else (0 if ce_raw in ("0", "false", "no") else -1)
-                    batch.append((row[setup_i], pid, cid, sid_str, ce_int))
+                    batch.append((
+                        row[setup_i], pid, cid, sid_str, ce_int,
+                        _g("TradingPatternID"), _g("NearestCandidateID"), _g("MatchType"),
+                        _g("Direction"), _g("SignalSource"), _g("P1Time"), _g("P2Time"), _g("P3Time"),
+                        _gf("TP1"), _gf("TP2"), _gf("TP3"), _gf("TP4"), _gf("TP5"),
+                    ))
                     if len(batch) >= BATCH_SIZE:
                         _flush_unique_batch(
                             conn,
-                            "INSERT INTO rx_features(setup_id, position_id, candidate_id, signal_id, counter_ema200) VALUES (?, ?, ?, ?, ?)",
+                            "INSERT INTO rx_features(setup_id, position_id, candidate_id, signal_id, counter_ema200, trading_pattern_id, nearest_candidate_id, match_type, direction, signal_source, p1_time, p2_time, p3_time, tp1, tp2, tp3, tp4, tp5) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                             batch,
                             stats,
                             "SetupID",
@@ -1288,23 +1746,30 @@ def stream_validate_csv(
                     sid_str = row[sig_i] if sig_i is not None else ""
                     he_raw = row[hit_ema200_entry_i].strip().lower() if hit_ema200_entry_i is not None else ""
                     he_int = 1 if he_raw in ("1", "true", "yes") else (0 if he_raw in ("0", "false", "no") else -1)
-                    batch.append((row[setup_i], pid, fev, cens_int, cid, sid_str, he_int))
+                    batch.append((
+                        row[setup_i], pid, fev, cens_int, cid, sid_str, he_int,
+                        _g("TradingPatternID"), _g("NearestCandidateID"), _g("MatchType"),
+                        _gf("TP1_FirstCrossPrice"), _gf("TP2_FirstCrossPrice"), _gf("TP3_FirstCrossPrice"),
+                        _gf("TP4_FirstCrossPrice"), _gf("TP5_FirstCrossPrice"),
+                        _gf("TP1_PostActTouchPrice"), _gf("TP2_PostActTouchPrice"), _gf("TP3_PostActTouchPrice"),
+                        _gf("TP4_PostActTouchPrice"), _gf("TP5_PostActTouchPrice"),
+                    ))
                     if len(batch) >= BATCH_SIZE:
                         _flush_unique_batch(
                             conn,
-                            "INSERT INTO rx_labels(setup_id, position_id, final_event, is_censored, candidate_id, signal_id, hit_ema200_at_entry) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                            "INSERT INTO rx_labels(setup_id, position_id, final_event, is_censored, candidate_id, signal_id, hit_ema200_at_entry, trading_pattern_id, nearest_candidate_id, match_type, tp1_cross_px, tp2_cross_px, tp3_cross_px, tp4_cross_px, tp5_cross_px, tp1_post_px, tp2_post_px, tp3_post_px, tp4_post_px, tp5_post_px) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                             batch,
                             stats,
                             "SetupID",
                         )
                 elif dataset_id == "DS-05c" and setup_i is not None:
-                    batch.append((row[setup_i],))
+                    batch.append((row[setup_i], _g("TradingPatternID")))
                     if len(batch) >= BATCH_SIZE:
-                        _flush_ignore_batch(
-                            conn,
-                            "INSERT OR IGNORE INTO rx_event_setups(setup_id) VALUES (?)",
-                            batch,
-                        )
+                        with conn:
+                            conn.executemany("INSERT OR IGNORE INTO rx_event_setups(setup_id) VALUES (?)", [(b[0],) for b in batch])
+                            if is_phase_2_3_3:
+                                conn.executemany("INSERT INTO rx_event_tpats(setup_id, trading_pattern_id) VALUES (?, ?)", batch)
+                        batch.clear()
                 elif dataset_id == "DS-06" and rec_i is not None and setup_i is not None and step_i is not None:
                     try:
                         st_no = int(row[step_i])
@@ -1314,11 +1779,14 @@ def stream_validate_csv(
                         stats.invalid_steps += 1
                     cid = row[cand_i] if cand_i is not None else ""
                     sid_str = row[sig_i] if sig_i is not None else ""
-                    batch.append((row[rec_i], row[setup_i], st_no, cid, sid_str))
+                    batch.append((
+                        row[rec_i], row[setup_i], st_no, cid, sid_str,
+                        _g("TradingPatternID"), _g("NearestCandidateID"), _g("MatchType"),
+                    ))
                     if len(batch) >= BATCH_SIZE:
                         _flush_unique_batch(
                             conn,
-                            "INSERT INTO pos_open(record_id, setup_id, step_no, candidate_id, signal_id) VALUES (?, ?, ?, ?, ?)",
+                            "INSERT INTO pos_open(record_id, setup_id, step_no, candidate_id, signal_id, trading_pattern_id, nearest_candidate_id, match_type) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                             batch,
                             stats,
                             "RecordID",
@@ -1332,11 +1800,14 @@ def stream_validate_csv(
                         stats.invalid_steps += 1
                     cid = row[cand_i] if cand_i is not None else ""
                     sid_str = row[sig_i] if sig_i is not None else ""
-                    batch.append((row[rec_i], row[setup_i], st_no, cid, sid_str))
+                    batch.append((
+                        row[rec_i], row[setup_i], st_no, cid, sid_str,
+                        _g("TradingPatternID"), _g("NearestCandidateID"), _g("MatchType"),
+                    ))
                     if len(batch) >= BATCH_SIZE:
                         _flush_unique_batch(
                             conn,
-                            "INSERT INTO step_place(record_id, setup_id, step_no, candidate_id, signal_id) VALUES (?, ?, ?, ?, ?)",
+                            "INSERT INTO step_place(record_id, setup_id, step_no, candidate_id, signal_id, trading_pattern_id, nearest_candidate_id, match_type) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                             batch,
                             stats,
                             "RecordID",
@@ -1356,7 +1827,7 @@ def stream_validate_csv(
                 if is_phase_2_3 and dataset_id == "DS-02":
                     _flush_unique_batch(
                         conn,
-                        "INSERT INTO div_candidates(candidate_id) VALUES (?)",
+                        "INSERT INTO div_candidates(candidate_id, p1_time, p2_time, p3_time, conf_time, side, pivot_scale) VALUES (?, ?, ?, ?, ?, ?, ?)",
                         batch,
                         stats,
                         "CandidateID",
@@ -1364,21 +1835,29 @@ def stream_validate_csv(
                 elif is_phase_2_3 and dataset_id == "DS-03":
                     _flush_ignore_batch(
                         conn,
-                        "INSERT INTO gann_signals(candidate_id, signal_id, setup_id) VALUES (?, ?, ?)",
+                        "INSERT INTO gann_signals(candidate_id, signal_id, setup_id, trading_pattern_id, nearest_candidate_id, match_type) VALUES (?, ?, ?, ?, ?, ?)",
                         batch,
                     )
                 elif is_phase_2_3 and dataset_id == "DS-04":
                     _flush_unique_batch(
                         conn,
-                        "INSERT INTO me_candidates(candidate_id, signal_id, setup_id, position_id, was_executed) VALUES (?, ?, ?, ?, ?)",
+                        "INSERT INTO me_candidates(row_key, candidate_id, signal_id, setup_id, position_id, was_executed, trading_pattern_id, record_source, nearest_candidate_id, match_type, exact_match, p1_time, p2_time, p3_time, conf_time, side, pivot_scale) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                         batch,
                         stats,
-                        "CandidateID",
+                        "CandidateID/TradingPatternID",
+                    )
+                elif is_phase_2_3_3 and dataset_id == "DS-10":
+                    _flush_unique_batch(
+                        conn,
+                        "INSERT INTO trading_div_signals(trading_pattern_id, signal_id, candidate_id, nearest_candidate_id, match_type, exact_match, setup_id, position_id, was_executed, p1_time, p2_time, p3_time, conf_time, side, pivot_scale) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        batch,
+                        stats,
+                        "TradingPatternID",
                     )
                 elif dataset_id == "DS-05a":
                     _flush_unique_batch(
                         conn,
-                        "INSERT INTO rx_features(setup_id, position_id, candidate_id, signal_id, counter_ema200) VALUES (?, ?, ?, ?, ?)",
+                        "INSERT INTO rx_features(setup_id, position_id, candidate_id, signal_id, counter_ema200, trading_pattern_id, nearest_candidate_id, match_type, direction, signal_source, p1_time, p2_time, p3_time, tp1, tp2, tp3, tp4, tp5) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                         batch,
                         stats,
                         "SetupID",
@@ -1386,21 +1865,21 @@ def stream_validate_csv(
                 elif dataset_id == "DS-05b":
                     _flush_unique_batch(
                         conn,
-                        "INSERT INTO rx_labels(setup_id, position_id, final_event, is_censored, candidate_id, signal_id, hit_ema200_at_entry) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                        "INSERT INTO rx_labels(setup_id, position_id, final_event, is_censored, candidate_id, signal_id, hit_ema200_at_entry, trading_pattern_id, nearest_candidate_id, match_type, tp1_cross_px, tp2_cross_px, tp3_cross_px, tp4_cross_px, tp5_cross_px, tp1_post_px, tp2_post_px, tp3_post_px, tp4_post_px, tp5_post_px) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                         batch,
                         stats,
                         "SetupID",
                     )
                 elif dataset_id == "DS-05c":
-                    _flush_ignore_batch(
-                        conn,
-                        "INSERT OR IGNORE INTO rx_event_setups(setup_id) VALUES (?)",
-                        batch,
-                    )
+                    with conn:
+                        conn.executemany("INSERT OR IGNORE INTO rx_event_setups(setup_id) VALUES (?)", [(b[0],) for b in batch])
+                        if is_phase_2_3_3:
+                            conn.executemany("INSERT INTO rx_event_tpats(setup_id, trading_pattern_id) VALUES (?, ?)", batch)
+                    batch.clear()
                 elif dataset_id == "DS-06":
                     _flush_unique_batch(
                         conn,
-                        "INSERT INTO pos_open(record_id, setup_id, step_no, candidate_id, signal_id) VALUES (?, ?, ?, ?, ?)",
+                        "INSERT INTO pos_open(record_id, setup_id, step_no, candidate_id, signal_id, trading_pattern_id, nearest_candidate_id, match_type) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                         batch,
                         stats,
                         "RecordID",
@@ -1408,7 +1887,7 @@ def stream_validate_csv(
                 elif dataset_id == "DS-07":
                     _flush_unique_batch(
                         conn,
-                        "INSERT INTO step_place(record_id, setup_id, step_no, candidate_id, signal_id) VALUES (?, ?, ?, ?, ?)",
+                        "INSERT INTO step_place(record_id, setup_id, step_no, candidate_id, signal_id, trading_pattern_id, nearest_candidate_id, match_type) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                         batch,
                         stats,
                         "RecordID",
@@ -1461,6 +1940,11 @@ def stream_validate_csv(
             "RX_LABEL_QUALITY_ERROR",
             f"{dataset_id} ({path.name}): {'; '.join(stats.rx_quality_errors[:5])}",
         )
+    if stats.tds_errors:
+        res.fail(
+            "TRADING_DIV_SIGNALS_ERROR",
+            f"{dataset_id} ({path.name}): {'; '.join(stats.tds_errors[:5])}",
+        )
     if dataset_id == "DS-09" and has_perf_cols:
         validate_perf_audit_stats(stats, res, perf_profile=perf_profile)
     return stats
@@ -1489,6 +1973,8 @@ def derive_mandatory_datasets(
 
     if is_tester:
         mandatory.add("DS-09")
+        if schema_is_phase_2_3_3(str(manifest.get("contract_phase", ""))):
+            mandatory.add("DS-10")
 
     if inputs.get("inp_enable_market_edge_collector", True) is True:
         mandatory.add("DS-04")
@@ -1650,6 +2136,8 @@ def verify_sqlite_joins(
     has_gann: bool = False,
     has_market_edge: bool = False,
     is_phase_2_3_2: bool = False,
+    is_phase_2_3_3: bool = False,
+    has_trading_div_signals: bool = False,
 ) -> Dict[str, Any]:
     cur = conn.cursor()
 
@@ -1794,11 +2282,18 @@ def verify_sqlite_joins(
             if div_cnt > 0 and me_cnt == 0:
                 res.fail("MARKET_EDGE_ZERO_ROWS", f"DivergenceCandidates has {div_cnt} rows but MarketEdge has 0 rows")
             div_not_in_me = cur.execute(
-                "SELECT COUNT(*) FROM div_candidates d LEFT JOIN me_candidates m ON d.candidate_id = m.candidate_id WHERE m.candidate_id IS NULL"
+                "SELECT COUNT(*) FROM div_candidates d LEFT JOIN me_candidates m ON d.candidate_id = m.candidate_id AND m.candidate_id != '' WHERE m.candidate_id IS NULL"
             ).fetchone()[0]
-            me_not_in_div = cur.execute(
-                "SELECT COUNT(*) FROM me_candidates m LEFT JOIN div_candidates d ON m.candidate_id = d.candidate_id WHERE d.candidate_id IS NULL"
-            ).fetchone()[0]
+            if is_phase_2_3_3:
+                # Phase 2.3.3: all research DS-04 rows (candidate_id != '') must match DS-02 1:1;
+                # TRADING_PATTERN_INDEPENDENT rows intentionally have candidate_id == '' and join DS-10 by TradingPatternID!
+                me_not_in_div = cur.execute(
+                    "SELECT COUNT(*) FROM me_candidates m LEFT JOIN div_candidates d ON m.candidate_id = d.candidate_id WHERE m.candidate_id != '' AND d.candidate_id IS NULL"
+                ).fetchone()[0]
+            else:
+                me_not_in_div = cur.execute(
+                    "SELECT COUNT(*) FROM me_candidates m LEFT JOIN div_candidates d ON m.candidate_id = d.candidate_id WHERE d.candidate_id IS NULL"
+                ).fetchone()[0]
             if div_not_in_me > 0 or me_not_in_div > 0:
                 res.fail(
                     "CANDIDATE_ID_LINKAGE_MISMATCH",
@@ -1806,14 +2301,33 @@ def verify_sqlite_joins(
                 )
 
         if has_market_edge and has_gann and gann_cnt > 0:
-            gann_missing = cur.execute(
-                "SELECT COUNT(*) FROM gann_signals g LEFT JOIN me_candidates m ON g.candidate_id = m.candidate_id WHERE m.candidate_id IS NULL"
-            ).fetchone()[0]
-            if gann_missing > 0:
-                res.fail(
-                    "GANN_CANDIDATE_ID_ORPHAN",
-                    f"{gann_missing} DS-03 GannSignal rows reference a CandidateID absent from DS-04 MarketEdge",
-                )
+            if is_phase_2_3_3:
+                gann_missing_cid = cur.execute(
+                    "SELECT COUNT(*) FROM gann_signals g LEFT JOIN me_candidates m ON g.candidate_id = m.candidate_id AND m.candidate_id != '' WHERE g.candidate_id != '' AND m.candidate_id IS NULL"
+                ).fetchone()[0]
+                if gann_missing_cid > 0:
+                    res.fail(
+                        "GANN_CANDIDATE_ID_ORPHAN",
+                        f"{gann_missing_cid} DS-03 GannSignal rows reference a non-empty CandidateID absent from DS-04 MarketEdge",
+                    )
+                if has_trading_div_signals:
+                    gann_missing_tpat = cur.execute(
+                        "SELECT COUNT(*) FROM gann_signals g LEFT JOIN trading_div_signals t ON g.trading_pattern_id = t.trading_pattern_id WHERE g.trading_pattern_id = '' OR t.trading_pattern_id IS NULL OR g.candidate_id != t.candidate_id OR g.nearest_candidate_id != t.nearest_candidate_id OR g.match_type != t.match_type"
+                    ).fetchone()[0]
+                    if gann_missing_tpat > 0:
+                        res.fail(
+                            "GANN_TRADING_PATTERN_MISMATCH",
+                            f"{gann_missing_tpat} DS-03 GannSignal rows failed TradingPatternID/CandidateID/MatchType join against DS-10",
+                        )
+            else:
+                gann_missing = cur.execute(
+                    "SELECT COUNT(*) FROM gann_signals g LEFT JOIN me_candidates m ON g.candidate_id = m.candidate_id WHERE m.candidate_id IS NULL"
+                ).fetchone()[0]
+                if gann_missing > 0:
+                    res.fail(
+                        "GANN_CANDIDATE_ID_ORPHAN",
+                        f"{gann_missing} DS-03 GannSignal rows reference a CandidateID absent from DS-04 MarketEdge",
+                    )
 
         if has_market_edge and rx_f_cnt > 0:
             me_exec_missing_rx = cur.execute(
@@ -1825,7 +2339,7 @@ def verify_sqlite_joins(
                     f"{me_exec_missing_rx} executed DS-04 rows reference a SetupID absent from RX_Features",
                 )
             rx_missing_me = cur.execute(
-                "SELECT COUNT(*) FROM rx_features f LEFT JOIN me_candidates m ON f.candidate_id = m.candidate_id WHERE f.candidate_id != '' AND (m.candidate_id IS NULL OR m.setup_id != f.setup_id)"
+                "SELECT COUNT(*) FROM rx_features f LEFT JOIN me_candidates m ON f.candidate_id = m.candidate_id AND m.candidate_id != '' WHERE f.candidate_id != '' AND (m.candidate_id IS NULL OR m.setup_id != f.setup_id)"
             ).fetchone()[0]
             if rx_missing_me > 0:
                 res.fail(
@@ -1843,20 +2357,22 @@ def verify_sqlite_joins(
             if has_pos_open:
                 po_cand_mismatch = cur.execute(
                     "SELECT COUNT(*) FROM pos_open p JOIN rx_features f ON p.setup_id = f.setup_id WHERE p.candidate_id != f.candidate_id OR p.signal_id != f.signal_id"
+                    + (" OR p.trading_pattern_id != f.trading_pattern_id OR p.nearest_candidate_id != f.nearest_candidate_id OR p.match_type != f.match_type" if is_phase_2_3_3 else "")
                 ).fetchone()[0]
                 if po_cand_mismatch > 0:
                     res.fail(
                         "POS_OPEN_ID_PROPAGATION_MISMATCH",
-                        f"{po_cand_mismatch} PositionOpenDataset rows have CandidateID/SignalID != RX_Features",
+                        f"{po_cand_mismatch} PositionOpenDataset rows have ID/MatchType propagation mismatch vs RX_Features",
                     )
             if has_step_place:
                 sp_cand_mismatch = cur.execute(
                     "SELECT COUNT(*) FROM step_place s JOIN rx_features f ON s.setup_id = f.setup_id WHERE s.candidate_id != f.candidate_id OR s.signal_id != f.signal_id"
+                    + (" OR s.trading_pattern_id != f.trading_pattern_id OR s.nearest_candidate_id != f.nearest_candidate_id OR s.match_type != f.match_type" if is_phase_2_3_3 else "")
                 ).fetchone()[0]
                 if sp_cand_mismatch > 0:
                     res.fail(
                         "STEP_PLACE_ID_PROPAGATION_MISMATCH",
-                        f"{sp_cand_mismatch} StepPlacementResearch rows have CandidateID/SignalID != RX_Features",
+                        f"{sp_cand_mismatch} StepPlacementResearch rows have ID/MatchType propagation mismatch vs RX_Features",
                     )
             if is_phase_2_3_2:
                 false_ema200_touch = cur.execute(
@@ -1868,12 +2384,226 @@ def verify_sqlite_joins(
                         f"{false_ema200_touch} setups with CounterEMA200=0 (price already on favorable side of EMA200 at entry) falsely reported HitEMA200AtEntry=1",
                     )
 
-        me_join_summary = {
+        # Phase 2.3.3: INDEPENDENT Pivot-Timestamp & Pivot-Scale Verification + Exact Trading Pattern Integrity
+        if is_phase_2_3_3:
+            tds_cnt = cur.execute("SELECT COUNT(*) FROM trading_div_signals").fetchone()[0] if has_trading_div_signals else 0
+            tds_exec_cnt = cur.execute("SELECT COUNT(*) FROM trading_div_signals WHERE was_executed = 1").fetchone()[0] if has_trading_div_signals else 0
+            tds_exact_cnt = cur.execute("SELECT COUNT(*) FROM trading_div_signals WHERE match_type = 'EXACT'").fetchone()[0] if has_trading_div_signals else 0
+            me_indep_cnt = cur.execute("SELECT COUNT(*) FROM me_candidates WHERE record_source = 'TRADING_PATTERN_INDEPENDENT'").fetchone()[0] if has_market_edge else 0
+
+            # 1) Never trust TradingPatternExactMatch — independently verify EVERY CandidateID link against DS-02 pivot timestamps & scale!
+            if has_trading_div_signals and has_div_cands:
+                # 1a) Every DS-10 row with CandidateID != '' OR exact_match == 1 MUST match DS-02 on ALL 6 fields: (P1Time, P2Time, P3Time, ConfirmationTime, Side, PivotScale)
+                bad_exact_tds = cur.execute(
+                    """
+                    SELECT COUNT(*) FROM trading_div_signals t
+                    LEFT JOIN div_candidates d ON t.candidate_id = d.candidate_id
+                    WHERE (t.candidate_id != '' OR t.exact_match = 1)
+                      AND (
+                          d.candidate_id IS NULL
+                          OR t.p1_time != d.p1_time
+                          OR t.p2_time != d.p2_time
+                          OR t.p3_time != d.p3_time
+                          OR t.conf_time != d.conf_time
+                          OR t.side != d.side
+                          OR t.pivot_scale != d.pivot_scale
+                      )
+                    """
+                ).fetchone()[0]
+                if bad_exact_tds > 0:
+                    res.fail(
+                        "EXACT_MATCH_PIVOT_OR_SCALE_MISMATCH",
+                        f"{bad_exact_tds} DS-10 TradingDivergenceSignals rows claimed CandidateID/ExactMatch without matching DS-02 (P1Time, P2Time, P3Time, ConfirmationTime, Side, PivotScale)",
+                    )
+                # 1b) Every DS-10 non-exact row MUST NOT have an identical exact candidate hiding in DS-02!
+                missed_exact_tds = cur.execute(
+                    """
+                    SELECT COUNT(*) FROM trading_div_signals t
+                    JOIN div_candidates d
+                      ON t.conf_time = d.conf_time AND t.side = d.side AND t.pivot_scale = d.pivot_scale
+                     AND t.p1_time = d.p1_time AND t.p2_time = d.p2_time AND t.p3_time = d.p3_time
+                    WHERE t.match_type != 'EXACT'
+                    """
+                ).fetchone()[0]
+                if missed_exact_tds > 0:
+                    res.fail(
+                        "MISSED_EXACT_MATCH_IN_DS02",
+                        f"{missed_exact_tds} DS-10 non-exact rows actually have an exact (P1/P2/P3/Conf/Side/Scale) match in DS-02",
+                    )
+                # 1c) Non-empty NearestCandidateID must exist in DS-02 and NOT be a full exact match
+                bad_nearest = cur.execute(
+                    """
+                    SELECT COUNT(*) FROM trading_div_signals t
+                    LEFT JOIN div_candidates d ON t.nearest_candidate_id = d.candidate_id
+                    WHERE t.nearest_candidate_id != '' AND d.candidate_id IS NULL
+                    """
+                ).fetchone()[0]
+                if bad_nearest > 0:
+                    res.fail(
+                        "NEAREST_CANDIDATE_ID_ORPHAN",
+                        f"{bad_nearest} DS-10 rows reference a NearestCandidateID absent from DS-02",
+                    )
+
+            # 2) Independent verification of DS-04 rows (research exact AND independent trading pattern) against DS-10 & DS-02
+            if has_market_edge and has_trading_div_signals:
+                # 2a) Every DS-10 row MUST have exactly 1 matching row in DS-04 by TradingPatternID with identical geometry & linkage
+                tds_missing_me = cur.execute(
+                    """
+                    SELECT COUNT(*) FROM trading_div_signals t
+                    LEFT JOIN me_candidates m ON t.trading_pattern_id = m.trading_pattern_id
+                    WHERE m.trading_pattern_id IS NULL
+                       OR t.candidate_id != m.candidate_id
+                       OR t.nearest_candidate_id != m.nearest_candidate_id
+                       OR t.match_type != m.match_type
+                       OR t.was_executed != m.was_executed
+                       OR t.setup_id != m.setup_id
+                       OR t.p1_time != m.p1_time
+                       OR t.p2_time != m.p2_time
+                       OR t.p3_time != m.p3_time
+                       OR t.conf_time != m.conf_time
+                       OR t.side != m.side
+                       OR t.pivot_scale != m.pivot_scale
+                    """
+                ).fetchone()[0]
+                if tds_missing_me > 0:
+                    res.fail(
+                        "DS10_MARKET_EDGE_LINKAGE_MISMATCH",
+                        f"{tds_missing_me} DS-10 TradingDivergenceSignals rows missing or mismatched in DS-04 MarketEdge",
+                    )
+                me_extra_tpat = cur.execute(
+                    """
+                    SELECT COUNT(*) FROM me_candidates m
+                    LEFT JOIN trading_div_signals t ON m.trading_pattern_id = t.trading_pattern_id
+                    WHERE m.trading_pattern_id != '' AND t.trading_pattern_id IS NULL
+                    """
+                ).fetchone()[0]
+                if me_extra_tpat > 0:
+                    res.fail(
+                        "MARKET_EDGE_ORPHAN_TRADING_PATTERN_ID",
+                        f"{me_extra_tpat} DS-04 MarketEdge rows carry a TradingPatternID absent from DS-10",
+                    )
+                # Duplicate non-empty TradingPatternID or CandidateID inside DS-04 forbidden
+                dup_me_cid = cur.execute(
+                    "SELECT COUNT(*) FROM (SELECT candidate_id FROM me_candidates WHERE candidate_id != '' GROUP BY candidate_id HAVING COUNT(*) > 1)"
+                ).fetchone()[0]
+                dup_me_tpat = cur.execute(
+                    "SELECT COUNT(*) FROM (SELECT trading_pattern_id FROM me_candidates WHERE trading_pattern_id != '' GROUP BY trading_pattern_id HAVING COUNT(*) > 1)"
+                ).fetchone()[0]
+                if dup_me_cid > 0 or dup_me_tpat > 0:
+                    res.fail(
+                        "MARKET_EDGE_DUPLICATE_ID",
+                        f"DS-04 MarketEdge duplicate non-empty IDs: duplicate_candidate_ids={dup_me_cid}, duplicate_trading_pattern_ids={dup_me_tpat}",
+                    )
+                # Also independently verify DS-04 exact rows against DS-02!
+                if has_div_cands:
+                    bad_me_exact = cur.execute(
+                        """
+                        SELECT COUNT(*) FROM me_candidates m
+                        JOIN div_candidates d ON m.candidate_id = d.candidate_id
+                        WHERE m.candidate_id != ''
+                          AND (
+                              m.p1_time != d.p1_time OR m.p2_time != d.p2_time OR m.p3_time != d.p3_time
+                              OR m.conf_time != d.conf_time OR m.side != d.side OR m.pivot_scale != d.pivot_scale
+                          )
+                        """
+                    ).fetchone()[0]
+                    if bad_me_exact > 0:
+                        res.fail(
+                            "MARKET_EDGE_DS02_GEOMETRY_MISMATCH",
+                            f"{bad_me_exact} DS-04 rows with CandidateID disagree with DS-02 on (P1Time/P2Time/P3Time/ConfirmationTime/Side/PivotScale)",
+                        )
+
+            # 3) RX_Features <-> DS-10 independent pivot/scale/direction & TradingPatternID verification
+            if has_trading_div_signals and rx_f_cnt > 0:
+                if tds_exec_cnt != rx_f_cnt:
+                    res.fail(
+                        "DS10_EXECUTED_VS_RX_COUNT_MISMATCH",
+                        f"DS-10 executed signals ({tds_exec_cnt}) != RX_Features setups ({rx_f_cnt})",
+                    )
+                rx_tds_mismatch = cur.execute(
+                    """
+                    SELECT COUNT(*) FROM rx_features f
+                    LEFT JOIN trading_div_signals t ON f.setup_id = t.setup_id AND t.was_executed = 1
+                    WHERE t.trading_pattern_id IS NULL
+                       OR f.trading_pattern_id != t.trading_pattern_id
+                       OR f.candidate_id != t.candidate_id
+                       OR f.signal_id != t.signal_id
+                       OR f.nearest_candidate_id != t.nearest_candidate_id
+                       OR f.match_type != t.match_type
+                       OR f.p1_time != t.p1_time
+                       OR f.p2_time != t.p2_time
+                       OR f.p3_time != t.p3_time
+                       OR f.direction != t.side
+                       OR (f.signal_source != '' AND f.signal_source != ('DIVERGENCE_TXT_' || t.pivot_scale))
+                    """
+                ).fetchone()[0]
+                if rx_tds_mismatch > 0:
+                    res.fail(
+                        "RX_FEATURES_DS10_GEOMETRY_OR_ID_MISMATCH",
+                        f"{rx_tds_mismatch} RX_Features setups disagree with DS-10 TradingDivergenceSignals on TradingPatternID/CandidateID/P1..P3/Side/Scale",
+                    )
+
+            # 4) RX_Labels & RX_Events TradingPatternID propagation + Directional Touch Price Consistency
+            if rx_f_cnt > 0:
+                lbl_id_mismatch = cur.execute(
+                    """
+                    SELECT COUNT(*) FROM rx_features f JOIN rx_labels l ON f.setup_id = l.setup_id
+                    WHERE f.trading_pattern_id != l.trading_pattern_id
+                       OR f.candidate_id != l.candidate_id
+                       OR f.nearest_candidate_id != l.nearest_candidate_id
+                       OR f.match_type != l.match_type
+                    """
+                ).fetchone()[0]
+                if lbl_id_mismatch > 0:
+                    res.fail(
+                        "RX_LABELS_ID_PROPAGATION_MISMATCH",
+                        f"{lbl_id_mismatch} RX_Labels rows disagree with RX_Features on TradingPatternID/CandidateID/MatchType",
+                    )
+                evt_tpat_mismatch = cur.execute(
+                    """
+                    SELECT COUNT(*) FROM rx_event_tpats e JOIN rx_features f ON e.setup_id = f.setup_id
+                    WHERE e.trading_pattern_id != f.trading_pattern_id
+                    """
+                ).fetchone()[0]
+                if evt_tpat_mismatch > 0:
+                    res.fail(
+                        "RX_EVENTS_TRADING_PATTERN_MISMATCH",
+                        f"{evt_tpat_mismatch} RX_SetupLifecycleEvents rows disagree with RX_Features TradingPatternID",
+                    )
+                # Directional touch-price sanity against RX_Features TP1..TP5 (BUY uses Bid >= TP, SELL uses Ask <= TP)
+                for k in range(1, 6):
+                    bad_dir = cur.execute(
+                        f"""
+                        SELECT COUNT(*) FROM rx_features f JOIN rx_labels l ON f.setup_id = l.setup_id
+                        WHERE f.tp{k} > 0.0 AND (
+                            (l.tp{k}_cross_px > 0.0 AND (
+                                (f.direction = 'BUY' AND l.tp{k}_cross_px < f.tp{k} - 1e-4)
+                                OR (f.direction = 'SELL' AND l.tp{k}_cross_px > f.tp{k} + 1e-4)
+                            ))
+                            OR (l.tp{k}_post_px > 0.0 AND (
+                                (f.direction = 'BUY' AND l.tp{k}_post_px < f.tp{k} - 1e-4)
+                                OR (f.direction = 'SELL' AND l.tp{k}_post_px > f.tp{k} + 1e-4)
+                            ))
+                        )
+                        """
+                    ).fetchone()[0]
+                    if bad_dir > 0:
+                        res.fail(
+                            "FIRST_TOUCH_DIRECTIONAL_PRICE_VIOLATION",
+                            f"{bad_dir} setups reported TP{k} FirstCrossPrice/PostActTouchPrice on the wrong side of TP{k} for Direction (BUY>=TP, SELL<=TP)",
+                        )
+
+            me_join_summary["trading_div_signals"] = tds_cnt
+            me_join_summary["trading_div_executed"] = tds_exec_cnt
+            me_join_summary["trading_div_exact_matches"] = tds_exact_cnt
+            me_join_summary["market_edge_independent_trading_rows"] = me_indep_cnt
+
+        me_join_summary.update({
             "div_candidates": div_cnt,
             "market_edge_candidates": me_cnt,
             "market_edge_executed": me_exec_cnt,
             "gann_signal_rows": gann_cnt,
-        }
+        })
 
     out = {
         "rx_features_setups": rx_f_cnt,
@@ -2159,6 +2889,17 @@ def verify_screenshots_folder(
 
 
 def verify_phase_2_1_run(run_dir: Path) -> VerificationResult:
+    with resolve_run_input(run_dir) as (resolved_dir, err):
+        if err or resolved_dir is None:
+            res = VerificationResult(run_dir=str(run_dir), mode="PHASE_2_1_2_STRICT")
+            res.fail("MISSING_RUN_DIR", err or f"Directory does not exist: {run_dir}")
+            return res
+        res = _verify_phase_2_1_run_dir(resolved_dir)
+        res.run_dir = str(run_dir)
+        return res
+
+
+def _verify_phase_2_1_run_dir(run_dir: Path) -> VerificationResult:
     res = VerificationResult(run_dir=str(run_dir), mode="PHASE_2_1_2_STRICT")
     if not run_dir.is_dir():
         res.fail("MISSING_RUN_DIR", f"Directory does not exist: {run_dir}")
@@ -2216,10 +2957,13 @@ def verify_phase_2_1_run(run_dir: Path) -> VerificationResult:
     is_phase_2_3 = schema_is_phase_2_3(contract_phase)
     is_phase_2_3_1 = schema_is_phase_2_3_1(contract_phase)
     is_phase_2_3_2 = schema_is_phase_2_3_2(contract_phase)
+    is_phase_2_3_3 = schema_is_phase_2_3_3(contract_phase)
     is_phase_2_2_plus = (is_phase_2_2 or is_phase_2_3)
     require_v212_entry_flags = (contract_phase == "2.1.2" or is_phase_2_2_plus)
     perf_profile = resolve_perf_audit_profile(contract_phase)
-    if is_phase_2_3_2:
+    if is_phase_2_3_3:
+        res.mode = "PHASE_2_3_3_STRICT"
+    elif is_phase_2_3_2:
         res.mode = "PHASE_2_3_2_STRICT"
     elif is_phase_2_3_1:
         res.mode = "PHASE_2_3_1_STRICT"
@@ -2330,7 +3074,8 @@ def verify_phase_2_1_run(run_dir: Path) -> VerificationResult:
                 res.fail("DUPLICATE_FILENAME", f"Duplicate filename in manifest files: {fn}")
             seen_filenames.add(fn)
 
-    missing_catalog = sorted(set(DATASET_CATALOG.keys()) - set(entries_by_id.keys()))
+    catalog_ids = get_catalog_dataset_ids(contract_phase)
+    missing_catalog = sorted(set(catalog_ids) - set(entries_by_id.keys()))
     if missing_catalog:
         res.fail(
             "MISSING_CATALOG_DATASET_ENTRIES",
@@ -2427,7 +3172,7 @@ def verify_phase_2_1_run(run_dir: Path) -> VerificationResult:
         db_path = Path(tmp_dir) / "contract.sqlite3"
         conn = init_sqlite(db_path)
         try:
-            for ds_id in DATASET_CATALOG:
+            for ds_id in catalog_ids:
                 cat = resolve_dataset_spec(ds_id, contract_phase)
                 if ds_id not in entries_by_id:
                     continue
@@ -2553,6 +3298,7 @@ def verify_phase_2_1_run(run_dir: Path) -> VerificationResult:
                     is_phase_2_3=is_phase_2_3,
                     is_phase_2_3_1=is_phase_2_3_1,
                     is_phase_2_3_2=is_phase_2_3_2,
+                    is_phase_2_3_3=is_phase_2_3_3,
                 )
                 csv_stats[ds_id] = st
 
@@ -2645,13 +3391,19 @@ def verify_phase_2_1_run(run_dir: Path) -> VerificationResult:
                                         f"PERF_AUDIT COUNTER {c_name}={p_cnts[c_name]} != manifest div_stream_metrics.{m_key}={dsm[m_key]}",
                                     )
 
-            # Phase 2.3 / 2.3.1 / 2.3.2: Independent verification of me_stream_metrics & PERF_AUDIT MarketEdge COUNTER reconciliation
+            # Phase 2.3 / 2.3.1 / 2.3.2 / 2.3.3: Independent verification of me_stream_metrics & PERF_AUDIT MarketEdge COUNTER reconciliation
             if is_phase_2_3:
                 msm = manifest.get("me_stream_metrics")
-                exp_msm_keys = ME_STREAM_MANIFEST_KEYS_V3_1 if is_phase_2_3_1 else ME_STREAM_MANIFEST_KEYS
+                exp_msm_keys = (
+                    ME_STREAM_MANIFEST_KEYS_V3_3 if is_phase_2_3_3
+                    else (ME_STREAM_MANIFEST_KEYS_V3_1 if is_phase_2_3_1 else ME_STREAM_MANIFEST_KEYS)
+                )
                 exp_me_sv = (
-                    "V924_MARKET_EDGE_SCHEMA_V3_2" if is_phase_2_3_2
-                    else ("V924_MARKET_EDGE_SCHEMA_V3_1" if is_phase_2_3_1 else "V924_MARKET_EDGE_SCHEMA_V3")
+                    "V924_MARKET_EDGE_SCHEMA_V3_3" if is_phase_2_3_3
+                    else (
+                        "V924_MARKET_EDGE_SCHEMA_V3_2" if is_phase_2_3_2
+                        else ("V924_MARKET_EDGE_SCHEMA_V3_1" if is_phase_2_3_1 else "V924_MARKET_EDGE_SCHEMA_V3")
+                    )
                 )
                 if not isinstance(msm, dict):
                     res.fail("MISSING_ME_STREAM_METRICS", "Phase 2.3+ manifest missing required me_stream_metrics object")
@@ -2686,6 +3438,24 @@ def verify_phase_2_1_run(run_dir: Path) -> VerificationResult:
                             res.fail("ME_STREAM_BUFFERED_MISMATCH", f"me rows_buffered={msm['rows_buffered']} != rows_generated={msm['rows_generated']}")
                         if msm["candidates_registered"] != msm["rows_generated"]:
                             res.fail("ME_STREAM_REGISTERED_MISMATCH", f"candidates_registered={msm['candidates_registered']} != rows_generated={msm['rows_generated']}")
+                        if is_phase_2_3_3:
+                            if msm["research_candidates_registered"] + msm["trading_pattern_independent_rows"] != msm["candidates_registered"]:
+                                res.fail(
+                                    "ME_STREAM_SOURCE_SPLIT_MISMATCH",
+                                    f"research_candidates_registered({msm['research_candidates_registered']})+trading_pattern_independent_rows({msm['trading_pattern_independent_rows']}) != candidates_registered({msm['candidates_registered']})",
+                                )
+                            if "DS-04" in csv_stats:
+                                ds4_st = csv_stats["DS-04"]
+                                if msm["research_candidates_registered"] != ds4_st.me_research_rows:
+                                    res.fail(
+                                        "ME_STREAM_RESEARCH_COUNT_MISMATCH",
+                                        f"me_stream_metrics.research_candidates_registered={msm['research_candidates_registered']} != DS-04 research rows={ds4_st.me_research_rows}",
+                                    )
+                                if msm["trading_pattern_independent_rows"] != ds4_st.me_trading_independent_rows:
+                                    res.fail(
+                                        "ME_STREAM_TRADING_INDEP_COUNT_MISMATCH",
+                                        f"me_stream_metrics.trading_pattern_independent_rows={msm['trading_pattern_independent_rows']} != DS-04 independent rows={ds4_st.me_trading_independent_rows}",
+                                    )
                         if msm["candidates_completed"] + msm["candidates_censored"] != msm["candidates_registered"]:
                             res.fail("ME_STREAM_COMPLETION_SUM_MISMATCH", f"completed({msm['candidates_completed']})+censored({msm['candidates_censored']}) != registered({msm['candidates_registered']})")
                         if msm["candidates_executed"] + msm["candidates_rejected"] != msm["candidates_registered"]:
@@ -2753,6 +3523,8 @@ def verify_phase_2_1_run(run_dir: Path) -> VerificationResult:
                 has_gann=("DS-03" in csv_stats),
                 has_market_edge=("DS-04" in csv_stats),
                 is_phase_2_3_2=is_phase_2_3_2,
+                is_phase_2_3_3=is_phase_2_3_3,
+                has_trading_div_signals=("DS-10" in csv_stats),
             )
 
             res.summary = {
@@ -2773,7 +3545,18 @@ def verify_phase_2_1_run(run_dir: Path) -> VerificationResult:
 
 
 def verify_legacy_run(run_dir: Path) -> VerificationResult:
-    """Backward-compatible streaming + SQLite validator for pre-Phase-2.1 folders (e.g. test1/)."""
+    """Backward-compatible streaming + SQLite validator for pre-Phase-2.1 folders or .zip archives."""
+    with resolve_run_input(run_dir) as (resolved_dir, err):
+        if err or resolved_dir is None:
+            res = VerificationResult(run_dir=str(run_dir), mode="LEGACY_PRE_PHASE_2_1")
+            res.fail("MISSING_RUN_DIR", err or f"Directory does not exist: {run_dir}")
+            return res
+        res = _verify_legacy_run_dir(resolved_dir)
+        res.run_dir = str(run_dir)
+        return res
+
+
+def _verify_legacy_run_dir(run_dir: Path) -> VerificationResult:
     res = VerificationResult(run_dir=str(run_dir), mode="LEGACY_PRE_PHASE_2_1")
     if not run_dir.is_dir():
         res.fail("MISSING_RUN_DIR", f"Directory does not exist: {run_dir}")

@@ -1,7 +1,7 @@
-# FAM v9.243 — Cross-Dataset Deterministic ID Linkage & Honest Comparison Specification (`Phase 2.3.2`)
+# FAM v9.243 — Cross-Dataset Deterministic ID Linkage & Honest Comparison Specification (`Phase 2.3.3`)
 
-**Contract Phase:** `2.3.2` (`FAM_CONTRACT_PHASE = "2.3.2"`)  
-**Verifier Mode:** `PHASE_2_3_2_STRICT` (backward-compatible with `PHASE_2_3_1_STRICT`, `PHASE_2_3_STRICT`, `PHASE_2_2_STRICT`, and `PHASE_2_1_2_STRICT`)
+**Contract Phase:** `2.3.3` (`FAM_CONTRACT_PHASE = "2.3.3"`)  
+**Verifier Mode:** `PHASE_2_3_3_STRICT` (backward-compatible with `PHASE_2_3_2_STRICT`, `PHASE_2_3_1_STRICT`, `PHASE_2_3_STRICT`, `PHASE_2_2_STRICT`, and `PHASE_2_1_2_STRICT`; accepts both run folders and byte-preserving `.zip` archives!)
 
 ---
 
@@ -9,28 +9,31 @@
 
 | Key | Format | Deterministic Components | Strict Non-Fabrication Rule |
 |---|---|---|---|
-| **`CandidateID`** | `CAND_<SYM>_<TF>_<ConfirmTS>_<SIDE>_<TYPE>_<SCALE>_<P1TS>_<P2TS>_<P3TS>` | Symbol, M1 TF, closed-bar confirmation TS, BUY/SELL, REG/HID, MJ/MM/MN/SM, P1/P2/P3 TS | **NEVER empty** on `DS-02` (`DivergenceCandidates`) or `DS-04` (`MarketEdge`). Proven **19,269 / 19,269 (100.000%) unique** on real MT5 XAUUSD M1 backtest data. |
-| **`SignalID`** | `SIG_<SYM>_<TF>_<SigTS>_<BUY\|SELL>_<P1TS>_<P2TS>_<P3TS>` | Symbol, TF, signal TS, BUY/SELL, P1/P2/P3 TS | Populated **ONLY** when a divergence candidate passes strategy selection to become a formal trade signal (`DS-03` `GannSignal` and its downstream setup/positions). **Strictly `""`** on non-signal candidates in `DS-04`. |
+| **`CandidateID`** | `CAND_<SYM>_<TF>_<ConfirmTS>_<SIDE>_<TYPE>_<SCALE>_<P1TS>_<P2TS>_<P3TS>` | Symbol, M1 TF, closed-bar confirmation TS, BUY/SELL, REG/HID, MJ/MM/MN/SM, P1/P2/P3 TS | **NEVER empty** on `DS-02` (`DivergenceCandidates`) or research rows in `DS-04`. On trading signals (`DS-10`, `DS-03`, `DS-05a/b/c`, `DS-06`, `DS-07`, and `TRADING_PATTERN_INDEPENDENT` rows in `DS-04`), populated **STRICTLY ONLY** when an exact `(P1Time, P2Time, P3Time, ConfirmationTime, Side, PivotScale)` match exists in `DS-02` (`MatchType="EXACT"`); **STRICTLY `""`** otherwise! |
+| **`TradingPatternID`** *(NEW in V3.3)* | `TPAT_<SYM>_<TF>_<ConfirmTS>_<SIDE>_<TYPE>_<SCALE>_<P1TS>_<P2TS>_<P3TS>` | Symbol, TF, confirmation TS, BUY/SELL, REG/HID, scale, trading engine's own P1/P2/P3 TS | **Primary key of `DS-10 TradingDivergenceSignals`** (100% of trading signals — executed + rejected). Propagated across `DS-03`, `DS-04`, `DS-05a`, `DS-05b`, `DS-05c`, `DS-06`, `DS-07`. Unmatched trading patterns receive their own `TRADING_PATTERN_INDEPENDENT` row in `DS-04` keyed by `TradingPatternID`! |
+| **`NearestCandidateID` & `MatchType`** *(NEW in V3.3)* | Diagnostic `CAND_...` (or `""`) + explicit taxonomy | Non-exact nearest candidate reference + mismatch reason | Strictly `NearestCandidateID == ""` when `MatchType == "EXACT"`. When non-exact, `MatchType ∈ {SAME_BAR_SAME_SIDE_SAME_SCALE_DIFF_PIVOTS, SAME_BAR_SAME_SIDE_DIFF_PIVOTS, SAME_PIVOTS_DIFF_SCALE, NO_RESEARCH_CANDIDATE_ON_BAR}` preserves full diagnostic visibility without ever poisoning `CandidateID`! |
+| **`SignalID`** | `SIG_<SYM>_<TF>_<SigTS>_<BUY\|SELL>_<P1TS>_<P2TS>_<P3TS>` | Symbol, TF, signal TS, BUY/SELL, P1/P2/P3 TS | Populated **ONLY** when a trading pattern enters the strategy signal pipeline (`DS-10`, `DS-03`, downstream setup/positions). **Strictly `""`** on pure research candidates in `DS-04`. |
 | **`SetupID`** | Positive integer string assigned by `CSetupTracker` | Monotonic setup identifier starting at `1` | Populated **ONLY** when a setup is actually opened (`WasExecuted == 1`). **NEVER fabricated** for non-executed candidates (`""` when `WasExecuted == 0`). |
 | **`PositionID`** | Broker position ticket (`POSITION_IDENTIFIER`) | Exact MT5 broker ticket of Step-1 (or leg) position | Populated **ONLY** from real broker order fills. **NEVER fabricated** (`""` when `WasExecuted == 0`). Multi-step setups record each leg's exact `PositionID` on `DS-06`, `DS-07`, and `DS-05c`. |
 
 ---
 
-## 2. Additive-Only Schema Evolution Across All 8 Datasets (`V2 -> V3 -> V3.1 -> V3.2`)
+## 2. Additive-Only Schema Evolution Across All 9 Datasets (`V2 -> V3 -> V3.1 -> V3.2 -> V3.3`)
 
-**Zero existing columns were deleted, renamed, reordered, or altered in meaning.** Every Phase 2.3, 2.3.1, and 2.3.2 column is strictly appended at the tail:
+**Zero existing columns were deleted, renamed, reordered, or altered in meaning.** Every Phase 2.3..2.3.3 column is strictly appended at the tail (`FAM_RunManifest` now lists **18 entries**):
 
-| Dataset ID | Dataset | V2 (`2.2`) | V3 (`2.3`) | V3.1 (`2.3.1`) | V3.2 (`2.3.2`) | Phase 2.3.2 Additive Tail Over V3.1 |
-|---|---|---:|---:|---:|---:|---|
-| `DS-02` | `DivergenceCandidates` | 55 | 56 | 59 | **59** | *(unchanged from V3.1)* |
-| `DS-03` | `GannSignal` | 31 | 34 | 34 | **34** | *(unchanged from V3.1)* |
-| `DS-04` | `MarketEdge` | 303 | 396 | 446 | **447** | **`+1` (col #447):** `ConfirmationAvailableTime` (`ConfirmationTime + PeriodSeconds()`) completing the 6-timestamp causal chain (`P3Time <= ConfirmationTime < ConfirmationAvailableTime <= DetectorEvaluationTime <= SignalTimestamp <= ExecutionFillTime`) |
-| `DS-05a` | `RX_Features` | 463 | 465 | 467 | **467** | *(unchanged from V3.1: includes `EMA200AtEntry`, `CounterEMA200`, `TP1..TP5`)* |
-| `DS-05b` | `RX_Labels` | 33 | 35 | 48 | **56** | **`+8` (cols #49..56):** `HitEMA200AtEntry`, `EMA200AtEntryTouchTime`, `EMA200AtEntryTouchPrice`, `EMA200AtEntryTouchSource`, `HitEMA200DynamicTarget`, `EMA200DynamicTouchTime`, `EMA200DynamicTouchPrice`, `EMA200DynamicTouchSource` *(legacy `HitEMA200`/`EMA200Time`/`EMA200TouchPrice` strictly mirrors `HitEMA200DynamicTarget` — zero conflation with `AtEntry`!)* |
-| `DS-05c` | `RX_SetupLifecycleEvents` | 8 | 11 | 11 | **11** | *(same 11 cols; replaces ambiguous `EMA200_TOUCH` with distinct `EMA200_ENTRY_TOUCH` and `EMA200_DYNAMIC_TOUCH` lifecycle events)* |
-| `DS-06` | `PositionOpenDataset` | 483 | 485 | 485 | **485** | *(unchanged from V3.1)* |
-| `DS-07` | `StepPlacementResearch` | 76 | 79 | 79 | **79** | *(unchanged from V3.1)* |
-| `DS-09` | `PERF_AUDIT` | 41 rows | 68 rows | 76 rows | **76 rows** | *(45 `FUNCTION` + 6 `OP` + 25 `COUNTER` = 76 rows)* |
+| Dataset ID | Dataset | V2 (`2.2`) | V3 (`2.3`) | V3.1 (`2.3.1`) | V3.2 (`2.3.2`) | V3.3 (`2.3.3`) | Phase 2.3.3 Additive Tail Over V3.2 |
+|---|---|---:|---:|---:|---:|---:|---|
+| `DS-02` | `DivergenceCandidates` | 55 | 56 | 59 | 59 | **59** | *(unchanged from V3.2)* |
+| `DS-03` | `GannSignal` | 31 | 34 | 34 | 34 | **37** | **`+3`:** `TradingPatternID`, `NearestCandidateID`, `MatchType` *(exact-only `CandidateID`)* |
+| `DS-04` | `MarketEdge` | 303 | 396 | 446 | 447 | **451** | **`+4`:** `TradingPatternID`, `RecordSource`, `NearestCandidateID`, `MatchType` *(supports `TRADING_PATTERN_INDEPENDENT` rows with `CandidateID=""`)* |
+| `DS-05a` | `RX_Features` | 463 | 465 | 467 | 467 | **470** | **`+3`:** `TradingPatternID`, `NearestCandidateID`, `MatchType` |
+| `DS-05b` | `RX_Labels` | 33 | 35 | 48 | 56 | **114** | **`+58`:** `TradingPatternID`, `NearestCandidateID`, `MatchType` (`+3`) + 3-Definition First-Touch for `TP1..TP5` (`+45`) + `LastActiveTarget*` & `BrokerTPExecution*` (`+7`) + `EMA200*` cross metadata (`+3`) |
+| `DS-05c` | `RX_SetupLifecycleEvents` | 8 | 11 | 11 | 11 | **12** | **`+1`:** `TradingPatternID` |
+| `DS-06` | `PositionOpenDataset` | 483 | 485 | 485 | 485 | **488** | **`+3`:** `TradingPatternID`, `NearestCandidateID`, `MatchType` |
+| `DS-07` | `StepPlacementResearch` | 76 | 79 | 79 | 79 | **82** | **`+3`:** `TradingPatternID`, `NearestCandidateID`, `MatchType` |
+| `DS-09` | `PERF_AUDIT` | 41 rows | 68 rows | 76 rows | 76 rows | **76 rows** | *(45 `FUNCTION` + 6 `OP` + 25 `COUNTER` = 76 rows)* |
+| **`DS-10`** | **`TradingDivergenceSignals`** *(NEW)* | — | — | — | — | **54** | **NEW mandatory dataset** logging 100% of trading-engine divergence signals (executed + rejected) with exact pivot/RSI/slope/match metadata |
 
 *(Datasets `DS-06b`, `DS-06c`, `DS-06d`, `DS-06e`, `DS-06f`, `DS-08` remain 100% unchanged.)*
 

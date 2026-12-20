@@ -1,4 +1,4 @@
-"""Ground-truth FAM v9.243 (7adff72) Dataset Contract Schema (Versioned: Phase 2.1.2, Phase 2.2, Phase 2.3, Phase 2.3.1, Phase 2.3.2).
+"""Ground-truth FAM v9.243 (7adff72) Dataset Contract Schema (Versioned: Phase 2.1.2, Phase 2.2, Phase 2.3, Phase 2.3.1, Phase 2.3.2, Phase 2.3.3).
 
 Independent schema authority for scripts/verify_dataset_contract.py and
 scripts/compare_backtest_runs.py.
@@ -6,9 +6,10 @@ Never blindly trust FAM_RunManifest_<RunID>.json — every mandatory dataset,
 exact 219 EA input names, versioned Profiler contracts (Phase 2.1.2 V1:
 17 FUNCTION + 6 OP; Phase 2.2 V2: 26 FUNCTION + 6 OP + 9 COUNTER;
 Phase 2.3 V3: 37 FUNCTION + 6 OP + 25 COUNTER;
-Phase 2.3.1/2.3.2 V3_1: 45 FUNCTION + 6 OP + 25 COUNTER),
+Phase 2.3.1/2.3.2/2.3.3 V3_1: 45 FUNCTION + 6 OP + 25 COUNTER),
 exact run_completion_status allowlist, CSV dialects, and exact column names +
-column order for all 14 CSV datasets are verified against this independent contract.
+column order for all CSV datasets (14 prior + DS-10 TradingDivergenceSignals in 2.3.3)
+are verified against this independent contract.
 """
 
 SCHEMA_VERSION = "FAM_RUN_MANIFEST_V1"
@@ -207,6 +208,10 @@ ME_STREAM_MANIFEST_KEYS_V3_1 = ME_STREAM_MANIFEST_KEYS + (
     "tick_ohlc_fallback_bars",
     "tick_variable_spread_observed",
 )
+ME_STREAM_MANIFEST_KEYS_V3_3 = ME_STREAM_MANIFEST_KEYS_V3_1 + (
+    "research_candidates_registered",
+    "trading_pattern_independent_rows",
+)
 PERF_AUDIT_HIST_BINS = 18
 
 PERF_AUDIT_PROFILES = {
@@ -257,9 +262,14 @@ PERF_AUDIT_PROFILES = {
 }
 
 
+def is_phase_2_3_3(contract_phase: str) -> bool:
+    p = (contract_phase or "").strip()
+    return p == "2.3.3" or p.startswith("2.3.3.")
+
+
 def is_phase_2_3_2(contract_phase: str) -> bool:
     p = (contract_phase or "").strip()
-    return p == "2.3.2" or p.startswith("2.3.2.")
+    return p == "2.3.2" or p.startswith("2.3.2.") or is_phase_2_3_3(p)
 
 
 def is_phase_2_3_1(contract_phase: str) -> bool:
@@ -270,6 +280,13 @@ def is_phase_2_3_1(contract_phase: str) -> bool:
 def is_phase_2_3(contract_phase: str) -> bool:
     p = (contract_phase or "").strip()
     return p == "2.3" or p.startswith("2.3.")
+
+
+def get_catalog_dataset_ids(contract_phase: str = None) -> tuple:
+    base = tuple(k for k in DATASET_CATALOG.keys() if k != "DS-10")
+    if is_phase_2_3_3(contract_phase):
+        return base + ("DS-10",)
+    return base
 
 
 def resolve_perf_audit_profile(contract_phase: str):
@@ -303,6 +320,7 @@ DATASET_CATALOG = {
     "DS-06f": {"name": "ProfileStats",                    "kind": "csv",  "delimiter": ",", "bom": True,  "excel_sep": True,  "cols": 20,  "runid_col": None,     "runid_mode": None},
     "DS-08":  {"name": "CF_Events",                       "kind": "csv",  "delimiter": ";", "bom": False, "excel_sep": False, "cols": 28,  "runid_col": None,     "runid_mode": None},
     "DS-09":  {"name": "PerformanceAudit",                "kind": "csv",  "delimiter": ",", "bom": False, "excel_sep": False, "cols": 11,  "runid_col": None,     "runid_mode": None},
+    "DS-10":  {"name": "TradingDivergenceSignals",        "kind": "csv",  "delimiter": ";", "bom": False, "excel_sep": False, "cols": 54,  "runid_col": "RunId",  "runid_mode": "exact"},
 }
 
 # Exact 219 EA input declarations from 7adff72 in source order
@@ -703,6 +721,21 @@ CSV_COLUMN_SCHEMAS = {
         "record_type", "name", "calls", "total_us", "avg_us", "max_us",
         "hist_bins_us", "hist_counts", "symbol", "timeframe", "deinit_reason",
     ),
+    "DS-10": (
+        "SchemaVersion", "RunId", "Symbol", "ChartTF",
+        "TradingPatternID", "SignalID", "CandidateID", "NearestCandidateID",
+        "MatchType", "TradingPatternExactMatch", "SetupID", "PositionID",
+        "WasExecuted", "SignalAccepted", "RejectionReason",
+        "ConfirmationTime", "ConfirmationAvailableTime", "DetectorEvaluationTime",
+        "SignalTimestamp", "ExecutionFillTime",
+        "Side", "PatternType", "PivotScale", "LeftBars", "RightBars",
+        "P1Time", "P2Time", "P3Time", "P1RSITime", "P2RSITime", "P3RSITime",
+        "P1Price", "P2Price", "P3Price", "P1RSI", "P2RSI", "P3RSI",
+        "RSILag1", "RSILag2", "RSILag3", "Gap12", "Gap23", "Span",
+        "PriceSpreadATR4", "PriceSpreadATR14", "RSISpread",
+        "PromP1ATR14", "PromP2ATR14", "PromP3ATR14", "MinPromATR14",
+        "GapSymmetry", "PriceSlope12PerBar", "PriceSlope23PerBar", "SignalBarClose",
+    ),
 }
 
 DEFAULT_MTF_LAYOUT = ("M1", "M5", "M15", "M30", "H1", "H4")
@@ -779,6 +812,81 @@ def _build_market_edge_v3_1_extension_cols():
 MARKET_EDGE_V3_EXTENSION_COLS = _build_market_edge_v3_extension_cols()
 MARKET_EDGE_V3_1_EXTENSION_COLS = _build_market_edge_v3_1_extension_cols()
 MARKET_EDGE_V3_2_EXTENSION_COLS = MARKET_EDGE_V3_1_EXTENSION_COLS + ("ConfirmationAvailableTime",)
+MARKET_EDGE_V3_3_EXTENSION_COLS = MARKET_EDGE_V3_2_EXTENSION_COLS + (
+    "TradingPatternID",
+    "RecordSource",
+    "NearestCandidateID",
+    "MatchType",
+)
+
+VALID_MATCH_TYPES_V3_3 = frozenset({
+    "EXACT",
+    "SAME_PIVOTS_DIFF_SCALE",
+    "SAME_BAR_SAME_SIDE_SAME_SCALE_DIFF_PIVOTS",
+    "SAME_BAR_SAME_SIDE_DIFF_PIVOTS",
+    "NO_RESEARCH_CANDIDATE_ON_BAR",
+})
+VALID_RECORD_SOURCES_V3_3 = frozenset({
+    "RESEARCH_CANDIDATE",
+    "RESEARCH_AND_TRADING_EXACT",
+    "TRADING_PATTERN_INDEPENDENT",
+})
+VALID_CROSS_TYPES_V3_3 = frozenset({
+    "NORMAL_CROSS",
+    "GAP_CROSS",
+    "BROKER_TP_DEAL_CROSS",
+    "ALREADY_BEYOND_AT_STEP_ACTIVATION",
+    "BROKER_TP_EXECUTION",
+    "EA_CLOSE_CROSS",
+    "NOT_APPLICABLE",
+    "UNKNOWN",
+})
+VALID_ACTIVE_TARGET_TYPES_V3_3 = frozenset({
+    "LADDER_TP",
+    "EMA200_DYNAMIC",
+    "NET_BE_DYNAMIC",
+    "UNKNOWN",
+})
+VALID_BROKER_TP_TARGET_TYPES_V3_3 = frozenset({
+    "LADDER_TP1", "LADDER_TP2", "LADDER_TP3", "LADDER_TP4", "LADDER_TP5",
+    "EMA200_DYNAMIC",
+    "NET_BE_DYNAMIC",
+    "NOT_APPLICABLE",
+    "UNKNOWN",
+})
+
+
+def _build_rx_labels_v3_3_extra_cols():
+    cols = ["TradingPatternID", "NearestCandidateID", "MatchType"]
+    for k in range(1, 6):
+        p = f"TP{k}"
+        cols.extend([
+            f"{p}_AlreadyBeyondTargetAtEntry",
+            f"{p}_FirstDirectionalCrossAfterEntry",
+            f"{p}_FirstCrossTime",
+            f"{p}_FirstCrossPrice",
+            f"{p}_FirstCrossType",
+            f"{p}_FirstTouchAfterStepActivation",
+            f"{p}_PostActTouchTime",
+            f"{p}_PostActTouchPrice",
+            f"{p}_PostActTouchType",
+        ])
+    cols.extend([
+        "LastActiveTargetType",
+        "LastActiveTargetPrice",
+        "ActiveTargetChangedCount",
+        "BrokerTPExecutionFlag",
+        "BrokerTPExecutionTime",
+        "BrokerTPExecutionPrice",
+        "BrokerTPExecutionTargetType",
+        "EMA200AtEntry_AlreadyBeyondAtEntry",
+        "EMA200AtEntry_CrossType",
+        "EMA200Dynamic_CrossType",
+    ])
+    return tuple(cols)
+
+
+RX_LABELS_V3_3_EXTRA_COLS = _build_rx_labels_v3_3_extra_cols()
 
 RX_LABELS_V3_2_EMA200_COLS = (
     "HitEMA200AtEntry",
@@ -824,6 +932,17 @@ CSV_COLUMN_V3_2_EXTENSIONS = {
     "DS-05b": CSV_COLUMN_V3_1_EXTENSIONS["DS-05b"] + RX_LABELS_V3_2_EMA200_COLS,
 }
 
+CSV_COLUMN_V3_3_EXTENSIONS = {
+    **CSV_COLUMN_V3_2_EXTENSIONS,
+    "DS-03":  CSV_COLUMN_V3_2_EXTENSIONS["DS-03"] + ("TradingPatternID", "NearestCandidateID", "MatchType"),
+    "DS-04":  MARKET_EDGE_V3_3_EXTENSION_COLS,
+    "DS-05a": CSV_COLUMN_V3_2_EXTENSIONS["DS-05a"] + ("TradingPatternID", "NearestCandidateID", "MatchType"),
+    "DS-05b": CSV_COLUMN_V3_2_EXTENSIONS["DS-05b"] + RX_LABELS_V3_3_EXTRA_COLS,
+    "DS-05c": CSV_COLUMN_V3_2_EXTENSIONS["DS-05c"] + ("TradingPatternID",),
+    "DS-06":  CSV_COLUMN_V3_2_EXTENSIONS["DS-06"] + ("TradingPatternID", "NearestCandidateID", "MatchType"),
+    "DS-07":  CSV_COLUMN_V3_2_EXTENSIONS["DS-07"] + ("TradingPatternID", "NearestCandidateID", "MatchType"),
+}
+
 DATASET_CATALOG_V3_COL_OVERRIDES = {
     "DS-02":  56,
     "DS-03":  34,
@@ -852,11 +971,29 @@ DATASET_CATALOG_V3_2_COL_OVERRIDES = {
     "DS-05b": 56,
 }
 
+DATASET_CATALOG_V3_3_COL_OVERRIDES = {
+    **DATASET_CATALOG_V3_2_COL_OVERRIDES,
+    "DS-03":  37,
+    "DS-04":  451,
+    "DS-05a": 470,
+    "DS-05b": 114,
+    "DS-05c": 12,
+    "DS-06":  488,
+    "DS-07":  82,
+    "DS-10":  54,
+}
+
 
 def resolve_dataset_spec(dataset_id: str, contract_phase=None) -> dict:
-    """Return DATASET_CATALOG entry adjusted for contract_phase (V1/V2 vs Phase 2.3 V3 vs 2.3.1 V3_1 vs 2.3.2 V3_2)."""
+    """Return DATASET_CATALOG entry adjusted for contract_phase (V1/V2 vs Phase 2.3/2.3.1/2.3.2/2.3.3)."""
     spec = dict(DATASET_CATALOG[dataset_id])
-    if is_phase_2_3_2(contract_phase):
+    if is_phase_2_3_3(contract_phase):
+        if dataset_id in DATASET_CATALOG_V3_3_COL_OVERRIDES:
+            spec["cols"] = DATASET_CATALOG_V3_3_COL_OVERRIDES[dataset_id]
+        if dataset_id == "DS-04":
+            spec["runid_col"] = "RunID"
+            spec["runid_mode"] = "exact"
+    elif is_phase_2_3_2(contract_phase):
         if dataset_id in DATASET_CATALOG_V3_2_COL_OVERRIDES:
             spec["cols"] = DATASET_CATALOG_V3_2_COL_OVERRIDES[dataset_id]
         if dataset_id == "DS-04":
@@ -878,9 +1015,11 @@ def resolve_dataset_spec(dataset_id: str, contract_phase=None) -> dict:
 
 
 def resolve_expected_columns(dataset_id: str, mtf_layout=None, contract_phase=None):
-    """Return exact expected column tuple for dataset_id, adapting RX_Features TF prefixes and Phase 2.3/2.3.1/2.3.2 extensions."""
+    """Return exact expected column tuple for dataset_id, adapting RX_Features TF prefixes and Phase 2.3/2.3.1/2.3.2/2.3.3 extensions."""
     base = CSV_COLUMN_SCHEMAS[dataset_id]
-    if is_phase_2_3_2(contract_phase) and dataset_id in CSV_COLUMN_V3_2_EXTENSIONS:
+    if is_phase_2_3_3(contract_phase) and dataset_id in CSV_COLUMN_V3_3_EXTENSIONS:
+        base = base + CSV_COLUMN_V3_3_EXTENSIONS[dataset_id]
+    elif is_phase_2_3_2(contract_phase) and dataset_id in CSV_COLUMN_V3_2_EXTENSIONS:
         base = base + CSV_COLUMN_V3_2_EXTENSIONS[dataset_id]
     elif is_phase_2_3_1(contract_phase) and dataset_id in CSV_COLUMN_V3_1_EXTENSIONS:
         base = base + CSV_COLUMN_V3_1_EXTENSIONS[dataset_id]

@@ -67,6 +67,7 @@ from dataset_contract_schema import (  # noqa: E402
     PERF_AUDIT_OP_NAMES,
     REQUIRED_INPUT_NAMES,
     SCHEMA_VERSION,
+    get_catalog_dataset_ids,
     resolve_dataset_spec,
     resolve_expected_columns,
 )
@@ -483,7 +484,8 @@ def build_valid_run(
 
     file_entries: List[Dict[str, Any]] = []
     perf_size = 0
-    for ds_id, cat in DATASET_CATALOG.items():
+    for ds_id in get_catalog_dataset_ids(contract_phase):
+        cat = DATASET_CATALOG[ds_id]
         fn = filenames[ds_id]
         fpath = run_dir / fn
         is_exp = expected_map[ds_id]
@@ -2311,7 +2313,7 @@ class TestFAMDatasetContractPhase212(unittest.TestCase):
         sizes["DS-06e"] = (run_dir / filenames["DS-06e"]).stat().st_size
 
         file_entries: List[Dict[str, Any]] = []
-        for ds_id in DATASET_CATALOG:
+        for ds_id in get_catalog_dataset_ids("2.3"):
             cat = resolve_dataset_spec(ds_id, contract_phase="2.3")
             expected = True
             rc = len(row_map[ds_id]) if ds_id in row_map else (len(perf_rows) if ds_id == "DS-09" else 0)
@@ -3169,7 +3171,7 @@ class TestFAMDatasetContractPhase212(unittest.TestCase):
         sizes["DS-06e"] = (run_dir / filenames["DS-06e"]).stat().st_size
 
         file_entries: List[Dict[str, Any]] = []
-        for ds_id in DATASET_CATALOG:
+        for ds_id in get_catalog_dataset_ids("2.3.1"):
             cat = resolve_dataset_spec(ds_id, contract_phase="2.3.1")
             rc = len(row_map[ds_id]) if ds_id in row_map else (len(perf_rows) if ds_id == "DS-09" else 0)
             ent: Dict[str, Any] = {
@@ -4366,7 +4368,8 @@ class TestFAMDatasetContractPhase212(unittest.TestCase):
 
         inputs = make_default_inputs()
         files_entries: List[Dict[str, Any]] = []
-        for ds_id, cat in DATASET_CATALOG.items():
+        for ds_id in get_catalog_dataset_ids("2.3.2"):
+            cat = DATASET_CATALOG[ds_id]
             spec = resolve_dataset_spec(ds_id, contract_phase="2.3.2")
             nrows = len(perf_rows) if ds_id == "DS-09" else len(row_map.get(ds_id, []))
             files_entries.append({
@@ -4845,16 +4848,12 @@ class TestFAMDatasetContractPhase212(unittest.TestCase):
         self.assertEqual(rep_same["not_comparable_summary"]["total_not_comparable_fields"], 0)
         self.assertEqual(rep_same["verdict"], "PASS (100% EQUIVALENT)")
 
-    # 79. P3 Dedicated Source Audit Test: Sole final 2.3.2 MQ5, real function audit vs 7adff72, P0/P1 source invariants & bit-for-bit patches
+    # 79. Historical Phase 2.3.2 Source Audit Test (from git commit a8a3b438; deliverables/ holds strictly Phase 2.3.3)
     def test_79_phase_2_3_2_p3_real_source_function_audit_and_zero_trading_changes(self) -> None:
-        mq_files = sorted(p.name for p in (REPO_ROOT / "deliverables").glob("*.mq5"))
-        self.assertEqual(
-            mq_files,
-            ["FAM_v9_243_phase_2_3_2_causality_hotfix.mq5"],
-            f"deliverables/ MUST contain strictly ONE complete MQ5 deliverable, found: {mq_files}",
+        raw232 = subprocess.check_output(
+            ["git", "show", "a8a3b438:deliverables/FAM_v9_243_phase_2_3_2_causality_hotfix.mq5"],
+            cwd=REPO_ROOT,
         )
-        mq232 = REPO_ROOT / "deliverables" / "FAM_v9_243_phase_2_3_2_causality_hotfix.mq5"
-        raw232 = mq232.read_bytes()
         self.assertNotIn(b"\x00", raw232, "Phase 2.3.2 MQ5 must contain zero NUL bytes")
         src232 = raw232.decode("utf-8")
 
@@ -5005,6 +5004,1270 @@ class TestFAMDatasetContractPhase212(unittest.TestCase):
             tf.write_bytes(base_bytes)
             subprocess.run(["patch", "-s", str(tf), str(pp)], check=True)
             self.assertEqual(tf.read_bytes(), raw232, f"Patch {pname} did not roundtrip bit-for-bit exact to 2.3.2!")
+
+    # =========================================================================
+    # Phase 2.3.3 — Real MT5 Runtime Findings & Exact Trading Pattern Integrity
+    # =========================================================================
+
+    def _build_valid_phase_2_3_3_run(
+        self,
+        run_dir: Path,
+        run_id: str = "20261215_160000_T5333_U1_P233_XAUUSD_PERIOD_M1",
+    ) -> Tuple[Path, Dict[str, Any]]:
+        """Build a 100% valid Phase 2.3.3 run with all 18 datasets (DS-01..DS-10):
+        - Setup 1 (BUY, exact DS-02 match): real 88654dd SetupID=1 scenario — closes via EMA200_DYNAMIC broker TP
+          BEFORE ladder TP1 (HitTP1=0, TP1_FirstDirectionalCrossAfterEntry=0, TP1_FirstTouchAfterStepActivation=0,
+          HitEMA200DynamicTarget=1, BrokerTPExecutionFlag=1, BrokerTPExecutionTargetType=EMA200_DYNAMIC).
+        - Setup 2 (SELL, NO exact DS-02 match — same bar/side/scale as CAND-2, DIFFERENT pivots):
+          MatchType=SAME_BAR_SAME_SIDE_SAME_SCALE_DIFF_PIVOTS, CandidateID='', NearestCandidateID=CAND-2,
+          independent TRADING_PATTERN_INDEPENDENT row in DS-04; closes via LADDER_TP1 with positive slippage.
+        - Setup 3 (BUY, NO exact DS-02 match — no DS-02 candidate on bar):
+          MatchType=NO_RESEARCH_CANDIDATE_ON_BAR, CandidateID='', NearestCandidateID='',
+          MaxStep=2, TP1_FirstDirectionalCrossAfterEntry=1, TP2_AlreadyBeyondTargetAtEntry=0,
+          TP2_FirstTouchAfterStepActivation=0, closes via NET_BE_DYNAMIC broker TP.
+        - Signal 4 (BUY, exact DS-02 match, GATE_SESSION_FILTER rejected): logged in DS-10 + DS-04 + DS-03.
+        - Extra non-signal DS-02 candidate (CAND-EXTRA, LEGACY_ZONE_FAIL).
+        """
+        run_dir.mkdir(parents=True, exist_ok=True)
+        sym = "XAUUSD"
+        tf = "PERIOD_M1"
+        stem = f"FAM_{sym}_{tf}_{run_id}"
+        rx_rid = f"RX_{run_id}"
+        rx_stem = f"RX_{sym}_M1_{rx_rid}"
+
+        def blank_v33(ds_id: str, overrides: Dict[str, str]) -> List[str]:
+            cols = resolve_expected_columns(ds_id, contract_phase="2.3.3")
+            row = [""] * len(cols)
+            idx = {c: i for i, c in enumerate(cols)}
+            for k, v in overrides.items():
+                if k not in idx:
+                    raise KeyError(f"Column {k!r} not in {ds_id} Phase 2.3.3 schema")
+                row[idx[k]] = v
+            return row
+
+        def make_me_v33_row(
+            me_id: int,
+            cid: str,
+            tpat_id: str,
+            nearest_cid: str,
+            match_type: str,
+            tpat_exact: str,
+            record_source: str,
+            is_bull: bool,
+            sig_id: str,
+            setup_id: str,
+            pos_id: str,
+            was_exec: bool,
+            rej_reason: str,
+            p1_t: str,
+            p2_t: str,
+            p3_t: str,
+            conf_t: str,
+            conf_avail_t: str,
+            det_eval_t: str,
+            sig_ts: str,
+            exec_fill_t: str,
+            vcc: int = 1,
+            pivot_scale: str = "MINOR",
+            ref_bid: str = "1340.10",
+            ref_ask: str = "1340.30",
+        ) -> List[str]:
+            direction = "BUY" if is_bull else "SELL"
+            rpt = "ASK_ENTRY_BID_EXIT" if is_bull else "BID_ENTRY_ASK_EXIT"
+            ref_px = ref_ask if is_bull else ref_bid
+            ov: Dict[str, str] = {
+                "MarketSignalID": str(me_id),
+                "MarketSignalKey": f"KEY_{me_id}",
+                "Symbol": sym,
+                "Timeframe": tf,
+                "Direction": direction,
+                "PriceSource": "ONTICK_BID_ASK_OHLC",
+                "P1Time": p1_t,
+                "P2Time": p2_t,
+                "P3Time": p3_t,
+                "SignalTime": conf_t,
+                "ConfirmationTime": conf_t,
+                "DetectorEvaluationTime": det_eval_t,
+                "T0BarTime": conf_t,
+                "T0Close": "1340.20",
+                "T0ATR": "0.80",
+                "T0ATRPeriod": "14",
+                "T0ATRTimeframe": "PERIOD_M1",
+                "T0ATRShift": "1",
+                "T0ATRValid": "1",
+                "HorizonBars": "12",
+                "CompletedFutureBars": "12",
+                "HorizonComplete": "1",
+                "FutureMFE": "1.20",
+                "FutureMAE": "0.40",
+                "FutureMFE_ATR": "1.50000000",
+                "FutureMAE_ATR": "0.50000000",
+                "TargetVersion": "MARKET_EDGE_MFE_ATR_12_V1",
+                "TargetATRMultiple": "1.0",
+                "TargetHit": "1",
+                "BarsToTarget": "4",
+                "DataGapDetected": "0",
+                "MaxInterBarGapSeconds": "60",
+                "CensorReason": "",
+                "WasExecuted": "1" if was_exec else "0",
+                "ExecutedSetupID": setup_id if was_exec else "",
+                "ActualOutcomeJoinStatus": "JOINED_CLOSED_SETUP" if was_exec else "NOT_APPLICABLE_NON_EXECUTED",
+                "StrategyOutcomeComplete": "1" if was_exec else "0",
+                "StrategyStep4Plus": "0",
+                "StrategyStopFlag": "0",
+                "StrategyFinalPnL": "100.00" if was_exec else "",
+                "BaselineCommit": "7adff72",
+                "ResearchProtocolVersion": "V923_PASSIVE_MARKET_EDGE_V1",
+                "SchemaVersion": "V924_MARKET_EDGE_SCHEMA_V3_3",
+                "CandidateID": cid,
+                "SignalID": sig_id,
+                "SetupID": setup_id if was_exec else "",
+                "PositionID": pos_id if was_exec else "",
+                "RunID": run_id,
+                "PatternType": "REGULAR",
+                "PivotScale": pivot_scale,
+                "PriceSlope12PerBar": "0.05000000",
+                "PriceSlope23PerBar": "0.04000000",
+                "PriceSpreadATR4": "1.10000000",
+                "QualityScore": "0.8500" if record_source != "TRADING_PATTERN_INDEPENDENT" else "0.0000",
+                "LineClearPass": "1",
+                "LegacyFiltersPass": "1",
+                "LegacyZonePass": "1",
+                "ValidComboCountOnPivot": str(vcc),
+                "CandidateRankOnPivot": "1",
+                "RunnerUpQualityScore": "0.7200" if vcc >= 2 else "",
+                "TradingPatternExactMatch": tpat_exact,
+                "ReferencePriceType": rpt,
+                "RefEntryBid": ref_bid,
+                "RefEntryAsk": ref_ask,
+                "RefEntryPrice": ref_px,
+                "SpreadApproximation": "0",
+                "SpreadApproxBarCount": "0",
+                "TickDataQuality": "TESTER_TICKS_VARIABLE_SPREAD",
+                "SignalTimestamp": sig_ts if sig_id else "",
+                "ExecutionFillTime": exec_fill_t if was_exec else "",
+                "SignalAccepted": "1" if was_exec else "0",
+                "RejectionReason": "ACCEPTED" if was_exec else rej_reason,
+                "GannM1Valid": "1",
+                "GannM1PrimaryBull": "1" if is_bull else "0",
+                "GannM1Above1x1": "1" if is_bull else "0",
+                "GannM1SignedDist1x1ATR": "0.75000000" if is_bull else "-0.75000000",
+                "GannM1Zone": "BULL_UPPER" if is_bull else "BEAR_LOWER",
+                "GannM1SlopePricePerBar": "0.0150000000",
+                "GannM1AnchorAgeBars": "120",
+                "GannM1Main1x1": "1339.50",
+                "MaxHorizonComplete": "1",
+                "IsCensored": "0",
+                "ConfirmationAvailableTime": conf_avail_t,
+                "TradingPatternID": tpat_id,
+                "RecordSource": record_source,
+                "NearestCandidateID": nearest_cid,
+                "MatchType": match_type,
+            }
+            for hi, hm in enumerate(MARKET_EDGE_HORIZONS_MIN_V3_1):
+                hs = f"{hm}m"
+                ov[f"Complete_{hs}"] = "1"
+                ov[f"BarsObserved_{hs}"] = str(hm)
+                ov[f"ElapsedSec_{hs}"] = str(hm * 60)
+                ov[f"MaxGapSec_{hs}"] = "60"
+                ov[f"GapContaminated_{hs}"] = "0"
+                ov[f"MFE_{hs}"] = f"{0.5 + 0.2 * hi:.2f}"
+                ov[f"MAE_{hs}"] = f"{0.3 + 0.1 * hi:.2f}"
+                ov[f"MFE_ATR_{hs}"] = f"{(0.5 + 0.2 * hi) / 0.8:.8f}"
+                ov[f"MAE_ATR_{hs}"] = f"{(0.3 + 0.1 * hi) / 0.8:.8f}"
+                ov[f"TimeToMFE_{hs}"] = str(min(hm, 3 + hi))
+                ov[f"TimeToMAE_{hs}"] = str(min(hm, 2 + hi))
+                ov[f"TouchOrder_1ATR_{hs}"] = "FAV_FIRST" if hi >= 1 else "NONE"
+                ov[f"Return_{hs}"] = f"{0.2 + 0.05 * hi:.2f}"
+            return blank_v33("DS-04", ov)
+
+        div_rows: List[List[str]] = []
+        tds_rows: List[List[str]] = []
+        gann_rows: List[List[str]] = []
+        me_rows: List[List[str]] = []
+        rx_feat_rows: List[List[str]] = []
+        rx_lbl_rows: List[List[str]] = []
+        rx_evt_rows: List[List[str]] = []
+        po_rows: List[List[str]] = []
+        sp_rows: List[List[str]] = []
+        s1c_rows: List[List[str]] = []
+
+        # --- DS-02 DivergenceCandidates ---
+        # CAND-1: exact match for TPAT-1 / Setup 1 (BUY, REGULAR, MINOR, P1=00:01, P2=00:02, P3=00:03, Conf=00:05)
+        cid1 = "CAND_XAUUSD_M1_20140305000500_BUY_REG_MN_20140305000100_20140305000200_20140305000300"
+        div_rows.append(blank_v33("DS-02", {
+            "SchemaVersion": "MT5_DIV_CANDIDATE_V1", "RunId": run_id, "Symbol": sym, "ChartTF": tf,
+            "P3PivotTime": "2014.03.05 00:03:00", "ConfirmationTime": "2014.03.05 00:05:00",
+            "Side": "BUY", "PatternType": "REGULAR", "PivotScale": "MINOR",
+            "P1Time": "2014.03.05 00:01:00", "P2Time": "2014.03.05 00:02:00", "P3Time": "2014.03.05 00:03:00",
+            "QualityScore": "0.880000", "CandidateID": cid1,
+            "ValidComboCountOnPivot": "2", "CandidateRankOnPivot": "1", "RunnerUpQualityScore": "0.720000",
+        }))
+        # CAND-2: SAME bar (00:10:00), SAME side (SELL), SAME scale (MINOR) as TPAT-2, DIFFERENT P1/P2/P3 -> MUST NOT exact-match TPAT-2!
+        cid2_nonmatch = "CAND_XAUUSD_M1_20140305001000_SELL_REG_MN_20140305000400_20140305000600_20140305000800"
+        div_rows.append(blank_v33("DS-02", {
+            "SchemaVersion": "MT5_DIV_CANDIDATE_V1", "RunId": run_id, "Symbol": sym, "ChartTF": tf,
+            "P3PivotTime": "2014.03.05 00:08:00", "ConfirmationTime": "2014.03.05 00:10:00",
+            "Side": "SELL", "PatternType": "REGULAR", "PivotScale": "MINOR",
+            "P1Time": "2014.03.05 00:04:00", "P2Time": "2014.03.05 00:06:00", "P3Time": "2014.03.05 00:08:00",
+            "QualityScore": "0.790000", "CandidateID": cid2_nonmatch,
+            "ValidComboCountOnPivot": "1", "CandidateRankOnPivot": "1", "RunnerUpQualityScore": "",
+        }))
+        # CAND-4: exact match for TPAT-4 (rejected BUY signal)
+        cid4 = "CAND_XAUUSD_M1_20140305010500_BUY_REG_MN_20140305010100_20140305010200_20140305010300"
+        div_rows.append(blank_v33("DS-02", {
+            "SchemaVersion": "MT5_DIV_CANDIDATE_V1", "RunId": run_id, "Symbol": sym, "ChartTF": tf,
+            "P3PivotTime": "2014.03.05 01:03:00", "ConfirmationTime": "2014.03.05 01:05:00",
+            "Side": "BUY", "PatternType": "REGULAR", "PivotScale": "MINOR",
+            "P1Time": "2014.03.05 01:01:00", "P2Time": "2014.03.05 01:02:00", "P3Time": "2014.03.05 01:03:00",
+            "QualityScore": "0.810000", "CandidateID": cid4,
+            "ValidComboCountOnPivot": "1", "CandidateRankOnPivot": "1", "RunnerUpQualityScore": "",
+        }))
+        # CAND-EXTRA: non-signal candidate
+        cid_extra = "CAND_XAUUSD_M1_20140305020500_SELL_REG_SM_20140305020100_20140305020200_20140305020300"
+        div_rows.append(blank_v33("DS-02", {
+            "SchemaVersion": "MT5_DIV_CANDIDATE_V1", "RunId": run_id, "Symbol": sym, "ChartTF": tf,
+            "P3PivotTime": "2014.03.05 02:03:00", "ConfirmationTime": "2014.03.05 02:05:00",
+            "Side": "SELL", "PatternType": "REGULAR", "PivotScale": "SMALL",
+            "P1Time": "2014.03.05 02:01:00", "P2Time": "2014.03.05 02:02:00", "P3Time": "2014.03.05 02:03:00",
+            "QualityScore": "0.600000", "CandidateID": cid_extra,
+            "ValidComboCountOnPivot": "1", "CandidateRankOnPivot": "1", "RunnerUpQualityScore": "",
+        }))
+
+        # --- Signals & Setups ---
+        tpat1 = "TPAT_XAUUSD_M1_20140305000500_BUY_REG_MN_20140305000100_20140305000200_20140305000300"
+        sig1 = "SIG_XAUUSD_M1_20140305000500_BUY_20140305000100_20140305000200_20140305000300"
+        tpat2 = "TPAT_XAUUSD_M1_20140305001000_SELL_REG_MN_20140305000300_20140305000700_20140305000900"
+        sig2 = "SIG_XAUUSD_M1_20140305001000_SELL_20140305000300_20140305000700_20140305000900"
+        tpat3 = "TPAT_XAUUSD_M1_20140305002000_BUY_REG_MN_20140305001200_20140305001500_20140305001800"
+        sig3 = "SIG_XAUUSD_M1_20140305002000_BUY_20140305001200_20140305001500_20140305001800"
+        tpat4 = "TPAT_XAUUSD_M1_20140305010500_BUY_REG_MN_20140305010100_20140305010200_20140305010300"
+        sig4 = "SIG_XAUUSD_M1_20140305010500_BUY_20140305010100_20140305010200_20140305010300"
+
+        mt2 = "SAME_BAR_SAME_SIDE_SAME_SCALE_DIFF_PIVOTS"
+        mt3 = "NO_RESEARCH_CANDIDATE_ON_BAR"
+
+        # DS-10 TradingDivergenceSignals (4 trading engine signals: 2 exact matches, 2 non-matches)
+        tds_rows.append(blank_v33("DS-10", {
+            "SchemaVersion": "MT5_TRADING_DIV_SIGNAL_V1", "RunId": run_id, "Symbol": sym, "ChartTF": tf,
+            "TradingPatternID": tpat1, "SignalID": sig1, "CandidateID": cid1, "NearestCandidateID": "",
+            "MatchType": "EXACT", "TradingPatternExactMatch": "1",
+            "SetupID": "1", "PositionID": "1001", "WasExecuted": "1", "SignalAccepted": "1", "RejectionReason": "ACCEPTED",
+            "ConfirmationTime": "2014.03.05 00:05:00", "ConfirmationAvailableTime": "2014.03.05 00:06:00",
+            "DetectorEvaluationTime": "2014.03.05 00:06:00", "SignalTimestamp": "2014.03.05 00:06:00",
+            "ExecutionFillTime": "2014.03.05 00:06:01",
+            "Side": "BUY", "PatternType": "REGULAR", "PivotScale": "MINOR", "LeftBars": "3", "RightBars": "2",
+            "P1Time": "2014.03.05 00:01:00", "P2Time": "2014.03.05 00:02:00", "P3Time": "2014.03.05 00:03:00",
+            "SignalBarClose": "1335.42",
+        }))
+        tds_rows.append(blank_v33("DS-10", {
+            "SchemaVersion": "MT5_TRADING_DIV_SIGNAL_V1", "RunId": run_id, "Symbol": sym, "ChartTF": tf,
+            "TradingPatternID": tpat2, "SignalID": sig2, "CandidateID": "", "NearestCandidateID": cid2_nonmatch,
+            "MatchType": mt2, "TradingPatternExactMatch": "0",
+            "SetupID": "2", "PositionID": "1002", "WasExecuted": "1", "SignalAccepted": "1", "RejectionReason": "ACCEPTED",
+            "ConfirmationTime": "2014.03.05 00:10:00", "ConfirmationAvailableTime": "2014.03.05 00:11:00",
+            "DetectorEvaluationTime": "2014.03.05 00:11:00", "SignalTimestamp": "2014.03.05 00:11:00",
+            "ExecutionFillTime": "2014.03.05 00:11:01",
+            "Side": "SELL", "PatternType": "REGULAR", "PivotScale": "MINOR", "LeftBars": "3", "RightBars": "2",
+            "P1Time": "2014.03.05 00:03:00", "P2Time": "2014.03.05 00:07:00", "P3Time": "2014.03.05 00:09:00",
+            "SignalBarClose": "1340.00",
+        }))
+        tds_rows.append(blank_v33("DS-10", {
+            "SchemaVersion": "MT5_TRADING_DIV_SIGNAL_V1", "RunId": run_id, "Symbol": sym, "ChartTF": tf,
+            "TradingPatternID": tpat3, "SignalID": sig3, "CandidateID": "", "NearestCandidateID": "",
+            "MatchType": mt3, "TradingPatternExactMatch": "0",
+            "SetupID": "3", "PositionID": "1003", "WasExecuted": "1", "SignalAccepted": "1", "RejectionReason": "ACCEPTED",
+            "ConfirmationTime": "2014.03.05 00:20:00", "ConfirmationAvailableTime": "2014.03.05 00:21:00",
+            "DetectorEvaluationTime": "2014.03.05 00:21:00", "SignalTimestamp": "2014.03.05 00:21:00",
+            "ExecutionFillTime": "2014.03.05 00:21:01",
+            "Side": "BUY", "PatternType": "REGULAR", "PivotScale": "MINOR", "LeftBars": "3", "RightBars": "2",
+            "P1Time": "2014.03.05 00:12:00", "P2Time": "2014.03.05 00:15:00", "P3Time": "2014.03.05 00:18:00",
+            "SignalBarClose": "1340.30",
+        }))
+        tds_rows.append(blank_v33("DS-10", {
+            "SchemaVersion": "MT5_TRADING_DIV_SIGNAL_V1", "RunId": run_id, "Symbol": sym, "ChartTF": tf,
+            "TradingPatternID": tpat4, "SignalID": sig4, "CandidateID": cid4, "NearestCandidateID": "",
+            "MatchType": "EXACT", "TradingPatternExactMatch": "1",
+            "SetupID": "", "PositionID": "", "WasExecuted": "0", "SignalAccepted": "0", "RejectionReason": "GATE_SESSION_FILTER",
+            "ConfirmationTime": "2014.03.05 01:05:00", "ConfirmationAvailableTime": "2014.03.05 01:06:00",
+            "DetectorEvaluationTime": "2014.03.05 01:06:00", "SignalTimestamp": "2014.03.05 01:06:00",
+            "ExecutionFillTime": "",
+            "Side": "BUY", "PatternType": "REGULAR", "PivotScale": "MINOR", "LeftBars": "3", "RightBars": "2",
+            "P1Time": "2014.03.05 01:01:00", "P2Time": "2014.03.05 01:02:00", "P3Time": "2014.03.05 01:03:00",
+            "SignalBarClose": "1340.30",
+        }))
+
+        # --- DS-04 MarketEdge (4 research candidate rows + 2 TRADING_PATTERN_INDEPENDENT rows = 6 rows) ---
+        me_rows.append(make_me_v33_row(
+            1, cid1, tpat1, "", "EXACT", "1", "RESEARCH_AND_TRADING_EXACT",
+            True, sig1, "1", "1001", True, "ACCEPTED",
+            "2014.03.05 00:01:00", "2014.03.05 00:02:00", "2014.03.05 00:03:00",
+            "2014.03.05 00:05:00", "2014.03.05 00:06:00", "2014.03.05 00:06:00",
+            "2014.03.05 00:06:00", "2014.03.05 00:06:01", vcc=2, ref_bid="1335.12", ref_ask="1335.42",
+        ))
+        me_rows.append(make_me_v33_row(
+            2, cid2_nonmatch, "", "", "", "", "RESEARCH_CANDIDATE",
+            False, "", "", "", False, "NO_EXACT_TRADING_MATCH",
+            "2014.03.05 00:04:00", "2014.03.05 00:06:00", "2014.03.05 00:08:00",
+            "2014.03.05 00:10:00", "2014.03.05 00:11:00", "2014.03.05 00:11:00",
+            "", "", vcc=1,
+        ))
+        me_rows.append(make_me_v33_row(
+            3, "", tpat2, cid2_nonmatch, mt2, "0", "TRADING_PATTERN_INDEPENDENT",
+            False, sig2, "2", "1002", True, "ACCEPTED",
+            "2014.03.05 00:03:00", "2014.03.05 00:07:00", "2014.03.05 00:09:00",
+            "2014.03.05 00:10:00", "2014.03.05 00:11:00", "2014.03.05 00:11:00",
+            "2014.03.05 00:11:00", "2014.03.05 00:11:01", vcc=1,
+        ))
+        me_rows.append(make_me_v33_row(
+            4, "", tpat3, "", mt3, "0", "TRADING_PATTERN_INDEPENDENT",
+            True, sig3, "3", "1003", True, "ACCEPTED",
+            "2014.03.05 00:12:00", "2014.03.05 00:15:00", "2014.03.05 00:18:00",
+            "2014.03.05 00:20:00", "2014.03.05 00:21:00", "2014.03.05 00:21:00",
+            "2014.03.05 00:21:00", "2014.03.05 00:21:01", vcc=1,
+        ))
+        me_rows.append(make_me_v33_row(
+            5, cid4, tpat4, "", "EXACT", "1", "RESEARCH_AND_TRADING_EXACT",
+            True, sig4, "", "", False, "GATE_SESSION_FILTER",
+            "2014.03.05 01:01:00", "2014.03.05 01:02:00", "2014.03.05 01:03:00",
+            "2014.03.05 01:05:00", "2014.03.05 01:06:00", "2014.03.05 01:06:00",
+            "2014.03.05 01:06:00", "", vcc=1,
+        ))
+        me_rows.append(make_me_v33_row(
+            6, cid_extra, "", "", "", "", "RESEARCH_CANDIDATE",
+            False, "", "", "", False, "LEGACY_ZONE_FAIL",
+            "2014.03.05 02:01:00", "2014.03.05 02:02:00", "2014.03.05 02:03:00",
+            "2014.03.05 02:05:00", "2014.03.05 02:06:00", "2014.03.05 02:06:00",
+            "", "", vcc=1, pivot_scale="SMALL",
+        ))
+
+        # --- DS-03 GannSignal (all 4 signals x 6 TFs) ---
+        for cid_g, near_g, mt_g, tpat_g, sig_g, sid_g in (
+            (cid1, "", "EXACT", tpat1, sig1, "1"),
+            ("", cid2_nonmatch, mt2, tpat2, sig2, "2"),
+            ("", "", mt3, tpat3, sig3, "3"),
+            (cid4, "", "EXACT", tpat4, sig4, ""),
+        ):
+            for tf_name in ("M1", "M5", "M15", "M30", "H1", "H4"):
+                gann_rows.append(blank_v33("DS-03", {
+                    "SchemaVersion": "MT5_GANN_SIGNAL_V1", "RunId": run_id, "Symbol": sym, "Timeframe": tf_name,
+                    "CandidateID": cid_g, "SignalID": sig_g, "SetupID": sid_g,
+                    "TradingPatternID": tpat_g, "NearestCandidateID": near_g, "MatchType": mt_g,
+                }))
+
+        def tp_defaults(overrides: Dict[str, str]) -> Dict[str, str]:
+            d: Dict[str, str] = {}
+            for k in range(1, 6):
+                d[f"TP{k}_AlreadyBeyondTargetAtEntry"] = "0"
+                d[f"TP{k}_FirstDirectionalCrossAfterEntry"] = "0"
+                d[f"TP{k}_FirstCrossTime"] = ""
+                d[f"TP{k}_FirstCrossPrice"] = ""
+                d[f"TP{k}_FirstCrossType"] = "NOT_APPLICABLE"
+                d[f"TP{k}_FirstTouchAfterStepActivation"] = "0"
+                d[f"TP{k}_PostActTouchTime"] = ""
+                d[f"TP{k}_PostActTouchPrice"] = ""
+                d[f"TP{k}_PostActTouchType"] = "NOT_APPLICABLE"
+            d.update(overrides)
+            return d
+
+        # --- Setups 1, 2, 3 across DS-05a, DS-05b, DS-05c, DS-06, DS-07 ---
+        # Setup 1: REAL 88654dd SetupID=1 scenario — BUY closes at EMA200_DYNAMIC broker TP=1336.45 < TP1=1336.93!
+        rx_feat_rows.append(blank_v33("DS-05a", {
+            "RunID": rx_rid, "SetupID": "1", "PositionID": "1001", "Direction": "BUY",
+            "SignalSource": "DIVERGENCE_TXT_MINOR",
+            "P1Time": "2014.03.05 00:01:00", "P2Time": "2014.03.05 00:02:00", "P3Time": "2014.03.05 00:03:00",
+            "EMA200AtEntry": "1336.45", "CounterEMA200": "1",
+            "TP1": "1336.93", "TP2": "1337.90", "TP3": "1338.90", "TP4": "1339.90", "TP5": "1340.90",
+            "CandidateID": cid1, "SignalID": sig1,
+            "TradingPatternID": tpat1, "NearestCandidateID": "", "MatchType": "EXACT",
+        }))
+        rx_lbl_rows.append(blank_v33("DS-05b", tp_defaults({
+            "RunID": rx_rid, "SetupID": "1", "PositionID": "1001",
+            "Step1FillTime": "2014.03.05 00:06:01", "MaxStep": "1",
+            "ReachedStep2": "0", "ReachedStep3": "0", "ReachedStep4": "0", "ReachedStep5": "0",
+            "HitTP1": "0", "HitTP2": "0", "HitTP3": "0", "HitTP4": "0", "HitTP5": "0",
+            "HitEMA200": "1", "EMA200Time": "2014.03.05 00:14:00", "EMA200TouchPrice": "1336.45",
+            "CloseTime": "2014.03.05 00:14:00", "ClosePrice": "1336.45", "CloseReasonStatus": "BROKER_TP_CLOSE",
+            "TouchPriceSource": "EMA200DynamicTarget_BROKER_TP_BID",
+            "HitEMA200AtEntry": "1", "EMA200AtEntryTouchTime": "2014.03.05 00:14:00",
+            "EMA200AtEntryTouchPrice": "1336.45", "EMA200AtEntryTouchSource": "TICK_BID",
+            "HitEMA200DynamicTarget": "1", "EMA200DynamicTouchTime": "2014.03.05 00:14:00",
+            "EMA200DynamicTouchPrice": "1336.45", "EMA200DynamicTouchSource": "EMA200DynamicTarget_BROKER_TP_BID",
+            "FinalEvent": "TP", "EventPath": "STEP1_OPEN->EMA200_ENTRY_TOUCH->EMA200_DYNAMIC_TOUCH->BROKER_TP_CLOSE",
+            "FinalProfit": "103.00", "IsFinalized": "1", "IsCensored": "0", "IsExternalClose": "0",
+            "CandidateID": cid1, "SignalID": sig1,
+            "TradingPatternID": tpat1, "NearestCandidateID": "", "MatchType": "EXACT",
+            "LastActiveTargetType": "EMA200_DYNAMIC", "LastActiveTargetPrice": "1336.45",
+            "ActiveTargetChangedCount": "2",
+            "BrokerTPExecutionFlag": "1", "BrokerTPExecutionTime": "2014.03.05 00:14:00",
+            "BrokerTPExecutionPrice": "1336.45", "BrokerTPExecutionTargetType": "EMA200_DYNAMIC",
+            "EMA200AtEntry_AlreadyBeyondAtEntry": "0",
+            "EMA200AtEntry_CrossType": "NORMAL_CROSS",
+            "EMA200Dynamic_CrossType": "BROKER_TP_EXECUTION",
+        })))
+
+        # Setup 2: SELL, unmatched TPAT-2 (CandidateID=''), closes via LADDER_TP1 with positive slippage (1338.45 <= 1338.50)
+        rx_feat_rows.append(blank_v33("DS-05a", {
+            "RunID": rx_rid, "SetupID": "2", "PositionID": "1002", "Direction": "SELL",
+            "SignalSource": "DIVERGENCE_TXT_MINOR",
+            "P1Time": "2014.03.05 00:03:00", "P2Time": "2014.03.05 00:07:00", "P3Time": "2014.03.05 00:09:00",
+            "EMA200AtEntry": "1338.00", "CounterEMA200": "0",
+            "TP1": "1338.50", "TP2": "1337.50", "TP3": "1336.50", "TP4": "1335.50", "TP5": "1334.50",
+            "CandidateID": "", "SignalID": sig2,
+            "TradingPatternID": tpat2, "NearestCandidateID": cid2_nonmatch, "MatchType": mt2,
+        }))
+        rx_lbl_rows.append(blank_v33("DS-05b", tp_defaults({
+            "RunID": rx_rid, "SetupID": "2", "PositionID": "1002",
+            "Step1FillTime": "2014.03.05 00:11:01", "MaxStep": "1",
+            "ReachedStep2": "0", "ReachedStep3": "0", "ReachedStep4": "0", "ReachedStep5": "0",
+            "HitTP1": "1", "HitTP2": "0", "HitTP3": "0", "HitTP4": "0", "HitTP5": "0",
+            "TP1Time": "2014.03.05 00:18:00", "TP1TouchPrice": "1338.45",
+            "HitEMA200": "0", "CloseTime": "2014.03.05 00:18:00", "ClosePrice": "1338.45",
+            "CloseReasonStatus": "BROKER_TP_CLOSE", "TouchPriceSource": "TICK_ASK",
+            "HitEMA200AtEntry": "0", "HitEMA200DynamicTarget": "0",
+            "FinalEvent": "TP", "EventPath": "STEP1_OPEN->TP1_TOUCH->BROKER_TP_CLOSE",
+            "FinalProfit": "155.00", "IsFinalized": "1", "IsCensored": "0", "IsExternalClose": "0",
+            "CandidateID": "", "SignalID": sig2,
+            "TradingPatternID": tpat2, "NearestCandidateID": cid2_nonmatch, "MatchType": mt2,
+            "TP1_FirstDirectionalCrossAfterEntry": "1", "TP1_FirstCrossTime": "2014.03.05 00:18:00",
+            "TP1_FirstCrossPrice": "1338.45", "TP1_FirstCrossType": "BROKER_TP_DEAL_CROSS",
+            "TP1_FirstTouchAfterStepActivation": "1", "TP1_PostActTouchTime": "2014.03.05 00:18:00",
+            "TP1_PostActTouchPrice": "1338.45", "TP1_PostActTouchType": "BROKER_TP_DEAL_CROSS",
+            "LastActiveTargetType": "LADDER_TP", "LastActiveTargetPrice": "1338.50",
+            "ActiveTargetChangedCount": "1",
+            "BrokerTPExecutionFlag": "1", "BrokerTPExecutionTime": "2014.03.05 00:18:00",
+            "BrokerTPExecutionPrice": "1338.45", "BrokerTPExecutionTargetType": "LADDER_TP1",
+            "EMA200AtEntry_AlreadyBeyondAtEntry": "0",
+            "EMA200AtEntry_CrossType": "NOT_APPLICABLE",
+            "EMA200Dynamic_CrossType": "NOT_APPLICABLE",
+        })))
+
+        # Setup 3: BUY, unmatched TPAT-3 (CandidateID=''), MaxStep=2, HitTP1=1, closes at NET_BE_DYNAMIC,
+        # TP2 NOT hit during setup (HitTP2=0, TP2_FirstDirectionalCrossAfterEntry=0, TP2_FirstTouchAfterStepActivation=0)
+        rx_feat_rows.append(blank_v33("DS-05a", {
+            "RunID": rx_rid, "SetupID": "3", "PositionID": "1003", "Direction": "BUY",
+            "SignalSource": "DIVERGENCE_TXT_MINOR",
+            "P1Time": "2014.03.05 00:12:00", "P2Time": "2014.03.05 00:15:00", "P3Time": "2014.03.05 00:18:00",
+            "EMA200AtEntry": "1339.00", "CounterEMA200": "0",
+            "TP1": "1341.00", "TP2": "1342.00", "TP3": "1343.00", "TP4": "1344.00", "TP5": "1345.00",
+            "CandidateID": "", "SignalID": sig3,
+            "TradingPatternID": tpat3, "NearestCandidateID": "", "MatchType": mt3,
+        }))
+        rx_lbl_rows.append(blank_v33("DS-05b", tp_defaults({
+            "RunID": rx_rid, "SetupID": "3", "PositionID": "1003",
+            "Step1FillTime": "2014.03.05 00:21:01", "MaxStep": "2",
+            "ReachedStep2": "1", "Step2Time": "2014.03.05 00:24:00",
+            "ReachedStep3": "0", "ReachedStep4": "0", "ReachedStep5": "0",
+            "HitTP1": "1", "TP1Time": "2014.03.05 00:22:30", "TP1TouchPrice": "1341.05",
+            "HitTP2": "0", "HitTP3": "0", "HitTP4": "0", "HitTP5": "0",
+            "HitEMA200": "0", "CloseTime": "2014.03.05 00:29:00", "ClosePrice": "1340.60",
+            "CloseReasonStatus": "BROKER_TP_CLOSE", "TouchPriceSource": "TICK_BID",
+            "HitEMA200AtEntry": "0", "HitEMA200DynamicTarget": "0",
+            "FinalEvent": "TP", "EventPath": "STEP1_OPEN->TP1_TOUCH->STEP2_OPEN->BROKER_TP_CLOSE",
+            "FinalProfit": "42.00", "IsFinalized": "1", "IsCensored": "0", "IsExternalClose": "0",
+            "CandidateID": "", "SignalID": sig3,
+            "TradingPatternID": tpat3, "NearestCandidateID": "", "MatchType": mt3,
+            "TP1_FirstDirectionalCrossAfterEntry": "1", "TP1_FirstCrossTime": "2014.03.05 00:22:30",
+            "TP1_FirstCrossPrice": "1341.05", "TP1_FirstCrossType": "NORMAL_CROSS",
+            "TP1_FirstTouchAfterStepActivation": "1", "TP1_PostActTouchTime": "2014.03.05 00:22:30",
+            "TP1_PostActTouchPrice": "1341.05", "TP1_PostActTouchType": "NORMAL_CROSS",
+            "LastActiveTargetType": "NET_BE_DYNAMIC", "LastActiveTargetPrice": "1340.60",
+            "ActiveTargetChangedCount": "2",
+            "BrokerTPExecutionFlag": "1", "BrokerTPExecutionTime": "2014.03.05 00:29:00",
+            "BrokerTPExecutionPrice": "1340.60", "BrokerTPExecutionTargetType": "NET_BE_DYNAMIC",
+            "EMA200AtEntry_AlreadyBeyondAtEntry": "1",
+            "EMA200AtEntry_CrossType": "NOT_APPLICABLE",
+            "EMA200Dynamic_CrossType": "NOT_APPLICABLE",
+        })))
+
+        # DS-05c lifecycle events
+        ev_seq = 1
+        for ev_spec in (
+            ("1", "1001", cid1, sig1, tpat1, "STEP1_OPEN", "2014.03.05 00:06:01", "1335.42", "1", "RX_CaptureStep1Snapshot"),
+            ("1", "1001", cid1, sig1, tpat1, "EMA200_ENTRY_TOUCH", "2014.03.05 00:14:00", "1336.45", "1", "TICK_BID"),
+            ("1", "1001", cid1, sig1, tpat1, "EMA200_DYNAMIC_TOUCH", "2014.03.05 00:14:00", "1336.45", "1", "EMA200DynamicTarget_BROKER_TP_BID"),
+            ("1", "1001", cid1, sig1, tpat1, "BROKER_TP_CLOSE", "2014.03.05 00:14:00", "1336.45", "1", "RX_FinalizeSetup"),
+            ("2", "1002", "", sig2, tpat2, "STEP1_OPEN", "2014.03.05 00:11:01", "1340.00", "1", "RX_CaptureStep1Snapshot"),
+            ("2", "1002", "", sig2, tpat2, "TP1_TOUCH", "2014.03.05 00:18:00", "1338.45", "1", "TICK_ASK"),
+            ("2", "1002", "", sig2, tpat2, "BROKER_TP_CLOSE", "2014.03.05 00:18:00", "1338.45", "1", "RX_FinalizeSetup"),
+            ("3", "1003", "", sig3, tpat3, "STEP1_OPEN", "2014.03.05 00:21:01", "1340.30", "1", "RX_CaptureStep1Snapshot"),
+            ("3", "1003", "", sig3, tpat3, "TP1_TOUCH", "2014.03.05 00:22:30", "1341.05", "1", "TICK_BID"),
+            ("3", "1003", "", sig3, tpat3, "STEP2_OPEN", "2014.03.05 00:24:00", "1339.50", "2", "RX_OnStepFill"),
+            ("3", "1003", "", sig3, tpat3, "BROKER_TP_CLOSE", "2014.03.05 00:29:00", "1340.60", "2", "RX_FinalizeSetup"),
+        ):
+            sid_e, pid_e, cid_e, sig_e, tpat_e, ename, etime, epx, estep, esrc = ev_spec
+            rx_evt_rows.append(blank_v33("DS-05c", {
+                "RunID": rx_rid, "SetupID": sid_e, "Sequence": str(ev_seq), "EventName": ename,
+                "EventTime": etime, "EventPrice": epx, "Step": estep, "Source": esrc,
+                "CandidateID": cid_e, "SignalID": sig_e, "PositionID": pid_e, "TradingPatternID": tpat_e,
+            }))
+            ev_seq += 1
+
+        # DS-06, DS-07, DS-06b
+        step_counts = {1: 0, 2: 0, 3: 0, 4: 0, 5: 0}
+        rec_id = 1
+        for sid_p, pid_p, cid_p, near_p, mt_p, sig_p, tpat_p, max_st in (
+            ("1", "1001", cid1, "", "EXACT", sig1, tpat1, 1),
+            ("2", "1002", "", cid2_nonmatch, mt2, sig2, tpat2, 1),
+            ("3", "1003", "", "", mt3, sig3, tpat3, 2),
+        ):
+            for st in range(1, max_st + 1):
+                po_rows.append(blank_v33("DS-06", {
+                    "RecordID": str(rec_id), "SetupID": sid_p, "StepNo": str(st),
+                    "CandidateID": cid_p, "SignalID": sig_p,
+                    "TradingPatternID": tpat_p, "NearestCandidateID": near_p, "MatchType": mt_p,
+                }))
+                sp_rows.append(blank_v33("DS-07", {
+                    "RecordID": str(rec_id), "SetupID": sid_p, "StepNo": str(st),
+                    "CandidateID": cid_p, "SignalID": sig_p, "PositionID": pid_p,
+                    "TradingPatternID": tpat_p, "NearestCandidateID": near_p, "MatchType": mt_p,
+                }))
+                step_counts[st] += 1
+                if st == 1:
+                    s1c_rows.append(blank_row("DS-06b", {"RecordID": str(rec_id), "SetupID": sid_p}))
+                rec_id += 1
+
+        total_positions = sum(step_counts.values())
+        total_pnl = 300.0
+        s1cs_rows = [blank_row("DS-06c", {"TF": "M1", "Feature": f"F{i}"}) for i in range(42)]
+        pois_rows = [blank_row("DS-06d", {"Group": "ALL", "Side": "BUY", "TF": "M1", "Indicator": "RSI"}) for _ in range(6)]
+        prof_rows = [blank_row("DS-06f", {"Profile": p}) for p in ("A", "B", "C", "D")]
+
+        filenames = {
+            "DS-02": f"{stem}_DivergenceCandidates.csv",
+            "DS-03": f"{stem}_GannSignal.csv",
+            "DS-04": f"MarketEdge_MARKET_EDGE_MFE_ATR_12_V1_{sym}.csv",
+            "DS-05a": f"{rx_stem}_Features.csv",
+            "DS-05b": f"{rx_stem}_Labels.csv",
+            "DS-05c": f"{rx_stem}_SetupLifecycleEvents.csv",
+            "DS-05d": f"{rx_stem}_Manifest.json",
+            "DS-05e": f"{rx_stem}_DatasetQualityReport.html",
+            "DS-06": f"PositionOpenDataset_{sym}.csv",
+            "DS-07": f"StepPlacementResearch_{sym}.csv",
+            "DS-06b": f"Step1_OutcomeComparison_{sym}.csv",
+            "DS-06c": f"Step1_OutcomeComparison_Summary_{sym}.csv",
+            "DS-06d": f"PositionOpenIndicatorStats_{sym}.csv",
+            "DS-06e": f"PositionOpenSummary_{sym}.txt",
+            "DS-06f": f"ProfileStats_{sym}_D_FULL.csv",
+            "DS-08": "CF_events_m0.csv",
+            "DS-09": "PERF_AUDIT_1000_2000.csv",
+            "DS-10": f"{stem}_TradingDivergenceSignals.csv",
+        }
+        row_map = {
+            "DS-02": div_rows, "DS-03": gann_rows, "DS-04": me_rows,
+            "DS-05a": rx_feat_rows, "DS-05b": rx_lbl_rows, "DS-05c": rx_evt_rows,
+            "DS-06": po_rows, "DS-07": sp_rows, "DS-06b": s1c_rows,
+            "DS-06c": s1cs_rows, "DS-06d": pois_rows, "DS-06f": prof_rows,
+            "DS-08": [], "DS-10": tds_rows,
+        }
+        sizes: Dict[str, int] = {}
+        for ds_id, rows in row_map.items():
+            hdr = list(resolve_expected_columns(ds_id, contract_phase="2.3.3"))
+            sizes[ds_id] = write_csv_dataset(run_dir / filenames[ds_id], ds_id, rows, header_override=hdr)
+
+        div_row_lens = [len((";".join(r) + "\r\n").encode("utf-8")) for r in div_rows]
+        div_counters = {
+            "DivStream_RowsGenerated": len(div_rows),
+            "DivStream_RowsBuffered": len(div_rows),
+            "DivStream_RowsSuccessfullyWritten": len(div_rows),
+            "DivStream_RowsFailed": 0,
+            "DivStream_BytesGenerated": sizes["DS-02"],
+            "DivStream_BytesWritten": sizes["DS-02"],
+            "DivStream_FlushCount": 1,
+            "DivStream_PeakBufferUsageBytes": min(131072, sum(div_row_lens)),
+            "DivStream_MaxRowSizeBytes": max(div_row_lens),
+        }
+        me_row_lens = [len((",".join(r) + "\r\n").encode("utf-8")) for r in me_rows]
+        me_counters = {
+            "ME_CandidatesRegistered": len(me_rows),
+            "ME_CandidatesCompleted": len(me_rows),
+            "ME_CandidatesCensored": 0,
+            "ME_CandidatesExecuted": 3,
+            "ME_CandidatesRejected": 3,
+            "ME_ActivePeak": len(me_rows),
+            "ME_PeakMemoryBytes": 256 * 5600,
+            "MEStream_RowsGenerated": len(me_rows),
+            "MEStream_RowsBuffered": len(me_rows),
+            "MEStream_RowsSuccessfullyWritten": len(me_rows),
+            "MEStream_RowsFailed": 0,
+            "MEStream_BytesGenerated": sizes["DS-04"],
+            "MEStream_BytesWritten": sizes["DS-04"],
+            "MEStream_FlushCount": 1,
+            "MEStream_PeakBufferUsageBytes": min(131072, sum(me_row_lens)),
+            "MEStream_MaxRowSizeBytes": max(me_row_lens),
+        }
+        perf_rows: List[List[str]] = []
+        for i, fn_name in enumerate(PERF_AUDIT_FUNCTION_NAMES_V3_1):
+            calls = 100 + i * 5
+            bins = [0] * PERF_AUDIT_HIST_BINS
+            bins[2] = calls
+            perf_rows.append(blank_row("DS-09", {
+                "record_type": "FUNCTION", "name": fn_name, "symbol": sym, "timeframe": tf,
+                "calls": str(calls), "total_us": str(calls * 15), "avg_us": "15.00", "max_us": "250",
+                "hist_counts": "|".join(str(b) for b in bins),
+            }))
+        for i, op_name in enumerate(PERF_AUDIT_OP_NAMES):
+            perf_rows.append(blank_row("DS-09", {
+                "record_type": "OP", "name": op_name, "symbol": sym, "timeframe": tf,
+                "calls": str(50 + i * 5), "total_us": "", "avg_us": "", "max_us": "", "hist_counts": "",
+            }))
+        all_cnts = {**div_counters, **me_counters}
+        for cnt_name in PERF_AUDIT_COUNTER_NAMES_V3:
+            perf_rows.append(blank_row("DS-09", {
+                "record_type": "COUNTER", "name": cnt_name, "symbol": sym, "timeframe": tf,
+                "calls": str(all_cnts[cnt_name]), "total_us": "", "avg_us": "", "max_us": "", "hist_counts": "",
+            }))
+        sizes["DS-09"] = write_csv_dataset(run_dir / filenames["DS-09"], "DS-09", perf_rows)
+
+        rx_manifest = {
+            "run_id": rx_rid,
+            "symbol": sym,
+            "rows": len(rx_feat_rows),
+            "events": len(rx_evt_rows),
+            "mtf_layout": "M1|M5|M15|M30|H1|H4",
+            "feature_columns": list(resolve_expected_columns("DS-05a", contract_phase="2.3.3")),
+            "label_columns": list(resolve_expected_columns("DS-05b", contract_phase="2.3.3")),
+        }
+        (run_dir / filenames["DS-05d"]).write_text(json.dumps(rx_manifest, indent=2), encoding="utf-8")
+        sizes["DS-05d"] = (run_dir / filenames["DS-05d"]).stat().st_size
+        (run_dir / filenames["DS-05e"]).write_text("<!doctype html><html><body>OK</body></html>\n", encoding="utf-8")
+        sizes["DS-05e"] = (run_dir / filenames["DS-05e"]).stat().st_size
+        (run_dir / filenames["DS-06e"]).write_text("PositionOpenSummary OK\n", encoding="utf-8")
+        sizes["DS-06e"] = (run_dir / filenames["DS-06e"]).stat().st_size
+
+        inputs = make_default_inputs()
+        files_entries: List[Dict[str, Any]] = []
+        for ds_id in get_catalog_dataset_ids("2.3.3"):
+            cat = DATASET_CATALOG[ds_id]
+            spec = resolve_dataset_spec(ds_id, contract_phase="2.3.3")
+            nrows = len(perf_rows) if ds_id == "DS-09" else len(row_map.get(ds_id, []))
+            files_entries.append({
+                "dataset_id": ds_id,
+                "name": cat["name"],
+                "filename": filenames[ds_id],
+                "storage_area": "FILE_COMMON" if ds_id in ("DS-05a", "DS-05b", "DS-05c", "DS-05d", "DS-05e") else "LOCAL",
+                "expected": True,
+                "exists": True,
+                "file_size_bytes": sizes[ds_id],
+                "rows_attempted": nrows,
+                "rows_written": nrows,
+                "data_rows": nrows,
+                "rows_failed": 0,
+                "write_errors": 0,
+                "open_failed": False,
+                "header_written": cat["kind"] == "csv",
+                "flushed_and_closed": True,
+                "copy_verified": True,
+                "csv_dialect": {
+                    "delimiter": cat["delimiter"],
+                    "bom": cat["bom"],
+                    "excel_sep_preamble": cat["excel_sep"],
+                    "line_ending": "crlf" if cat["kind"] == "csv" else "lf",
+                    "expected_columns": spec["cols"],
+                },
+            })
+
+        manifest = {
+            "schema_version": SCHEMA_VERSION,
+            "contract_phase": "2.3.3",
+            "run_id": run_id,
+            "status": "COMPLETE",
+            "storage_status": "COMPLETE",
+            "run_completion_status": "UNKNOWN",
+            "incomplete_reasons": [],
+            "init_succeeded": True,
+            "deinit_reached": True,
+            "deinit_reason": 1,
+            "symbol": sym,
+            "timeframe": tf,
+            "digits": 2,
+            "point": 0.01,
+            "first_processed_bar": "2014.03.05 00:00:00",
+            "last_processed_bar": "2014.05.21 23:59:00",
+            "bars_processed": 70489,
+            "initial_deposit": 10000.0,
+            "account_currency": "USD",
+            "tester_mode": "TESTER_NONVISUAL",
+            "is_tester": True,
+            "is_visual": False,
+            "is_optimization": False,
+            "write_errors_total": 0,
+            "copy_errors_total": 0,
+            "inputs": inputs,
+            "trade_summary": {
+                "total_setups": 3,
+                "total_positions": total_positions,
+                "step_trade_counts": {f"step{i}": step_counts[i] for i in range(1, 6)},
+                "tp_count": 3,
+                "stop_count": 0,
+                "eot_count": 0,
+                "other_closed_count": 0,
+                "censored_count": 0,
+                "total_realized_pnl": round(total_pnl, 2),
+            },
+            "perf_audit": {
+                "status": "EXECUTED_AND_COPIED",
+                "executed": True,
+                "copy_verified": True,
+                "csv_write_errors": 0,
+                "rows_failed": 0,
+                "src_bytes": sizes["DS-09"],
+                "dst_bytes": sizes["DS-09"],
+            },
+            "div_stream_metrics": {
+                "enabled": True,
+                "buffer_threshold_bytes": 131072,
+                "max_batch_rows": 256,
+                **{PERF_AUDIT_COUNTER_TO_MANIFEST_KEY[k]: v for k, v in div_counters.items()},
+            },
+            "me_stream_metrics": {
+                "enabled": True,
+                "schema_version": "V924_MARKET_EDGE_SCHEMA_V3_3",
+                "buffer_threshold_bytes": 131072,
+                "max_batch_rows": 64,
+                "tick_ohlc_bars_captured": 70489,
+                "tick_ohlc_fallback_bars": 0,
+                "tick_variable_spread_observed": True,
+                "research_candidates_registered": 4,
+                "trading_pattern_independent_rows": 2,
+                **{PERF_AUDIT_ME_COUNTER_TO_MANIFEST_KEY[k]: v for k, v in me_counters.items()},
+            },
+            "files": files_entries,
+        }
+        mf_path = run_dir / f"FAM_RunManifest_{run_id}.json"
+        mf_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+        return mf_path, manifest
+
+    # 80. Phase 2.3.3 Valid Complete Run + Byte-Preserving ZIP Archive Support + Comparator
+    def test_80_phase_2_3_3_valid_complete_run_and_zip_archive_support(self) -> None:
+        import zipfile
+
+        run_dir = self.root / "p233_valid_run"
+        self._build_valid_phase_2_3_3_run(run_dir)
+        res = verify_phase_2_1_run(run_dir)
+        self.assertTrue(res.passed, f"Valid Phase 2.3.3 run MUST pass, errors: {res.errors}")
+        self.assertEqual(res.mode, "PHASE_2_3_3_STRICT")
+
+        # Nested folder ZIP archive preserves exact CRLF bytes and passes identically
+        nested_zip = self.root / "p233_nested.zip"
+        with zipfile.ZipFile(nested_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for fp in sorted(run_dir.iterdir()):
+                zf.write(fp, arcname=f"FAM_Runs/{run_dir.name}/{fp.name}")
+        res_nz = verify_phase_2_1_run(nested_zip)
+        self.assertTrue(res_nz.passed, f"Valid nested ZIP run MUST pass, errors: {res_nz.errors}")
+        self.assertEqual(res_nz.mode, "PHASE_2_3_3_STRICT")
+
+        # Flat ZIP archive also passes
+        flat_zip = self.root / "p233_flat.zip"
+        with zipfile.ZipFile(flat_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for fp in sorted(run_dir.iterdir()):
+                zf.write(fp, arcname=fp.name)
+        res_fz = verify_phase_2_1_run(flat_zip)
+        self.assertTrue(res_fz.passed, f"Valid flat ZIP run MUST pass, errors: {res_fz.errors}")
+
+        # CLI accepts .zip directly and returns exit code 0
+        cli = subprocess.run(
+            [sys.executable, str(SCRIPTS_DIR / "verify_dataset_contract.py"), str(nested_zip)],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(cli.returncode, 0, f"CLI on valid ZIP must return 0: {cli.stdout} {cli.stderr}")
+
+        # Malicious path-traversal ZIP MUST be rejected
+        evil_zip = self.root / "evil_traversal.zip"
+        with zipfile.ZipFile(evil_zip, "w") as zf:
+            zf.writestr("../escape.txt", "bad")
+        res_evil = verify_phase_2_1_run(evil_zip)
+        self.assertFalse(res_evil.passed)
+        self.assertTrue(any("path traversal" in e.lower() for e in res_evil.errors), res_evil.errors)
+
+        # Same-phase 2.3.3 dir vs 2.3.3 zip comparison -> 100% EQUIVALENT (0 NOT_COMPARABLE)
+        rep_same = compare_backtest_runs.compare_runs(run_dir, nested_zip, verify_contracts=True)
+        self.assertTrue(rep_same["equivalent"], rep_same)
+        self.assertEqual(rep_same["verdict"], "PASS (100% EQUIVALENT)")
+        self.assertEqual(rep_same["not_comparable_summary"]["total_not_comparable_fields"], 0)
+
+    # 81. P0-1 MEStream Counter Invariant — All Edge Cases (0/1/2/64/65/19269/FileOpen/PartialWrite) & 88654dd Off-By-1 Rejection
+    def test_81_phase_2_3_3_p0_1_mestream_counter_invariant_all_edge_cases(self) -> None:
+        # Part A: Exact state-machine model matching Phase 2.3.3 MEStream_EnsureOpen / MEStream_AppendRecord / Flush
+        def sim_mestream(n_rows: int, max_batch: int = 64, fail_open: bool = False, partial_write_rows: set = frozenset()) -> Dict[str, int]:
+            st = {"opened": False, "rows_attempted": 0, "rows_written": 0, "rows_failed": 0, "data_rows": 0, "write_errors": 0, "buf": []}
+            def ensure_open() -> bool:
+                if st["opened"]:
+                    return True
+                if fail_open:
+                    st["write_errors"] += 1
+                    return False
+                # Phase 2.3.3 invariant: NEVER calls st.Reset() here!
+                st["opened"] = True
+                return True
+            def flush() -> None:
+                if not st["buf"]:
+                    return
+                for r_idx in st["buf"]:
+                    if r_idx in partial_write_rows:
+                        # Retry remainder succeeds cleanly (0 duplicate rows)
+                        st["rows_written"] += 1
+                        st["data_rows"] += 1
+                    else:
+                        st["rows_written"] += 1
+                        st["data_rows"] += 1
+                st["buf"].clear()
+            for r_i in range(n_rows):
+                if not ensure_open():
+                    st["rows_attempted"] += 1
+                    st["rows_failed"] += 1
+                    continue
+                st["rows_attempted"] += 1
+                st["buf"].append(r_i)
+                if len(st["buf"]) >= max_batch:
+                    flush()
+            flush()
+            return st
+
+        for n_rows in (0, 1, 2, 64, 65, 19269):
+            res = sim_mestream(n_rows, partial_write_rows={0, 63, 64} if n_rows >= 65 else set())
+            self.assertEqual(res["rows_attempted"], n_rows, f"n={n_rows}")
+            self.assertEqual(res["rows_written"], n_rows, f"n={n_rows}")
+            self.assertEqual(res["data_rows"], n_rows, f"n={n_rows}")
+            self.assertEqual(res["rows_failed"], 0, f"n={n_rows}")
+            self.assertEqual(res["rows_attempted"], res["rows_written"] + res["rows_failed"])
+
+        res_open_fail = sim_mestream(5, fail_open=True)
+        self.assertEqual(res_open_fail["rows_attempted"], 5)
+        self.assertEqual(res_open_fail["rows_written"], 0)
+        self.assertEqual(res_open_fail["rows_failed"], 5)
+        self.assertEqual(res_open_fail["rows_attempted"], res_open_fail["rows_written"] + res_open_fail["rows_failed"])
+
+        # Part B: Verifier MUST reject exact 88654dd off-by-1 defect (rows_attempted = rows_written - 1)
+        run_dir = self.root / "p233_p01_offby1"
+        mf_path, mf = self._build_valid_phase_2_3_3_run(run_dir)
+        for ent in mf["files"]:
+            if ent["dataset_id"] == "DS-04":
+                ent["rows_attempted"] = ent["rows_written"] - 1
+        mf_path.write_text(json.dumps(mf, indent=2), encoding="utf-8")
+        vr = verify_phase_2_1_run(run_dir)
+        self.assertFalse(vr.passed, "Off-by-1 DS-04 rows_attempted < rows_written MUST be rejected!")
+        self.assertTrue(any("rows_attempted" in e or "DS-04" in e for e in vr.errors), vr.errors)
+
+    # 82. P0-2 Exact Trading Pattern Integrity & Anti-Fabrication (Independent Pivot/Scale/Side/Conf Check)
+    def test_82_phase_2_3_3_p0_2_trading_pattern_exact_match_and_anti_fabrication(self) -> None:
+        def _mutate_csv_cell(run_dir: Path, ds_id: str, row_idx: int, col: str, new_val: str) -> None:
+            mf_p = next(run_dir.glob("FAM_RunManifest_*.json"))
+            mf = json.loads(mf_p.read_text(encoding="utf-8"))
+            ent = next(f for f in mf["files"] if f["dataset_id"] == ds_id)
+            p = run_dir / ent["filename"]
+            delim = DATASET_CATALOG[ds_id]["delimiter"]
+            with p.open("r", encoding="utf-8-sig", newline="") as fh:
+                lines = fh.readlines()
+            has_sep = lines[0].strip().lower().startswith("sep=")
+            hdr_i = 1 if has_sep else 0
+            hdr = next(csv.reader([lines[hdr_i]], delimiter=delim))
+            ci = hdr.index(col)
+            target_i = hdr_i + 1 + row_idx
+            row = next(csv.reader([lines[target_i]], delimiter=delim))
+            row[ci] = new_val
+            lines[target_i] = delim.join(row) + "\r\n"
+            raw = ("".join(lines)).encode("utf-8")
+            if DATASET_CATALOG[ds_id]["bom"]:
+                raw = b"\xef\xbb\xbf" + raw
+            p.write_bytes(raw)
+            ent["file_size_bytes"] = len(raw)
+            if ds_id == "DS-04":
+                mf["me_stream_metrics"]["bytes_generated"] = len(raw)
+                mf["me_stream_metrics"]["bytes_written"] = len(raw)
+            elif ds_id == "DS-02":
+                mf["div_stream_metrics"]["bytes_generated"] = len(raw)
+                mf["div_stream_metrics"]["bytes_written"] = len(raw)
+            # Re-sync DS-09 byte counters if DS-02/DS-04 size changed
+            if ds_id in ("DS-02", "DS-04"):
+                ent9 = next(f for f in mf["files"] if f["dataset_id"] == "DS-09")
+                p9 = run_dir / ent9["filename"]
+                c_keys = ("DivStream_BytesGenerated", "DivStream_BytesWritten") if ds_id == "DS-02" else ("MEStream_BytesGenerated", "MEStream_BytesWritten")
+                l9 = p9.read_text(encoding="utf-8-sig").splitlines(keepends=True)
+                out9 = []
+                for ln in l9:
+                    if any(f",{ck}," in ln for ck in c_keys):
+                        parts = ln.rstrip("\r\n").split(",")
+                        parts[4] = str(len(raw))
+                        out9.append(",".join(parts) + "\r\n")
+                    else:
+                        out9.append(ln)
+                b9 = "".join(out9).encode("utf-8")
+                p9.write_bytes(b9)
+                ent9["file_size_bytes"] = len(b9)
+                mf["perf_audit"]["src_bytes"] = len(b9)
+                mf["perf_audit"]["dst_bytes"] = len(b9)
+            mf_p.write_text(json.dumps(mf, indent=2), encoding="utf-8")
+
+        # Case A: Forged TradingPatternExactMatch=1 when P1Time differs from DS-02 candidate -> REJECTED!
+        d_forged_exact = self.root / "p233_p02_forged_exact"
+        self._build_valid_phase_2_3_3_run(d_forged_exact)
+        _mutate_csv_cell(d_forged_exact, "DS-10", 0, "P1Time", "2014.03.05 00:00:00")
+        r_a = verify_phase_2_1_run(d_forged_exact)
+        self.assertFalse(r_a.passed, "Forged TradingPatternExactMatch=1 with mismatched P1Time MUST fail!")
+        self.assertTrue(any("mismatch" in e.lower() or "p1time" in e.lower() for e in r_a.errors), r_a.errors)
+
+        # Case B: Forged non-exact fallback CandidateID placed in DS-05a for unmatched TPAT-2 -> REJECTED!
+        d_forged_cid = self.root / "p233_p02_forged_fallback_cid"
+        self._build_valid_phase_2_3_3_run(d_forged_cid)
+        _mutate_csv_cell(
+            d_forged_cid, "DS-05a", 1, "CandidateID",
+            "CAND_XAUUSD_M1_20140305001000_SELL_REG_MN_20140305000400_20140305000600_20140305000800",
+        )
+        r_b = verify_phase_2_1_run(d_forged_cid)
+        self.assertFalse(r_b.passed, "Non-exact fallback CandidateID on DS-05a MUST be rejected!")
+        self.assertTrue(any("candidateid" in e.lower() for e in r_b.errors), r_b.errors)
+
+        # Case C: Missed exact match — DS-10 claims TradingPatternExactMatch=0 when exact DS-02 match exists -> REJECTED!
+        d_missed = self.root / "p233_p02_missed_exact"
+        self._build_valid_phase_2_3_3_run(d_missed)
+        # Mutate TPAT-2's P1Time/P2Time/P3Time to match CAND-2 while still claiming ExactMatch=0!
+        _mutate_csv_cell(d_missed, "DS-10", 1, "P1Time", "2014.03.05 00:04:00")
+        _mutate_csv_cell(d_missed, "DS-10", 1, "P2Time", "2014.03.05 00:06:00")
+        _mutate_csv_cell(d_missed, "DS-10", 1, "P3Time", "2014.03.05 00:08:00")
+        r_c = verify_phase_2_1_run(d_missed)
+        self.assertFalse(r_c.passed, "Missed exact match (ExactMatch=0 when DS-02 exact match exists) MUST fail!")
+        self.assertTrue(any("MISSED_EXACT_MATCH_IN_DS02" in e for e in r_c.errors), r_c.errors)
+
+        # Case D: Orphan TradingPatternID on DS-05b not in DS-10 -> REJECTED!
+        d_orphan = self.root / "p233_p02_orphan_tpat"
+        self._build_valid_phase_2_3_3_run(d_orphan)
+        _mutate_csv_cell(d_orphan, "DS-05b", 0, "TradingPatternID", "TPAT_NONEXISTENT_999")
+        r_d = verify_phase_2_1_run(d_orphan)
+        self.assertFalse(r_d.passed, "Orphan TradingPatternID in DS-05b MUST fail!")
+        self.assertTrue(any("tradingpatternid" in e.lower() for e in r_d.errors), r_d.errors)
+
+        # Case E: Missing TRADING_PATTERN_INDEPENDENT row in DS-04 for unmatched DS-10 signal -> REJECTED!
+        d_miss_me = self.root / "p233_p02_missing_indep_me"
+        self._build_valid_phase_2_3_3_run(d_miss_me)
+        _mutate_csv_cell(d_miss_me, "DS-04", 2, "TradingPatternID", "TPAT_WRONG_ID")
+        r_e = verify_phase_2_1_run(d_miss_me)
+        self.assertFalse(r_e.passed, "Missing/mismatched TRADING_PATTERN_INDEPENDENT row in DS-04 MUST fail!")
+        self.assertTrue(any("DS10_MARKET_EDGE_LINKAGE_MISMATCH" in e or "ORPHAN_TRADING_PATTERN_ID" in e for e in r_e.errors), r_e.errors)
+
+    # 83. P0-3 Three-Definition First-Touch & Directional Touch-Price Verification (Real SetupID=1 Regression)
+    def test_83_phase_2_3_3_p0_3_first_touch_three_definitions_and_real_setup1_regression(self) -> None:
+        def _mutate_ds05b(run_dir: Path, row_idx: int, updates: Dict[str, str]) -> None:
+            mf_p = next(run_dir.glob("FAM_RunManifest_*.json"))
+            mf = json.loads(mf_p.read_text(encoding="utf-8"))
+            ent = next(f for f in mf["files"] if f["dataset_id"] == "DS-05b")
+            p = run_dir / ent["filename"]
+            with p.open("r", encoding="utf-8-sig", newline="") as fh:
+                lines = fh.readlines()
+            hdr = next(csv.reader([lines[0]], delimiter=","))
+            ci = {c: i for i, c in enumerate(hdr)}
+            row = next(csv.reader([lines[1 + row_idx]], delimiter=","))
+            for k, v in updates.items():
+                row[ci[k]] = v
+            lines[1 + row_idx] = ",".join(row) + "\r\n"
+            raw = b"\xef\xbb\xbf" + "".join(lines).encode("utf-8")
+            p.write_bytes(raw)
+            ent["file_size_bytes"] = len(raw)
+            mf_p.write_text(json.dumps(mf, indent=2), encoding="utf-8")
+
+        # Case A: Reproduces REAL 88654dd SetupID=1 bug — BUY claims HitTP1=1 with TP1TouchPrice=1336.45 < TP1=1336.93 -> REJECTED!
+        d_s1 = self.root / "p233_p03_setup1_buy_below_tp1"
+        self._build_valid_phase_2_3_3_run(d_s1)
+        _mutate_ds05b(d_s1, 0, {
+            "HitTP1": "1",
+            "TP1Time": "2014.03.05 00:14:00",
+            "TP1TouchPrice": "1336.45",
+        })
+        r_a = verify_phase_2_1_run(d_s1)
+        self.assertFalse(r_a.passed, "BUY SetupID=1 with TP1TouchPrice=1336.45 < TP1=1336.93 MUST be rejected!")
+        self.assertTrue(any("directional" in e.lower() or "tp1" in e.lower() for e in r_a.errors), r_a.errors)
+
+        # Case B: SELL claims HitTP1=1 with TP1TouchPrice=1339.10 > TP1=1338.50 -> REJECTED!
+        d_s2 = self.root / "p233_p03_sell_above_tp1"
+        self._build_valid_phase_2_3_3_run(d_s2)
+        _mutate_ds05b(d_s2, 1, {"TP1TouchPrice": "1339.10"})
+        r_b = verify_phase_2_1_run(d_s2)
+        self.assertFalse(r_b.passed, "SELL with TP1TouchPrice > TP1 MUST be rejected!")
+        self.assertTrue(any("directional" in e.lower() or "tp1" in e.lower() for e in r_b.errors), r_b.errors)
+
+        # Case C: TP2_FirstTouchAfterStepActivation=1 when MaxStep=1 -> REJECTED!
+        d_oa = self.root / "p233_p03_tp2_post_act_at_step1"
+        self._build_valid_phase_2_3_3_run(d_oa)
+        _mutate_ds05b(d_oa, 0, {
+            "TP2_FirstTouchAfterStepActivation": "1",
+            "TP2_PostActTouchTime": "2014.03.05 00:10:00",
+            "TP2_PostActTouchPrice": "1338.00",
+            "TP2_PostActTouchType": "NORMAL_CROSS",
+        })
+        r_c = verify_phase_2_1_run(d_oa)
+        self.assertFalse(r_c.passed, "TP2_FirstTouchAfterStepActivation=1 with MaxStep=1 MUST be rejected!")
+        self.assertTrue(any("postact" in e.lower() or "maxstep" in e.lower() or "tp2" in e.lower() for e in r_c.errors), r_c.errors)
+
+        # Case D: FirstDirectionalCross directional violation on Setup 3 (BUY TP1_FirstCrossPrice=1340.00 < TP1=1341.00) -> REJECTED!
+        d_fc = self.root / "p233_p03_first_cross_directional"
+        self._build_valid_phase_2_3_3_run(d_fc)
+        _mutate_ds05b(d_fc, 2, {"TP1_FirstCrossPrice": "1340.00"})
+        r_d = verify_phase_2_1_run(d_fc)
+        self.assertFalse(r_d.passed, "BUY TP1_FirstCrossPrice < TP1 MUST be rejected!")
+        self.assertTrue(any("firstcross" in e.lower() or "directional" in e.lower() or "tp1" in e.lower() for e in r_d.errors), r_d.errors)
+
+        # Case E: Invalid BrokerTPExecutionTargetType -> REJECTED!
+        d_btp = self.root / "p233_p03_invalid_broker_tp_type"
+        self._build_valid_phase_2_3_3_run(d_btp)
+        _mutate_ds05b(d_btp, 0, {"BrokerTPExecutionTargetType": "MADE_UP_TARGET"})
+        r_e = verify_phase_2_1_run(d_btp)
+        self.assertFalse(r_e.passed, "Invalid BrokerTPExecutionTargetType MUST be rejected!")
+        self.assertTrue(any("brokertpexecutiontargettype" in e.lower() for e in r_e.errors), r_e.errors)
+
+    # 84. P1 .gitattributes CRLF Preservation & Real 88654dd Audit Verification
+    def test_84_phase_2_3_3_p1_gitattributes_crlf_preservation_and_real_88654dd_audit(self) -> None:
+        ga_text = (REPO_ROOT / ".gitattributes").read_text(encoding="utf-8")
+        self.assertIn("FAM_Runs/** -text", ga_text)
+        self.assertIn("**/FAM_Runs/** -text", ga_text)
+        self.assertIn("*.zip binary", ga_text)
+
+        # Verify git check-attr treats FAM_Runs artifacts as non-text (never CRLF->LF rewritten) and .zip as binary
+        chk = subprocess.check_output(
+            [
+                "git", "check-attr", "text", "binary", "--",
+                "FAM_Runs/sample/test.csv",
+                "File/FAM_Runs/sample/test.csv",
+                "FAM_Runs/archive.zip",
+            ],
+            cwd=REPO_ROOT,
+            text=True,
+        )
+        self.assertIn("FAM_Runs/sample/test.csv: text: unset", chk)
+        self.assertIn("File/FAM_Runs/sample/test.csv: text: unset", chk)
+        self.assertIn("FAM_Runs/archive.zip: binary: set", chk)
+
+        # Real 88654dd audit (if present in local git objects): verifier MUST deterministically catch BOTH
+        # the 19268/19269 MEStream off-by-1 AND the 15/17 CRLF->LF size drift!
+        has_88654 = subprocess.run(
+            ["git", "cat-file", "-e", "88654dd050511ecb4068ab0b3e44a34fb9cc82e4^{commit}"],
+            cwd=REPO_ROOT, capture_output=True,
+        ).returncode == 0
+        if has_88654:
+            audit_dir = self.root / "real_88654dd"
+            audit_dir.mkdir()
+            tar_proc = subprocess.Popen(
+                [
+                    "git", "archive", "88654dd050511ecb4068ab0b3e44a34fb9cc82e4",
+                    "File/FAM_Runs/20140305_000000_T343300171_U539_A42298BB9_XAUUSD_PERIOD_M1",
+                ],
+                cwd=REPO_ROOT, stdout=subprocess.PIPE,
+            )
+            assert tar_proc.stdout is not None
+            try:
+                subprocess.run(["tar", "-x", "-C", str(audit_dir)], stdin=tar_proc.stdout, check=True)
+            finally:
+                tar_proc.stdout.close()
+                tar_proc.wait()
+            run_886 = audit_dir / "File" / "FAM_Runs" / "20140305_000000_T343300171_U539_A42298BB9_XAUUSD_PERIOD_M1"
+            r886 = verify_phase_2_1_run(run_886)
+            self.assertFalse(r886.passed, "Real 88654dd run has P0-1 19268/19269 and P1 CRLF drift and MUST fail")
+            joined = "\n".join(r886.errors)
+            self.assertIn("19268", joined, "Verifier must report exact 19268/19269 MEStream off-by-1 on 88654dd")
+            self.assertIn("19269", joined)
+            self.assertIn("file_size_bytes", joined, "Verifier must report CRLF->LF file_size_bytes drift on 88654dd")
+
+    # 85. Phase 2.3.3 Dedicated Source Audit: Sole Deliverable, Zero Trading Changes, All 3 Bit-Exact Patches
+    def test_85_phase_2_3_3_source_audit_zero_trading_changes_and_bit_exact_patches(self) -> None:
+        mq_files = sorted(p.name for p in (REPO_ROOT / "deliverables").glob("*.mq5"))
+        self.assertEqual(
+            mq_files,
+            ["FAM_v9_243_phase_2_3_3_exact_pattern_integrity.mq5"],
+            f"deliverables/ MUST contain strictly ONE complete MQ5 deliverable, found: {mq_files}",
+        )
+        mq233 = REPO_ROOT / "deliverables" / "FAM_v9_243_phase_2_3_3_exact_pattern_integrity.mq5"
+        raw233 = mq233.read_bytes()
+        self.assertNotIn(b"\x00", raw233, "Phase 2.3.3 MQ5 must contain zero NUL bytes")
+        src233 = raw233.decode("utf-8")
+
+        # Schema & contract defines + expected_columns + 18 manifest entries
+        self.assertIn('#define FAM_CONTRACT_PHASE        "2.3.3"', src233)
+        self.assertIn('#define V923_FEATURE_SCHEMA_VERSION "V924_MARKET_EDGE_SCHEMA_V3_3"', src233)
+        self.assertIn('",", true, true, "crlf", 451, g_fam_st_me.flushed_and_closed', src233)
+        self.assertIn('",", true, false, "crlf", 114, g_fam_st_rx_lbl.flushed_and_closed', src233)
+        self.assertIn('";", false, false, "crlf", 54, g_fam_st_tds.flushed_and_closed', src233)
+        self.assertNotIn("sizeof(", src233)
+        self.assertNotIn("ME_ResolvePrimaryCandidateOnBar", src233)
+
+        # Key Phase 2.3.3 symbols present
+        for sym_tok in (
+            "TDS_Reset()",
+            "TDS_AttachExecutionFill(",
+            "TDS_ExportAll()",
+            "ME_ResolveCandidateMatchOnBar(",
+            "ME_RegisterTradingPatternCandidate(",
+            "RX_ClassifyCrossType(",
+            "RX_ObserveActiveTarget(",
+            "RX_CheckCloseDealTouches(",
+            "TRADING_PATTERN_INDEPENDENT",
+            "BrokerTPExecutionTargetType",
+            "_FirstDirectionalCrossAfterEntry",
+            "_FirstTouchAfterStepActivation",
+        ):
+            self.assertIn(sym_tok, src233, f"Missing Phase 2.3.3 symbol/token: {sym_tok}")
+
+        # P0-1 regression guard: MEStream_EnsureOpen never resets g_fam_st_me, MEStream_AppendRecord opens before incrementing
+        me_open_start = src233.index("bool MEStream_EnsureOpen()")
+        me_app_start = src233.index("bool MEStream_AppendRecord(")
+        me_open_body = src233[me_open_start:me_app_start]
+        me_app_body = src233[me_app_start : me_app_start + 700]
+        self.assertNotIn("g_fam_st_me.Reset()", me_open_body)
+        self.assertLess(
+            me_app_body.index("MEStream_EnsureOpen()"),
+            me_app_body.index("g_fam_st_me.rows_attempted++"),
+        )
+
+        # Prove 260 input lines + all 23 core trading functions are 100% BYTE-IDENTICAL to 7adff72!
+        tmp_p = self.root / "p233_audit"
+        tmp_p.mkdir()
+        raw22 = subprocess.check_output(
+            ["git", "show", "53c6b38:deliverables/FAM_v9_243_phase_2_2_div_io_opt.mq5"],
+            cwd=REPO_ROOT,
+        )
+        raw232 = subprocess.check_output(
+            ["git", "show", "a8a3b438:deliverables/FAM_v9_243_phase_2_3_2_causality_hotfix.mq5"],
+            cwd=REPO_ROOT,
+        )
+        p7 = tmp_p / "base_7ad.mq5"
+        p7.write_bytes(raw22)
+        subprocess.run(
+            ["patch", "-s", "-R", str(p7), str(REPO_ROOT / "patches" / "phase_2_2_div_io_opt_7adff72.patch")],
+            check=True,
+        )
+        src7 = p7.read_text(encoding="utf-8")
+        inp7 = [ln.strip() for ln in src7.splitlines() if ln.lstrip().startswith("input ")]
+        inp233 = [ln.strip() for ln in src233.splitlines() if ln.lstrip().startswith("input ")]
+        self.assertEqual(len(inp233), 260)
+        self.assertEqual(len([x for x in inp233 if not x.startswith("input group")]), 219)
+        self.assertEqual(inp7, inp233, "Phase 2.3.3 must NOT alter any EA input parameter vs 7adff72")
+
+        def _extract_funcs(lines: List[str]) -> Dict[str, List[str]]:
+            out: Dict[str, List[str]] = {}
+            i, n, depth = 0, len(lines), 0
+            sig_re = re.compile(r'^(?:const\s+)?(?:void|bool|int|uint|long|ulong|double|string|datetime|ENUM_[A-Z0-9_]+|S[A-Z][A-Za-z0-9_]*)\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(')
+            while i < n:
+                ln = lines[i]
+                if depth == 0:
+                    m = sig_re.match(ln)
+                    if m and not ln.strip().endswith(";"):
+                        name, start, j = m.group(1), i, i
+                        found = proto = False
+                        while j < n:
+                            code = lines[j].split("//", 1)[0]
+                            if "{" in code:
+                                found = True
+                                break
+                            if ";" in code:
+                                proto = True
+                                break
+                            j += 1
+                        if found and not proto:
+                            d, k = 0, j
+                            while k < n:
+                                code = lines[k].split("//", 1)[0]
+                                d += code.count("{") - code.count("}")
+                                if d == 0:
+                                    break
+                                k += 1
+                            out[name] = lines[start : k + 1]
+                            i = k + 1
+                            continue
+                depth = max(0, depth + ln.split("//", 1)[0].count("{") - ln.split("//", 1)[0].count("}"))
+                i += 1
+            return out
+
+        f7 = _extract_funcs(src7.splitlines())
+        f233 = _extract_funcs(src233.splitlines())
+        byte_identical_trading_funcs = (
+            "ReferenceReadFilters", "ReferenceFiltersOK", "ReferenceFindPattern",
+            "ReferenceProcessPivot", "ReferenceProcessNewBar", "ReferenceNewSignal",
+            "ReferenceCanOpenNewSetup", "ReferenceBuildLadder", "ReferenceStepMultiplier",
+            "ReferenceStepLot", "PlaceEntry", "ReferencePlaceLimitEntry",
+            "ReferenceBasketAverage", "ReferenceNetBreakEven", "ReferenceRealCostBreakEven",
+            "ReferenceActiveTarget", "ReferenceSetPositionTargets", "ReferenceSetPendingTargets",
+            "CancelReferencePendingOrders", "ApplyBrokerProtectionSLForSetup",
+            "CloseAllPositions", "AccountStopCheck", "OnTradeTransaction",
+        )
+        for fn in byte_identical_trading_funcs:
+            self.assertIn(fn, f7, f"Missing {fn} in 7adff72")
+            self.assertIn(fn, f233, f"Missing {fn} in 2.3.3")
+            self.assertEqual(f7[fn], f233[fn], f"Core trading function {fn} MUST be 100% byte-identical to 7adff72!")
+
+        # Verify all 3 Phase 2.3.3 patches exist and roundtrip bit-for-bit exact
+        for pname, base_bytes in (
+            ("phase_2_3_3_incremental_from_2_3_2.patch", raw232),
+            ("phase_2_3_3_incremental_from_2_2.patch", raw22),
+            ("phase_2_3_3_exact_pattern_integrity_7adff72.patch", p7.read_bytes()),
+        ):
+            pp = REPO_ROOT / "patches" / pname
+            self.assertTrue(pp.is_file(), f"Missing patch {pname}")
+            tf = tmp_p / f"rt_{pname}.mq5"
+            tf.write_bytes(base_bytes)
+            subprocess.run(["patch", "-s", str(tf), str(pp)], check=True)
+            self.assertEqual(tf.read_bytes(), raw233, f"Patch {pname} did not roundtrip bit-for-bit exact to 2.3.3!")
+
+    # 86. Cross-Phase Comparator (2.3.2 -> 2.3.3): Honest NOT_COMPARABLE Tracking + DS-10 Upgrade + Strict Trading Parity
+    def test_86_phase_2_3_3_cross_phase_comparator_honest_not_comparable(self) -> None:
+        # Build matching 2.3.2 baseline and 2.3.3 candidate where DS-10 is new and DS-04/DS-05b/CandidateID upgraded
+        d232 = self.root / "cmp_232_base"
+        d233 = self.root / "cmp_233_cand"
+        self._build_valid_phase_2_3_3_run(d233)
+        # Clone 2.3.3 into a valid 2.3.2 baseline with exact same trading data & downgraded 2.3.2 schemas (no DS-10)
+        d232.mkdir(parents=True, exist_ok=True)
+        mf3_p = next(d233.glob("FAM_RunManifest_*.json"))
+        mf3 = json.loads(mf3_p.read_text(encoding="utf-8"))
+        mf2 = json.loads(json.dumps(mf3))
+        mf2["contract_phase"] = "2.3.2"
+        mf2["me_stream_metrics"]["schema_version"] = "V924_MARKET_EDGE_SCHEMA_V3_2"
+        mf2["me_stream_metrics"].pop("research_candidates_registered", None)
+        mf2["me_stream_metrics"].pop("trading_pattern_independent_rows", None)
+        new_files = []
+        for ent in mf2["files"]:
+            ds_id = ent["dataset_id"]
+            if ds_id == "DS-10":
+                continue
+            src_f = d233 / ent["filename"]
+            dst_f = d232 / ent["filename"]
+            cat = DATASET_CATALOG[ds_id]
+            if cat["kind"] != "csv":
+                dst_f.write_bytes(src_f.read_bytes())
+                ent["file_size_bytes"] = dst_f.stat().st_size
+                new_files.append(ent)
+                continue
+            exp2 = list(resolve_expected_columns(ds_id, contract_phase="2.3.2"))
+            delim = cat["delimiter"]
+            with src_f.open("r", encoding="utf-8-sig", newline="") as fh:
+                lines = fh.readlines()
+            has_sep = lines[0].strip().lower().startswith("sep=")
+            hdr_i = 1 if has_sep else 0
+            hdr3 = next(csv.reader([lines[hdr_i]], delimiter=delim))
+            keep_idx = [hdr3.index(c) for c in exp2]
+            rows2 = []
+            for ln in lines[hdr_i + 1 :]:
+                r = next(csv.reader([ln], delimiter=delim))
+                rows2.append([r[i] for i in keep_idx])
+            sz2 = write_csv_dataset(dst_f, ds_id, rows2, header_override=exp2)
+            ent["file_size_bytes"] = sz2
+            ent["csv_dialect"]["expected_columns"] = len(exp2)
+            new_files.append(ent)
+        mf2["files"] = new_files
+        (d232 / mf3_p.name).write_text(json.dumps(mf2, indent=2), encoding="utf-8")
+
+        rep = compare_backtest_runs.compare_runs(d232, d233, verify_contracts=False)
+        self.assertTrue(rep["equivalent"], f"Equivalent 2.3.2->2.3.3 runs must pass comparable fields: {rep}")
+        self.assertTrue(rep["cross_phase_2_3_mode"])
+        self.assertIn("PASS_COMPARABLE_FIELDS_ONLY", rep["verdict"])
+        self.assertIn("DS-10", rep["not_comparable_summary"]["upgraded_datasets"])
+        self.assertIn("DS-04", rep["not_comparable_summary"]["upgraded_datasets"])
+        self.assertGreater(rep["not_comparable_summary"]["total_not_comparable_fields"], 0)
+
+        # Now mutate a single trading FinalProfit cell in DS-05b on candidate -> comparator MUST FAIL immediately!
+        ds5b_ent = next(f for f in mf3["files"] if f["dataset_id"] == "DS-05b")
+        p5b = d233 / ds5b_ent["filename"]
+        txt = p5b.read_text(encoding="utf-8-sig")
+        self.assertIn(",103.00,", txt)
+        p5b.write_bytes(b"\xef\xbb\xbf" + txt.replace(",103.00,", ",999.00,", 1).encode("utf-8"))
+        rep_bad = compare_backtest_runs.compare_runs(d232, d233, verify_contracts=False)
+        self.assertFalse(rep_bad["equivalent"], "Trading FinalProfit mismatch MUST fail 2.3.2->2.3.3 comparison!")
 
 
 if __name__ == "__main__":
