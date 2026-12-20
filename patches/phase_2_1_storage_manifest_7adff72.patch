@@ -1,0 +1,1607 @@
+diff --git a/Bot/v2_research_export_v2_live_p3_multimode_default_aggressive_step_features_patched.mq5 b/Bot/v2_research_export_v2_live_p3_multimode_default_aggressive_step_features_patched.mq5
+index 19ac48d..71dcd12 100644
+--- a/Bot/v2_research_export_v2_live_p3_multimode_default_aggressive_step_features_patched.mq5
++++ b/Bot/v2_research_export_v2_live_p3_multimode_default_aggressive_step_features_patched.mq5
+@@ -32,8 +32,12 @@ enum ENUM_FAM_PERF_OP
+ };
+ #define FAM_PERF_BUCKETS 18
+ 
+-bool  g_fam_perf_enabled=false;
+-int   g_fam_perf_research_depth=0;
++bool   g_fam_perf_enabled=false;
++int    g_fam_perf_research_depth=0;
++bool   g_fam_perf_executed=false;
++string g_fam_perf_last_csv="";
++int    g_fam_perf_last_csv_errors=0;
++int    g_fam_perf_last_rows=0;
+ ulong g_fam_perf_calls[FAM_PF_FN_COUNT];
+ ulong g_fam_perf_sum[FAM_PF_FN_COUNT];
+ ulong g_fam_perf_max[FAM_PF_FN_COUNT];
+@@ -55,6 +59,10 @@ string g_fam_perf_op_names[FAM_PO_OP_COUNT]=
+ void FAMPerfStart(const bool tester)
+ {
+    g_fam_perf_enabled=tester;
++   g_fam_perf_executed=false;
++   g_fam_perf_last_csv="";
++   g_fam_perf_last_csv_errors=0;
++   g_fam_perf_last_rows=0;
+    if(!tester) return;
+    g_fam_perf_research_depth=0;
+    for(int f=0;f<FAM_PF_FN_COUNT;f++)
+@@ -195,7 +203,15 @@ void FAMPerfReport(const int reason)
+          FileWrite(h,"OP",g_fam_perf_op_names[op],g_fam_perf_ops[op],"","","","","",
+                    _Symbol,EnumToString(_Period),reason)==0) csv_errors++;
+    }
+-   if(h!=INVALID_HANDLE) FileClose(h);
++   if(h!=INVALID_HANDLE)
++   {
++      FileFlush(h);
++      FileClose(h);
++   }
++   g_fam_perf_executed=true;
++   g_fam_perf_last_csv=(h!=INVALID_HANDLE ? filename : "");
++   g_fam_perf_last_csv_errors=csv_errors+(h==INVALID_HANDLE ? 1 : 0);
++   g_fam_perf_last_rows=(h!=INVALID_HANDLE ? (FAM_PF_FN_COUNT+FAM_PO_OP_COUNT) : 0);
+    Print("PERF_AUDIT|END|csv=",(h!=INVALID_HANDLE ? filename : "UNAVAILABLE"),"|csv_write_errors=",csv_errors);
+ }
+ // End FAM PERF_AUDIT_V1.
+@@ -1294,6 +1310,508 @@ input group "=============== Fast Backtest Mode ==============="
+ input bool  inp_fast_backtest_mode = true;
+ input bool  inp_tester_screenshot_enable = false; // Opt in to STOP/WIN PNGs in Strategy Tester; live behavior unchanged.
+ //========================================================
++// Phase 2.1: Run Isolation, Verifiable Agent Copy & Manifest Infrastructure
++// Strictly Observational — zero changes to trading/signal/ladder/PnL logic.
++// Live mode (g_testing == false) keeps all existing paths and behavior intact.
++//========================================================
++#define FAM_EA_VERSION_STR        "9.243"
++#ifndef FAM_BUILD_COMMIT
++#define FAM_BUILD_COMMIT          "UNKNOWN"
++#endif
++#define FAM_MANIFEST_SCHEMA_VER   "FAM_RUN_MANIFEST_V1"
++#define FAM_CONTRACT_PHASE        "2.1"
++
++bool     g_fam_run_active            = false;
++string   g_fam_run_id                = "";
++string   g_fam_run_dir               = "";
++double   g_fam_run_initial_deposit   = 0.0;
++datetime g_fam_run_first_bar         = 0;
++datetime g_fam_run_last_bar          = 0;
++long     g_fam_run_bars_processed    = 0;
++int      g_fam_run_write_errors      = 0;
++int      g_fam_run_copy_errors       = 0;
++// Per-dataset counters & metadata (observational only)
++string   g_fam_run_div_file          = "";
++int      g_fam_run_div_rows          = 0;
++int      g_fam_run_div_errors        = 0;
++string   g_fam_run_gann_file         = "";
++int      g_fam_run_gann_rows         = 0;
++int      g_fam_run_gann_errors       = 0;
++int      g_fam_run_me_rows           = 0;
++int      g_fam_run_me_errors         = 0;
++int      g_fam_run_po_rows           = 0;
++int      g_fam_run_po_errors         = 0;
++int      g_fam_run_sp_rows           = 0;
++int      g_fam_run_sp_errors         = 0;
++int      g_fam_run_s1c_rows          = 0;
++int      g_fam_run_s1c_errors        = 0;
++int      g_fam_run_s1cs_rows         = 0;
++int      g_fam_run_s1cs_errors       = 0;
++int      g_fam_run_pois_rows         = 0;
++int      g_fam_run_pois_errors       = 0;
++int      g_fam_run_posum_errors      = 0;
++int      g_fam_run_prof_rows         = 0;
++int      g_fam_run_prof_errors       = 0;
++string   g_fam_run_rx_stem           = "";
++int      g_fam_run_rx_rows           = 0;
++int      g_fam_run_rx_events         = 0;
++int      g_fam_run_rx_errors         = 0;
++int      g_fam_run_stop_png_saved    = 0;
++int      g_fam_run_win_png_saved     = 0;
++int      g_fam_run_png_errors        = 0;
++// Pre-cleanup trade/setup summary snapshot (captured before S2D_FinalCleanupOnly frees arrays)
++bool     g_fam_run_stats_snapshotted = false;
++int      g_fam_run_total_setups      = 0;
++int      g_fam_run_total_positions   = 0;
++int      g_fam_run_step_trades[5];
++int      g_fam_run_tp_count          = 0;
++int      g_fam_run_stop_count        = 0;
++int      g_fam_run_eot_count         = 0;
++int      g_fam_run_other_closed      = 0;
++int      g_fam_run_censored_count    = 0;
++double   g_fam_run_total_pnl         = 0.0;
++// Verifiable Agent -> FILE_COMMON copy results
++bool     g_fam_run_perf_copy_ok      = false;
++ulong    g_fam_run_perf_src_bytes    = 0;
++ulong    g_fam_run_perf_dst_bytes    = 0;
++string   g_fam_run_perf_copy_err     = "";
++bool     g_fam_run_cf_copy_ok        = false;
++ulong    g_fam_run_cf_src_bytes      = 0;
++ulong    g_fam_run_cf_dst_bytes      = 0;
++string   g_fam_run_cf_copy_err       = "";
++// Global CF_LogEvent & C2M2 handles (promoted from function-local static so OnDeinit flushes & closes cleanly)
++int      g_cf_fh                     = INVALID_HANDLE;
++string   g_cf_local_path             = "";
++int      g_cf_row_count              = 0;
++int      g_cf_write_errors           = 0;
++bool     g_cf_closed                 = false;
++int      g_c2m2_fh                   = INVALID_HANDLE;
++int      g_c2m2_row_count            = 0;
++int      g_c2m2_write_errors         = 0;
++
++string FAMRun_EscapeJson(const string s)
++{
++   string out = "";
++   int len = StringLen(s);
++   for(int i = 0; i < len; i++)
++   {
++      ushort ch = StringGetCharacter(s, i);
++      if(ch == '\\')      out += "\\\\";
++      else if(ch == '"')  out += "\\\"";
++      else if(ch == '\r') out += "\\r";
++      else if(ch == '\n') out += "\\n";
++      else if(ch == '\t') out += "\\t";
++      else if(ch < 32)    out += StringFormat("\\u%04X", (int)ch);
++      else                out += ShortToString(ch);
++   }
++   return out;
++}
++
++string FAMRun_JsonDouble(const double v)
++{
++   if(!MathIsValidNumber(v) || v == EMPTY_VALUE || v == DBL_MAX || v == -DBL_MAX)
++      return "null";
++   string s = DoubleToString(v, 8);
++   int dot = StringFind(s, ".");
++   if(dot >= 0)
++   {
++      int end = StringLen(s) - 1;
++      while(end > dot + 1 && StringGetCharacter(s, end) == '0')
++         end--;
++      s = StringSubstr(s, 0, end + 1);
++   }
++   return s;
++}
++
++string FAMRun_SanitizeToken(const string raw)
++{
++   string out = "";
++   int len = StringLen(raw);
++   for(int i = 0; i < len; i++)
++   {
++      ushort c = StringGetCharacter(raw, i);
++      bool ok = ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
++                 (c >= '0' && c <= '9') || c == '_' || c == '-');
++      out += (ok ? ShortToString(c) : "_");
++   }
++   if(out == "") out = "X";
++   return out;
++}
++
++uint FAMRun_HashString32(const string s)
++{
++   // 32-bit FNV-1a hash (same MQL5-safe uint idiom as S2B_HashString32; zero PRNG side effect)
++   uint h = 2166136261u;
++   int len = StringLen(s);
++   for(int i = 0; i < len; i++)
++   {
++      h ^= (uint)StringGetCharacter(s, i);
++      h *= 16777619u;
++   }
++   return h;
++}
++
++string FAMRun_TimeISO(const datetime t)
++{
++   if(t <= 0) return "";
++   return TimeToString(t, TIME_DATE | TIME_MINUTES | TIME_SECONDS);
++}
++
++string FAMRun_GetId()
++{
++   return g_fam_run_id;
++}
++
++string FAMRun_CommonPath(const string filename)
++{
++   if(!g_fam_run_active || g_fam_run_dir == "")
++      return filename;
++   if(StringFind(filename, g_fam_run_dir + "\\") == 0)
++      return filename;
++   return g_fam_run_dir + "\\" + filename;
++}
++
++ulong FAMRun_QueryFileSize(const string rel_path, const bool is_common, bool &exists_out)
++{
++   int flags_exist = is_common ? FILE_COMMON : 0;
++   exists_out = FileIsExist(rel_path, flags_exist);
++   if(!exists_out) return 0;
++   int open_flags = FILE_READ | FILE_BIN | FILE_SHARE_READ | FILE_SHARE_WRITE | flags_exist;
++   int h = FileOpen(rel_path, open_flags);
++   if(h == INVALID_HANDLE) return 0;
++   ulong sz = FileSize(h);
++   FileClose(h);
++   return sz;
++}
++
++bool FAMRun_CopyLocalFileToRunFolder(const string src_local, const string dst_filename_in_run,
++                                     ulong &out_src_bytes, ulong &out_dst_bytes, string &out_err)
++{
++   out_src_bytes = 0;
++   out_dst_bytes = 0;
++   out_err = "";
++   if(!g_fam_run_active || g_fam_run_dir == "")
++   {
++      out_err = "RUN_FOLDER_INACTIVE";
++      return false;
++   }
++   if(src_local == "")
++   {
++      out_err = "EMPTY_SOURCE_PATH";
++      return false;
++   }
++   bool src_exists = false;
++   out_src_bytes = FAMRun_QueryFileSize(src_local, false, src_exists);
++   if(!src_exists)
++   {
++      out_err = "SOURCE_NOT_FOUND:" + src_local;
++      return false;
++   }
++   string dst_common = FAMRun_CommonPath(dst_filename_in_run);
++   bool copied = FileCopy(src_local, 0, dst_common, FILE_COMMON | FILE_REWRITE);
++   if(!copied)
++   {
++      // Explicit binary fallback — never deletes source file
++      int hs = FileOpen(src_local, FILE_READ | FILE_BIN | FILE_SHARE_READ | FILE_SHARE_WRITE);
++      if(hs != INVALID_HANDLE)
++      {
++         int hd = FileOpen(dst_common, FILE_WRITE | FILE_BIN | FILE_COMMON);
++         if(hd != INVALID_HANDLE)
++         {
++            uchar buf[];
++            ArrayResize(buf, 65536);
++            bool io_ok = true;
++            while(!FileIsEnding(hs))
++            {
++               uint rd = FileReadArray(hs, buf, 0, 65536);
++               if(rd == 0) break;
++               uint wr = FileWriteArray(hd, buf, 0, (int)rd);
++               if(wr != rd) { io_ok = false; break; }
++            }
++            FileFlush(hd);
++            FileClose(hd);
++            copied = io_ok;
++         }
++         FileClose(hs);
++      }
++   }
++   bool dst_exists = false;
++   out_dst_bytes = FAMRun_QueryFileSize(dst_common, true, dst_exists);
++   if(!copied || !dst_exists || out_dst_bytes != out_src_bytes || (out_src_bytes > 0 && out_dst_bytes == 0))
++   {
++      out_err = StringFormat("COPY_VERIFY_FAILED|src=%s|dst=%s|src_bytes=%I64u|dst_bytes=%I64u|dst_exists=%d|err=%d",
++                             src_local, dst_common, out_src_bytes, out_dst_bytes, (dst_exists ? 1 : 0), GetLastError());
++      Print("FAM_RUN_COPY_ERROR|", out_err);
++      g_fam_run_copy_errors++;
++      return false;
++   }
++   return true;
++}
++
++void CF_Reset()
++{
++   if(g_cf_fh != INVALID_HANDLE)
++   {
++      FileFlush(g_cf_fh);
++      FileClose(g_cf_fh);
++      g_cf_fh = INVALID_HANDLE;
++   }
++   if(g_c2m2_fh != INVALID_HANDLE)
++   {
++      FileFlush(g_c2m2_fh);
++      FileClose(g_c2m2_fh);
++      g_c2m2_fh = INVALID_HANDLE;
++   }
++   g_cf_local_path     = "";
++   g_cf_row_count      = 0;
++   g_cf_write_errors   = 0;
++   g_cf_closed         = false;
++   g_c2m2_row_count    = 0;
++   g_c2m2_write_errors = 0;
++}
++
++void CF_Close()
++{
++   if(g_cf_fh != INVALID_HANDLE)
++   {
++      FileFlush(g_cf_fh);
++      FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE, g_cf_fh));
++      g_cf_fh = INVALID_HANDLE;
++   }
++   if(g_c2m2_fh != INVALID_HANDLE)
++   {
++      FileFlush(g_c2m2_fh);
++      FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE, g_c2m2_fh));
++      g_c2m2_fh = INVALID_HANDLE;
++   }
++   g_cf_closed = true;
++}
++
++void FAMRun_WriteInputsJson(const int h)
++{
++   FileWriteString(h, "  \"inputs\": {\n");
++   FileWriteString(h, "    \"inp_s2d_run_mode\": " + "\"" + FAMRun_EscapeJson(EnumToString(inp_s2d_run_mode)) + "\"" + ",\n");
++   FileWriteString(h, "    \"inp_s2b_alignment_audit_only\": " + (inp_s2b_alignment_audit_only ? "true" : "false") + ",\n");
++   FileWriteString(h, "    \"inp_s2b_stop_d2024_run_mode\": " + "\"" + FAMRun_EscapeJson(EnumToString(inp_s2b_stop_d2024_run_mode)) + "\"" + ",\n");
++   FileWriteString(h, "    \"inp_s2b_fu_run_mode\": " + "\"" + FAMRun_EscapeJson(EnumToString(inp_s2b_fu_run_mode)) + "\"" + ",\n");
++   FileWriteString(h, "    \"inp_s2b_phase_b_threshold_only\": " + (inp_s2b_phase_b_threshold_only ? "true" : "false") + ",\n");
++   FileWriteString(h, "    \"inp_use_ema200_counter_step12_target\": " + (inp_use_ema200_counter_step12_target ? "true" : "false") + ",\n");
++   FileWriteString(h, "    \"inp_reference_show_bull\": " + (inp_reference_show_bull ? "true" : "false") + ",\n");
++   FileWriteString(h, "    \"inp_reference_show_bear\": " + (inp_reference_show_bear ? "true" : "false") + ",\n");
++   FileWriteString(h, "    \"inp_reference_use_major\": " + (inp_reference_use_major ? "true" : "false") + ",\n");
++   FileWriteString(h, "    \"inp_reference_use_mid_major\": " + (inp_reference_use_mid_major ? "true" : "false") + ",\n");
++   FileWriteString(h, "    \"inp_reference_use_minor\": " + (inp_reference_use_minor ? "true" : "false") + ",\n");
++   FileWriteString(h, "    \"inp_reference_use_super_minor\": " + (inp_reference_use_super_minor ? "true" : "false") + ",\n");
++   FileWriteString(h, "    \"inp_reference_pivot_right\": " + IntegerToString(inp_reference_pivot_right) + ",\n");
++   FileWriteString(h, "    \"inp_reference_match_bars\": " + IntegerToString(inp_reference_match_bars) + ",\n");
++   FileWriteString(h, "    \"inp_reference_rsi_period\": " + IntegerToString(inp_reference_rsi_period) + ",\n");
++   FileWriteString(h, "    \"inp_reference_rsi_source\": " + "\"" + FAMRun_EscapeJson(EnumToString(inp_reference_rsi_source)) + "\"" + ",\n");
++   FileWriteString(h, "    \"inp_reference_min_gap\": " + IntegerToString(inp_reference_min_gap) + ",\n");
++   FileWriteString(h, "    \"inp_reference_max_gap\": " + IntegerToString(inp_reference_max_gap) + ",\n");
++   FileWriteString(h, "    \"inp_reference_max_span\": " + IntegerToString(inp_reference_max_span) + ",\n");
++   FileWriteString(h, "    \"inp_reference_search_depth\": " + IntegerToString(inp_reference_search_depth) + ",\n");
++   FileWriteString(h, "    \"inp_reference_price_wick\": " + (inp_reference_price_wick ? "true" : "false") + ",\n");
++   FileWriteString(h, "    \"inp_reference_line_uses_close\": " + (inp_reference_line_uses_close ? "true" : "false") + ",\n");
++   FileWriteString(h, "    \"inp_reference_check_line\": " + (inp_reference_check_line ? "true" : "false") + ",\n");
++   FileWriteString(h, "    \"inp_reference_price_tolerance_atr\": " + FAMRun_JsonDouble(inp_reference_price_tolerance_atr) + ",\n");
++   FileWriteString(h, "    \"inp_reference_rsi_tolerance\": " + FAMRun_JsonDouble(inp_reference_rsi_tolerance) + ",\n");
++   FileWriteString(h, "    \"inp_reference_show_pivot_name\": " + (inp_reference_show_pivot_name ? "true" : "false") + ",\n");
++   FileWriteString(h, "    \"inp_reference_pivot_name_offset\": " + FAMRun_JsonDouble(inp_reference_pivot_name_offset) + ",\n");
++   FileWriteString(h, "    \"inp_reference_keep_patterns\": " + IntegerToString(inp_reference_keep_patterns) + ",\n");
++   FileWriteString(h, "    \"inp_reference_ma1_tf\": " + "\"" + FAMRun_EscapeJson(EnumToString(inp_reference_ma1_tf)) + "\"" + ",\n");
++   FileWriteString(h, "    \"inp_reference_ma1_period\": " + IntegerToString(inp_reference_ma1_period) + ",\n");
++   FileWriteString(h, "    \"inp_reference_ma1_mode\": " + "\"" + FAMRun_EscapeJson(EnumToString(inp_reference_ma1_mode)) + "\"" + ",\n");
++   FileWriteString(h, "    \"inp_reference_ma2_tf\": " + "\"" + FAMRun_EscapeJson(EnumToString(inp_reference_ma2_tf)) + "\"" + ",\n");
++   FileWriteString(h, "    \"inp_reference_ma2_period\": " + IntegerToString(inp_reference_ma2_period) + ",\n");
++   FileWriteString(h, "    \"inp_reference_ma2_mode\": " + "\"" + FAMRun_EscapeJson(EnumToString(inp_reference_ma2_mode)) + "\"" + ",\n");
++   FileWriteString(h, "    \"inp_reference_ma3_tf\": " + "\"" + FAMRun_EscapeJson(EnumToString(inp_reference_ma3_tf)) + "\"" + ",\n");
++   FileWriteString(h, "    \"inp_reference_ma3_period\": " + IntegerToString(inp_reference_ma3_period) + ",\n");
++   FileWriteString(h, "    \"inp_reference_ma3_mode\": " + "\"" + FAMRun_EscapeJson(EnumToString(inp_reference_ma3_mode)) + "\"" + ",\n");
++   FileWriteString(h, "    \"inp_reference_ma_order_check\": " + (inp_reference_ma_order_check ? "true" : "false") + ",\n");
++   FileWriteString(h, "    \"inp_reference_check_higher\": " + (inp_reference_check_higher ? "true" : "false") + ",\n");
++   FileWriteString(h, "    \"inp_reference_higher_tf\": " + "\"" + FAMRun_EscapeJson(EnumToString(inp_reference_higher_tf)) + "\"" + ",\n");
++   FileWriteString(h, "    \"inp_reference_min_signal_bars\": " + IntegerToString(inp_reference_min_signal_bars) + ",\n");
++   FileWriteString(h, "    \"inp_reference_atr_period\": " + IntegerToString(inp_reference_atr_period) + ",\n");
++   FileWriteString(h, "    \"inp_reference_atr_multiplier\": " + FAMRun_JsonDouble(inp_reference_atr_multiplier) + ",\n");
++   FileWriteString(h, "    \"inp_reference_base_lot\": " + FAMRun_JsonDouble(inp_reference_base_lot) + ",\n");
++   FileWriteString(h, "    \"inp_reference_entry_fee_percent\": " + FAMRun_JsonDouble(inp_reference_entry_fee_percent) + ",\n");
++   FileWriteString(h, "    \"inp_reference_exit_fee_percent\": " + FAMRun_JsonDouble(inp_reference_exit_fee_percent) + ",\n");
++   FileWriteString(h, "    \"inp_reference_extra_ticks\": " + IntegerToString(inp_reference_extra_ticks) + ",\n");
++   FileWriteString(h, "    \"inp_reference_pause_entries_without_target\": " + (inp_reference_pause_entries_without_target ? "true" : "false") + ",\n");
++   FileWriteString(h, "    \"inp_reference_emergency_stop_dollars\": " + FAMRun_JsonDouble(inp_reference_emergency_stop_dollars) + ",\n");
++   FileWriteString(h, "    \"inp_reference_be_use_real_costs\": " + (inp_reference_be_use_real_costs ? "true" : "false") + ",\n");
++   FileWriteString(h, "    \"inp_dollar_stop_include_close_cost\": " + (inp_dollar_stop_include_close_cost ? "true" : "false") + ",\n");
++   FileWriteString(h, "    \"inp_close_on_sl_install_fail\": " + (inp_close_on_sl_install_fail ? "true" : "false") + ",\n");
++   FileWriteString(h, "    \"inp_reference_tester_replay\": " + (inp_reference_tester_replay ? "true" : "false") + ",\n");
++   FileWriteString(h, "    \"inp_div_research_export\": " + (inp_div_research_export ? "true" : "false") + ",\n");
++   FileWriteString(h, "    \"inp_div_research_hidden\": " + (inp_div_research_hidden ? "true" : "false") + ",\n");
++   FileWriteString(h, "    \"inp_gann_research_export\": " + (inp_gann_research_export ? "true" : "false") + ",\n");
++   FileWriteString(h, "    \"inp_magic_number\": " + StringFormat("%I64u", inp_magic_number) + ",\n");
++   FileWriteString(h, "    \"inp_slippage_points\": " + IntegerToString(inp_slippage_points) + ",\n");
++   FileWriteString(h, "    \"inp_use_spread_filter\": " + (inp_use_spread_filter ? "true" : "false") + ",\n");
++   FileWriteString(h, "    \"inp_max_spread_points\": " + IntegerToString(inp_max_spread_points) + ",\n");
++   FileWriteString(h, "    \"inp_min_pivot_gap_between\": " + IntegerToString(inp_min_pivot_gap_between) + ",\n");
++   FileWriteString(h, "    \"inp_max_pivot_span_p1_p3\": " + IntegerToString(inp_max_pivot_span_p1_p3) + ",\n");
++   FileWriteString(h, "    \"inp_ob_touch_precision_pct\": " + FAMRun_JsonDouble(inp_ob_touch_precision_pct) + ",\n");
++   FileWriteString(h, "    \"inp_use_session_filter\": " + (inp_use_session_filter ? "true" : "false") + ",\n");
++   FileWriteString(h, "    \"inp_trade_london\": " + (inp_trade_london ? "true" : "false") + ",\n");
++   FileWriteString(h, "    \"inp_trade_newyork\": " + (inp_trade_newyork ? "true" : "false") + ",\n");
++   FileWriteString(h, "    \"inp_trade_asia\": " + (inp_trade_asia ? "true" : "false") + ",\n");
++   FileWriteString(h, "    \"inp_london_start\": " + IntegerToString(inp_london_start) + ",\n");
++   FileWriteString(h, "    \"inp_london_end\": " + IntegerToString(inp_london_end) + ",\n");
++   FileWriteString(h, "    \"inp_newyork_start\": " + IntegerToString(inp_newyork_start) + ",\n");
++   FileWriteString(h, "    \"inp_newyork_end\": " + IntegerToString(inp_newyork_end) + ",\n");
++   FileWriteString(h, "    \"inp_asia_start\": " + IntegerToString(inp_asia_start) + ",\n");
++   FileWriteString(h, "    \"inp_asia_end\": " + IntegerToString(inp_asia_end) + ",\n");
++   FileWriteString(h, "    \"inp_rsi_oversold\": " + FAMRun_JsonDouble(inp_rsi_oversold) + ",\n");
++   FileWriteString(h, "    \"inp_rsi_middle\": " + IntegerToString(inp_rsi_middle) + ",\n");
++   FileWriteString(h, "    \"inp_rsi_overbought\": " + FAMRun_JsonDouble(inp_rsi_overbought) + ",\n");
++   FileWriteString(h, "    \"TestProfile\": " + "\"" + FAMRun_EscapeJson(EnumToString(TestProfile)) + "\"" + ",\n");
++   FileWriteString(h, "    \"inp_enable_research_protocol\": " + (inp_enable_research_protocol ? "true" : "false") + ",\n");
++   FileWriteString(h, "    \"inp_research_protocol_tag\": " + "\"" + FAMRun_EscapeJson(inp_research_protocol_tag) + "\"" + ",\n");
++   FileWriteString(h, "    \"inp_enable_market_edge_collector\": " + (inp_enable_market_edge_collector ? "true" : "false") + ",\n");
++   FileWriteString(h, "    \"inp_market_edge_version\": " + "\"" + FAMRun_EscapeJson(inp_market_edge_version) + "\"" + ",\n");
++   FileWriteString(h, "    \"inp_use_rsi_pivot_gate_filter\": " + (inp_use_rsi_pivot_gate_filter ? "true" : "false") + ",\n");
++   FileWriteString(h, "    \"inp_recovery50_final_handoff_enabled\": " + (inp_recovery50_final_handoff_enabled ? "true" : "false") + ",\n");
++   FileWriteString(h, "    \"inp_rsi_high_gate\": " + IntegerToString(inp_rsi_high_gate) + ",\n");
++   FileWriteString(h, "    \"inp_rsi_low_gate\": " + IntegerToString(inp_rsi_low_gate) + ",\n");
++   FileWriteString(h, "    \"inp_max_pivot_distance\": " + IntegerToString(inp_max_pivot_distance) + ",\n");
++   FileWriteString(h, "    \"inp_pivot_zone_config_1\": " + "\"" + FAMRun_EscapeJson(EnumToString(inp_pivot_zone_config_1)) + "\"" + ",\n");
++   FileWriteString(h, "    \"inp_pivot_zone_config_2\": " + "\"" + FAMRun_EscapeJson(EnumToString(inp_pivot_zone_config_2)) + "\"" + ",\n");
++   FileWriteString(h, "    \"inp_pivot_zone_config_3\": " + "\"" + FAMRun_EscapeJson(EnumToString(inp_pivot_zone_config_3)) + "\"" + ",\n");
++   FileWriteString(h, "    \"inp_max_loss_dollars\": " + FAMRun_JsonDouble(inp_max_loss_dollars) + ",\n");
++   FileWriteString(h, "    \"inp_account_stop_dollars\": " + FAMRun_JsonDouble(inp_account_stop_dollars) + ",\n");
++   FileWriteString(h, "    \"inp_account_stop_ea_only\": " + (inp_account_stop_ea_only ? "true" : "false") + ",\n");
++   FileWriteString(h, "    \"inp_broker_protection_sl_atr\": " + FAMRun_JsonDouble(inp_broker_protection_sl_atr) + ",\n");
++   FileWriteString(h, "    \"inp_atr_period\": " + IntegerToString(inp_atr_period) + ",\n");
++   FileWriteString(h, "    \"inp_atr_multiplier\": " + FAMRun_JsonDouble(inp_atr_multiplier) + ",\n");
++   FileWriteString(h, "    \"inp_cf_mode\": " + IntegerToString(inp_cf_mode) + ",\n");
++   FileWriteString(h, "    \"inp_cf_q75_atr_pct_34\": " + FAMRun_JsonDouble(inp_cf_q75_atr_pct_34) + ",\n");
++   FileWriteString(h, "    \"inp_cf_q75_adx_34\": " + FAMRun_JsonDouble(inp_cf_q75_adx_34) + ",\n");
++   FileWriteString(h, "    \"inp_cf_q75_atr_pct_23\": " + FAMRun_JsonDouble(inp_cf_q75_atr_pct_23) + ",\n");
++   FileWriteString(h, "    \"inp_c2m2_collect_shift1_m0\": " + (inp_c2m2_collect_shift1_m0 ? "true" : "false") + ",\n");
++   FileWriteString(h, "    \"inp_rsi_period\": " + IntegerToString(inp_rsi_period) + ",\n");
++   FileWriteString(h, "    \"inp_adx_period\": " + IntegerToString(inp_adx_period) + ",\n");
++   FileWriteString(h, "    \"inp_cci_period\": " + IntegerToString(inp_cci_period) + ",\n");
++   FileWriteString(h, "    \"inp_show_divergence_lines\": " + (inp_show_divergence_lines ? "true" : "false") + ",\n");
++   FileWriteString(h, "    \"inp_show_level_labels\": " + (inp_show_level_labels ? "true" : "false") + ",\n");
++   FileWriteString(h, "    \"inp_show_planned_targets\": " + (inp_show_planned_targets ? "true" : "false") + ",\n");
++   FileWriteString(h, "    \"inp_show_target_labels\": " + (inp_show_target_labels ? "true" : "false") + ",\n");
++   FileWriteString(h, "    \"inp_show_breakeven_levels\": " + (inp_show_breakeven_levels ? "true" : "false") + ",\n");
++   FileWriteString(h, "    \"inp_signals_to_display\": " + IntegerToString(inp_signals_to_display) + ",\n");
++   FileWriteString(h, "    \"inp_line_length_bars\": " + IntegerToString(inp_line_length_bars) + ",\n");
++   FileWriteString(h, "    \"inp_show_position_panel\": " + (inp_show_position_panel ? "true" : "false") + ",\n");
++   FileWriteString(h, "    \"inp_show_last_closed_panel\": " + (inp_show_last_closed_panel ? "true" : "false") + ",\n");
++   FileWriteString(h, "    \"inp_panel_corner\": " + "\"" + FAMRun_EscapeJson(EnumToString(inp_panel_corner)) + "\"" + ",\n");
++   FileWriteString(h, "    \"inp_bullish_color\": " + "\"" + FAMRun_EscapeJson(ColorToString(inp_bullish_color, true)) + "\"" + ",\n");
++   FileWriteString(h, "    \"inp_bearish_color\": " + "\"" + FAMRun_EscapeJson(ColorToString(inp_bearish_color, true)) + "\"" + ",\n");
++   FileWriteString(h, "    \"inp_breakeven_color\": " + "\"" + FAMRun_EscapeJson(ColorToString(inp_breakeven_color, true)) + "\"" + ",\n");
++   FileWriteString(h, "    \"inp_target_color\": " + "\"" + FAMRun_EscapeJson(ColorToString(inp_target_color, true)) + "\"" + ",\n");
++   FileWriteString(h, "    \"inp_active_tp_color\": " + "\"" + FAMRun_EscapeJson(ColorToString(inp_active_tp_color, true)) + "\"" + ",\n");
++   FileWriteString(h, "    \"inp_level_line_width\": " + IntegerToString(inp_level_line_width) + ",\n");
++   FileWriteString(h, "    \"inp_divergence_line_width\": " + IntegerToString(inp_divergence_line_width) + ",\n");
++   FileWriteString(h, "    \"inp_screenshot_on_stop\": " + (inp_screenshot_on_stop ? "true" : "false") + ",\n");
++   FileWriteString(h, "    \"inp_stop_ema_mtf_screenshot\": " + (inp_stop_ema_mtf_screenshot ? "true" : "false") + ",\n");
++   FileWriteString(h, "    \"inp_stop_screenshot_folder\": " + "\"" + FAMRun_EscapeJson(inp_stop_screenshot_folder) + "\"" + ",\n");
++   FileWriteString(h, "    \"inp_stop_screenshot_width\": " + IntegerToString(inp_stop_screenshot_width) + ",\n");
++   FileWriteString(h, "    \"inp_stop_screenshot_height\": " + IntegerToString(inp_stop_screenshot_height) + ",\n");
++   FileWriteString(h, "    \"inp_stop_screenshot_copy_common\": " + (inp_stop_screenshot_copy_common ? "true" : "false") + ",\n");
++   FileWriteString(h, "    \"inp_stop_screenshot_show_trades\": " + (inp_stop_screenshot_show_trades ? "true" : "false") + ",\n");
++   FileWriteString(h, "    \"inp_win_screenshot_enable\": " + (inp_win_screenshot_enable ? "true" : "false") + ",\n");
++   FileWriteString(h, "    \"inp_win_screenshot_folder\": " + "\"" + FAMRun_EscapeJson(inp_win_screenshot_folder) + "\"" + ",\n");
++   FileWriteString(h, "    \"inp_win_screenshot_every_n\": " + IntegerToString(inp_win_screenshot_every_n) + ",\n");
++   FileWriteString(h, "    \"inp_win_screenshot_max_step\": " + IntegerToString(inp_win_screenshot_max_step) + ",\n");
++   FileWriteString(h, "    \"inp_gann_enable\": " + (inp_gann_enable ? "true" : "false") + ",\n");
++   FileWriteString(h, "    \"inp_gann_draw_on_chart\": " + (inp_gann_draw_on_chart ? "true" : "false") + ",\n");
++   FileWriteString(h, "    \"inp_gann_preset\": " + "\"" + FAMRun_EscapeJson(EnumToString(inp_gann_preset)) + "\"" + ",\n");
++   FileWriteString(h, "    \"inp_gann_anchor_mode\": " + "\"" + FAMRun_EscapeJson(EnumToString(inp_gann_anchor_mode)) + "\"" + ",\n");
++   FileWriteString(h, "    \"inp_gann_dir_mode\": " + "\"" + FAMRun_EscapeJson(EnumToString(inp_gann_dir_mode)) + "\"" + ",\n");
++   FileWriteString(h, "    \"inp_gann_lookback_bars\": " + IntegerToString(inp_gann_lookback_bars) + ",\n");
++   FileWriteString(h, "    \"inp_gann_pivot_len\": " + IntegerToString(inp_gann_pivot_len) + ",\n");
++   FileWriteString(h, "    \"inp_gann_atr_mult\": " + FAMRun_JsonDouble(inp_gann_atr_mult) + ",\n");
++   FileWriteString(h, "    \"inp_gann_p2_time_ratio\": " + FAMRun_JsonDouble(inp_gann_p2_time_ratio) + ",\n");
++   FileWriteString(h, "    \"inp_gann_use_wicks\": " + (inp_gann_use_wicks ? "true" : "false") + ",\n");
++   FileWriteString(h, "    \"inp_gann_show_upper\": " + (inp_gann_show_upper ? "true" : "false") + ",\n");
++   FileWriteString(h, "    \"inp_gann_show_lower\": " + (inp_gann_show_lower ? "true" : "false") + ",\n");
++   FileWriteString(h, "    \"inp_gann_show_grid\": " + (inp_gann_show_grid ? "true" : "false") + ",\n");
++   FileWriteString(h, "    \"inp_use_dynamic_step_sizing\": " + (inp_use_dynamic_step_sizing ? "true" : "false") + ",\n");
++   FileWriteString(h, "    \"inp_use_stability_based_sizing\": " + (inp_use_stability_based_sizing ? "true" : "false") + ",\n");
++   FileWriteString(h, "    \"inp_use_factor_based_sizing\": " + (inp_use_factor_based_sizing ? "true" : "false") + ",\n");
++   FileWriteString(h, "    \"inp_step1_factor\": " + FAMRun_JsonDouble(inp_step1_factor) + ",\n");
++   FileWriteString(h, "    \"inp_step2_factor\": " + FAMRun_JsonDouble(inp_step2_factor) + ",\n");
++   FileWriteString(h, "    \"inp_step3_factor\": " + FAMRun_JsonDouble(inp_step3_factor) + ",\n");
++   FileWriteString(h, "    \"inp_step4_factor\": " + FAMRun_JsonDouble(inp_step4_factor) + ",\n");
++   FileWriteString(h, "    \"inp_step_size_weak_mult\": " + FAMRun_JsonDouble(inp_step_size_weak_mult) + ",\n");
++   FileWriteString(h, "    \"inp_step_size_strong_mult\": " + FAMRun_JsonDouble(inp_step_size_strong_mult) + ",\n");
++   FileWriteString(h, "    \"inp_min_stability_for_trade\": " + IntegerToString(inp_min_stability_for_trade) + ",\n");
++   FileWriteString(h, "    \"inp_trade_long_positions\": " + (inp_trade_long_positions ? "true" : "false") + ",\n");
++   FileWriteString(h, "    \"inp_trade_short_positions\": " + (inp_trade_short_positions ? "true" : "false") + ",\n");
++   FileWriteString(h, "    \"inp_use_dynamic_lot_size\": " + (inp_use_dynamic_lot_size ? "true" : "false") + ",\n");
++   FileWriteString(h, "    \"inp_fixed_lot_size\": " + FAMRun_JsonDouble(inp_fixed_lot_size) + ",\n");
++   FileWriteString(h, "    \"inp_balance_tier_1\": " + FAMRun_JsonDouble(inp_balance_tier_1) + ",\n");
++   FileWriteString(h, "    \"inp_balance_tier_2\": " + FAMRun_JsonDouble(inp_balance_tier_2) + ",\n");
++   FileWriteString(h, "    \"inp_balance_tier_3\": " + FAMRun_JsonDouble(inp_balance_tier_3) + ",\n");
++   FileWriteString(h, "    \"inp_balance_tier_4\": " + FAMRun_JsonDouble(inp_balance_tier_4) + ",\n");
++   FileWriteString(h, "    \"inp_balance_tier_5\": " + FAMRun_JsonDouble(inp_balance_tier_5) + ",\n");
++   FileWriteString(h, "    \"inp_balance_tier_6\": " + FAMRun_JsonDouble(inp_balance_tier_6) + ",\n");
++   FileWriteString(h, "    \"inp_balance_tier_7\": " + FAMRun_JsonDouble(inp_balance_tier_7) + ",\n");
++   FileWriteString(h, "    \"inp_lot_for_tier_1\": " + FAMRun_JsonDouble(inp_lot_for_tier_1) + ",\n");
++   FileWriteString(h, "    \"inp_lot_for_tier_2\": " + FAMRun_JsonDouble(inp_lot_for_tier_2) + ",\n");
++   FileWriteString(h, "    \"inp_lot_for_tier_3\": " + FAMRun_JsonDouble(inp_lot_for_tier_3) + ",\n");
++   FileWriteString(h, "    \"inp_lot_for_tier_4\": " + FAMRun_JsonDouble(inp_lot_for_tier_4) + ",\n");
++   FileWriteString(h, "    \"inp_lot_for_tier_5\": " + FAMRun_JsonDouble(inp_lot_for_tier_5) + ",\n");
++   FileWriteString(h, "    \"inp_lot_for_tier_6\": " + FAMRun_JsonDouble(inp_lot_for_tier_6) + ",\n");
++   FileWriteString(h, "    \"inp_lot_for_tier_7\": " + FAMRun_JsonDouble(inp_lot_for_tier_7) + ",\n");
++   FileWriteString(h, "    \"inp_use_custom_step_lots\": " + (inp_use_custom_step_lots ? "true" : "false") + ",\n");
++   FileWriteString(h, "    \"inp_step1_lot\": " + FAMRun_JsonDouble(inp_step1_lot) + ",\n");
++   FileWriteString(h, "    \"inp_step2_lot\": " + FAMRun_JsonDouble(inp_step2_lot) + ",\n");
++   FileWriteString(h, "    \"inp_step3_lot\": " + FAMRun_JsonDouble(inp_step3_lot) + ",\n");
++   FileWriteString(h, "    \"inp_step4_lot\": " + FAMRun_JsonDouble(inp_step4_lot) + ",\n");
++   FileWriteString(h, "    \"inp_step5_lot\": " + FAMRun_JsonDouble(inp_step5_lot) + ",\n");
++   FileWriteString(h, "    \"inp_max_ob_age_bars\": " + IntegerToString(inp_max_ob_age_bars) + ",\n");
++   FileWriteString(h, "    \"inp_show_stats_table\": " + (inp_show_stats_table ? "true" : "false") + ",\n");
++   FileWriteString(h, "    \"inp_dashboard_mode\": " + "\"" + FAMRun_EscapeJson(EnumToString(inp_dashboard_mode)) + "\"" + ",\n");
++   FileWriteString(h, "    \"inp_stats_update_seconds\": " + IntegerToString(inp_stats_update_seconds) + ",\n");
++   FileWriteString(h, "    \"inp_mtf_minutes_1\": " + IntegerToString(inp_mtf_minutes_1) + ",\n");
++   FileWriteString(h, "    \"inp_mtf_minutes_2\": " + IntegerToString(inp_mtf_minutes_2) + ",\n");
++   FileWriteString(h, "    \"inp_mtf_minutes_3\": " + IntegerToString(inp_mtf_minutes_3) + ",\n");
++   FileWriteString(h, "    \"inp_mtf_minutes_4\": " + IntegerToString(inp_mtf_minutes_4) + ",\n");
++   FileWriteString(h, "    \"inp_mtf_minutes_5\": " + IntegerToString(inp_mtf_minutes_5) + ",\n");
++   FileWriteString(h, "    \"inp_enable_export\": " + (inp_enable_export ? "true" : "false") + ",\n");
++   FileWriteString(h, "    \"inp_export_file_name\": " + "\"" + FAMRun_EscapeJson(inp_export_file_name) + "\"" + ",\n");
++   FileWriteString(h, "    \"inp_export_on_signal\": " + (inp_export_on_signal ? "true" : "false") + ",\n");
++   FileWriteString(h, "    \"inp_export_on_close\": " + (inp_export_on_close ? "true" : "false") + ",\n");
++   FileWriteString(h, "    \"inp_chart_hotkeys_enabled\": " + (inp_chart_hotkeys_enabled ? "true" : "false") + ",\n");
++   FileWriteString(h, "    \"inp_export_position_open_dataset\": " + (inp_export_position_open_dataset ? "true" : "false") + ",\n");
++   FileWriteString(h, "    \"inp_enable_reject_tracking\": " + (inp_enable_reject_tracking ? "true" : "false") + ",\n");
++   FileWriteString(h, "    \"inp_enable_shadow_tracking\": " + (inp_enable_shadow_tracking ? "true" : "false") + ",\n");
++   FileWriteString(h, "    \"inp_shadow_track_only_rejected\": " + (inp_shadow_track_only_rejected ? "true" : "false") + ",\n");
++   FileWriteString(h, "    \"inp_enable_lifecycle_tracking\": " + (inp_enable_lifecycle_tracking ? "true" : "false") + ",\n");
++   FileWriteString(h, "    \"inp_export_reject_stats_csv\": " + (inp_export_reject_stats_csv ? "true" : "false") + ",\n");
++   FileWriteString(h, "    \"inp_enable_excel_export\": " + (inp_enable_excel_export ? "true" : "false") + ",\n");
++   FileWriteString(h, "    \"inp_export_main_csv\": " + (inp_export_main_csv ? "true" : "false") + ",\n");
++   FileWriteString(h, "    \"inp_export_csv_pro_dashboard_html\": " + (inp_export_csv_pro_dashboard_html ? "true" : "false") + ",\n");
++   FileWriteString(h, "    \"inp_export_dashboard_html\": " + (inp_export_dashboard_html ? "true" : "false") + ",\n");
++   FileWriteString(h, "    \"inp_export_flat_dashboard_html\": " + (inp_export_flat_dashboard_html ? "true" : "false") + ",\n");
++   FileWriteString(h, "    \"inp_export_mtf_html\": " + (inp_export_mtf_html ? "true" : "false") + ",\n");
++   FileWriteString(h, "    \"inp_use_persian_language\": " + (inp_use_persian_language ? "true" : "false") + ",\n");
++   FileWriteString(h, "    \"inp_reset_setup_id\": " + (inp_reset_setup_id ? "true" : "false") + ",\n");
++   FileWriteString(h, "    \"inp_min_sample_display\": " + IntegerToString(inp_min_sample_display) + ",\n");
++   FileWriteString(h, "    \"inp_min_sample_reliable\": " + IntegerToString(inp_min_sample_reliable) + ",\n");
++   FileWriteString(h, "    \"inp_min_sample_confident\": " + IntegerToString(inp_min_sample_confident) + ",\n");
++   FileWriteString(h, "    \"inp_dominance_gap\": " + FAMRun_JsonDouble(inp_dominance_gap) + ",\n");
++   FileWriteString(h, "    \"inp_dominance_min_pct\": " + FAMRun_JsonDouble(inp_dominance_min_pct) + ",\n");
++   FileWriteString(h, "    \"inp_polarized_sum\": " + FAMRun_JsonDouble(inp_polarized_sum) + ",\n");
++   FileWriteString(h, "    \"inp_force_close_at_target\": " + (inp_force_close_at_target ? "true" : "false") + ",\n");
++   FileWriteString(h, "    \"inp_enable_state_persistence\": " + (inp_enable_state_persistence ? "true" : "false") + ",\n");
++   FileWriteString(h, "    \"inp_load_state_on_init\": " + (inp_load_state_on_init ? "true" : "false") + ",\n");
++   FileWriteString(h, "    \"inp_autosave_state_on_close\": " + (inp_autosave_state_on_close ? "true" : "false") + ",\n");
++   FileWriteString(h, "    \"inp_autosave_state_on_timer\": " + (inp_autosave_state_on_timer ? "true" : "false") + ",\n");
++   FileWriteString(h, "    \"inp_fast_backtest_mode\": " + (inp_fast_backtest_mode ? "true" : "false") + ",\n");
++   FileWriteString(h, "    \"inp_tester_screenshot_enable\": " + (inp_tester_screenshot_enable ? "true" : "false") + "\n");
++   FileWriteString(h, "  },\n");
++}
++//========================================================
+ // Enums related to trade summary
+ //========================================================
+ enum ENUM_EMA_SLOPE
+@@ -11322,7 +11840,7 @@ void ME_ExportCSV()
+    CFAMPerfScope fam_perf_scope(FAM_PF_FN_COUNT,true);
+    if(!inp_enable_market_edge_collector) return;
+    string fn="MarketEdge_"+inp_market_edge_version+"_"+_Symbol+".csv";
+-   int h=SafeOpenCSV(fn); if(h==INVALID_HANDLE) return;
++   int h=SafeOpenCSV(fn); if(h==INVALID_HANDLE) { g_fam_run_me_errors++; return; }
+    string hdr="MarketSignalID,MarketSignalKey,Symbol,Timeframe,Direction,PriceSource,"
+       "P1Time,P2Time,P3Time,SignalTime,ConfirmationTime,DetectorEvaluationTime,"
+       "T0BarTime,T0Close,T0ATR,T0ATRPeriod,T0ATRTimeframe,T0ATRShift,T0ATRValid,"
+@@ -11377,6 +11895,7 @@ void ME_ExportCSV()
+          V923_RESEARCH_PROTOCOL_VERSION+","+V923_FEATURE_SCHEMA_VERSION+","+MEV2_Row(rec)+"\r\n";
+       FileWriteString(h,row);
+    }
++   g_fam_run_me_rows=g_market_edge_count;
+    FileFlush(h); FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
+    Print("Market Edge dataset exported: ",fn," | Rows=",g_market_edge_count,
+          " | Target=",inp_market_edge_version," | PriceSource=BID_OHLC",
+@@ -13539,19 +14058,21 @@ void RX_BeginRun()
+ {
+    g_rx_run.Reset();
+    g_rx_run.started_at=TimeCurrent();
+-   g_rx_run.run_id="RX_"+IntegerToString((int)g_rx_run.started_at)+"_"+_Symbol;
++   g_rx_run.run_id=(g_fam_run_active && g_fam_run_id!="" ? ("RX_"+g_fam_run_id) : ("RX_"+IntegerToString((int)g_rx_run.started_at)+"_"+_Symbol));
+    g_rx_run.symbol=_Symbol; g_rx_run.broker=AccountInfoString(ACCOUNT_COMPANY);
+    g_rx_run.main_tf=TFToStr((ENUM_TIMEFRAMES)Period());
+    for(int t=0;t<TF_COUNT;t++) { if(t>0) g_rx_run.mtf_layout+="|"; g_rx_run.mtf_layout+=g_tf[t].name; }
+    g_rx_run.is_testing=g_testing; g_rx_run.is_visual=g_visual;
+-   g_rx_row_count=g_rx_event_count=g_rx_seq=0; ArrayResize(g_rx_rows,0); ArrayResize(g_rx_events,0);
++   g_rx_row_count=g_rx_event_count=g_rx_seq=0;
++   ArrayResize(g_rx_rows,0,2048);
++   ArrayResize(g_rx_events,0,8192);
+    g_rx_ready=true; g_rx_exported=false;
+    Print("RX|RUN_BEGIN|",g_rx_run.run_id,"|Schema=",RX_SCHEMA_VERSION);
+ }
+ void RX_Event(const int setup_id,const string name,const int step,const double price,const string source)
+ {
+    if(!g_rx_ready || RX_Find(setup_id)<0) return;
+-   ArrayResize(g_rx_events,g_rx_event_count+1);
++   ArrayResize(g_rx_events,g_rx_event_count+1,8192);
+    SRXLifecycleEvent e; e.Reset(); e.setup_id=setup_id; e.seq=++g_rx_seq; e.name=name; e.step=step;
+    e.event_time=TimeCurrent(); e.event_price=price; e.source=source;
+    g_rx_events[g_rx_event_count++]=e;
+@@ -13562,7 +14083,7 @@ void RX_CaptureStep1Snapshot(const int setup_idx,const ulong position_id,const d
+    if(!g_rx_ready || setup_idx<0 || setup_idx>=g_setup_cnt) return;
+    const int id=g_setups[setup_idx].setup_id;
+    if(RX_Find(id)>=0) return;
+-   ArrayResize(g_rx_rows,g_rx_row_count+1);
++   ArrayResize(g_rx_rows,g_rx_row_count+1,2048);
+    SRXStep1Snapshot r; r.Reset();
+    r.setup_id=id; r.position_id=position_id; r.is_buy=g_setups[setup_idx].is_bullish;
+    r.signal_source=g_current_signal_source; r.signal_time=GetSetupSignalTime(setup_idx); if(r.signal_time<=0) r.signal_time=g_current_snapshot.entry_time; r.fill_time=fill_time; r.feature_asof_time=fill_time;
+@@ -13986,6 +14507,9 @@ void RX_ExportAll()
+    if(!g_rx_ready || g_rx_exported) return;
+    g_rx_run.finished_at=TimeCurrent();
+    const string stem="RX_"+_Symbol+"_"+g_rx_run.run_id;
++   g_fam_run_rx_stem=stem;
++   g_fam_run_rx_rows=g_rx_row_count;
++   g_fam_run_rx_events=g_rx_event_count;
+    const string features_file=stem+"_Features.csv";
+    const string labels_file=stem+"_Labels.csv";
+    const string events_file=stem+"_SetupLifecycleEvents.csv";
+@@ -13994,25 +14518,34 @@ void RX_ExportAll()
+    int h=SafeOpenCSV(features_file,false);
+    if(h!=INVALID_HANDLE)
+    {
+-      FileWriteString(h,feature_header+"\r\n");
+-      for(int i=0;i<g_rx_row_count;i++) FileWriteString(h,RX_FeatureRow(g_rx_rows[i])+"\r\n");
++      if(FileWriteString(h,feature_header+"\r\n")==0) { g_fam_run_rx_errors++; g_fam_run_write_errors++; }
++      for(int i=0;i<g_rx_row_count;i++)
++         if(FileWriteString(h,RX_FeatureRow(g_rx_rows[i])+"\r\n")==0) { g_fam_run_rx_errors++; g_fam_run_write_errors++; }
++      FileFlush(h);
+       FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
+    }
++   else g_fam_run_rx_errors++;
+    h=SafeOpenCSV(labels_file,false);
+    if(h!=INVALID_HANDLE)
+    {
+-      FileWriteString(h,label_header+"\r\n");
+-      for(int i=0;i<g_rx_row_count;i++) FileWriteString(h,RX_LabelRow(g_rx_rows[i])+"\r\n");
++      if(FileWriteString(h,label_header+"\r\n")==0) { g_fam_run_rx_errors++; g_fam_run_write_errors++; }
++      for(int i=0;i<g_rx_row_count;i++)
++         if(FileWriteString(h,RX_LabelRow(g_rx_rows[i])+"\r\n")==0) { g_fam_run_rx_errors++; g_fam_run_write_errors++; }
++      FileFlush(h);
+       FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
+    }
++   else g_fam_run_rx_errors++;
+    h=SafeOpenCSV(events_file,false);
+    if(h!=INVALID_HANDLE)
+    {
+-      FileWriteString(h,"RunID,SetupID,Sequence,EventName,EventTime,EventPrice,Step,Source\r\n");
+-      for(int i=0;i<g_rx_event_count;i++) FileWriteString(h,g_rx_run.run_id+","+IntegerToString(g_rx_events[i].setup_id)+","+IntegerToString(g_rx_events[i].seq)+","+RX_CSV(g_rx_events[i].name)+","+RX_Time(g_rx_events[i].event_time)+","+DoubleToString(g_rx_events[i].event_price,_Digits)+","+IntegerToString(g_rx_events[i].step)+","+RX_CSV(g_rx_events[i].source)+"\r\n");
++      if(FileWriteString(h,"RunID,SetupID,Sequence,EventName,EventTime,EventPrice,Step,Source\r\n")==0) { g_fam_run_rx_errors++; g_fam_run_write_errors++; }
++      for(int i=0;i<g_rx_event_count;i++)
++         if(FileWriteString(h,g_rx_run.run_id+","+IntegerToString(g_rx_events[i].setup_id)+","+IntegerToString(g_rx_events[i].seq)+","+RX_CSV(g_rx_events[i].name)+","+RX_Time(g_rx_events[i].event_time)+","+DoubleToString(g_rx_events[i].event_price,_Digits)+","+IntegerToString(g_rx_events[i].step)+","+RX_CSV(g_rx_events[i].source)+"\r\n")==0) { g_fam_run_rx_errors++; g_fam_run_write_errors++; }
++      FileFlush(h);
+       FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
+    }
+-   int j=OpenTextUTF8(stem+"_Manifest.json",FILE_WRITE|FILE_TXT|FILE_COMMON);
++   else g_fam_run_rx_errors++;
++   int j=OpenTextUTF8(FAMRun_CommonPath(stem+"_Manifest.json"),FILE_WRITE|FILE_TXT|FILE_COMMON);
+    if(j!=INVALID_HANDLE)
+    {
+       string m="{\n";
+@@ -14032,17 +14565,21 @@ void RX_ExportAll()
+       m+="\"feature_columns\":["+RX_JsonCols(feature_header)+"],\n";
+       m+="\"label_columns\":["+RX_JsonCols(label_header)+"]\n";
+       m+="}\n";
+-      FileWriteString(j,m);
++      if(FileWriteString(j,m)==0) { g_fam_run_rx_errors++; g_fam_run_write_errors++; }
++      FileFlush(j);
+       FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,j));
+    }
++   else { g_fam_run_rx_errors++; g_fam_run_write_errors++; }
+    int q=SafeOpenHTML(stem+"_DatasetQualityReport.html");
+    if(q!=INVALID_HANDLE)
+    {
+       int c4=0,c5=0,ce=0;
+       for(int i=0;i<g_rx_row_count;i++){if(g_rx_rows[i].max_step>=4)c4++;if(g_rx_rows[i].max_step>=5)c5++;if(g_rx_rows[i].censored)ce++;}
+-      FileWriteString(q,"<html><body><h1>RX Dataset Quality</h1><p>RunID: "+g_rx_run.run_id+"</p><p>Step1 rows: "+IntegerToString(g_rx_row_count)+"</p><p>Lifecycle events: "+IntegerToString(g_rx_event_count)+"</p><p>Step4Plus: "+IntegerToString(c4)+"</p><p>Step5: "+IntegerToString(c5)+"</p><p>Censored: "+IntegerToString(ce)+"</p><p>Feature policy: fill-time / last completed bar (shift "+IntegerToString(RX_FEATURE_SHIFT)+"), per-TF bar-time columns, missing values exported as empty fields.</p><p>Features and labels are exported to separate files and joined on RunID+SetupID.</p></body></html>");
++      if(FileWriteString(q,"<html><body><h1>RX Dataset Quality</h1><p>RunID: "+g_rx_run.run_id+"</p><p>Step1 rows: "+IntegerToString(g_rx_row_count)+"</p><p>Lifecycle events: "+IntegerToString(g_rx_event_count)+"</p><p>Step4Plus: "+IntegerToString(c4)+"</p><p>Step5: "+IntegerToString(c5)+"</p><p>Censored: "+IntegerToString(ce)+"</p><p>Feature policy: fill-time / last completed bar (shift "+IntegerToString(RX_FEATURE_SHIFT)+"), per-TF bar-time columns, missing values exported as empty fields.</p><p>Features and labels are exported to separate files and joined on RunID+SetupID.</p></body></html>")==0) { g_fam_run_rx_errors++; g_fam_run_write_errors++; }
++      FileFlush(q);
+       FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,q));
+    }
++   else g_fam_run_rx_errors++;
+    g_rx_exported=true; Print("RX|EXPORT_DONE|Rows=",g_rx_row_count,"|Events=",g_rx_event_count);
+ }
+ // Geometry snapshot for a forming LIVE_P3 signal. It is consumed only by the
+@@ -14595,10 +15132,12 @@ string EscapeCSV(string f) {
+ //|Safe Open HTML File - بدون BOM (برای HTML لازم نیس|
+ int SafeOpenHTML(string filename)
+ {
+-   int h = OpenTextUTF8(filename, FILE_WRITE | FILE_TXT | FILE_SHARE_READ | FILE_COMMON );
++   string target = FAMRun_CommonPath(filename);
++   int h = OpenTextUTF8(target, FILE_WRITE | FILE_TXT | FILE_SHARE_READ | FILE_COMMON );
+    if(h == INVALID_HANDLE)
+    {
+-      LogError("Failed to open HTML: " + filename);
++      g_fam_run_write_errors++;
++      LogError("Failed to open HTML: " + target);
+       return INVALID_HANDLE;
+    }
+    return h;
+@@ -14607,12 +15146,14 @@ int SafeOpenHTML(string filename)
+ // readable datasets: it is not part of the CSV format and shifts the header row.
+ int SafeOpenCSV(string filename, bool excel_sep = true)
+ {
+-   if(FileIsExist(filename, FILE_COMMON))
+-      FileDelete(filename, FILE_COMMON);
+-   int h = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,filename), FILE_WRITE | FILE_BIN | FILE_COMMON);
++   string target = FAMRun_CommonPath(filename);
++   if(FileIsExist(target, FILE_COMMON))
++      FileDelete(target, FILE_COMMON);
++   int h = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,target), FILE_WRITE | FILE_BIN | FILE_COMMON);
+    if(h == INVALID_HANDLE)
+    {
+-      LogError("Failed to open CSV: " + filename);
++      g_fam_run_write_errors++;
++      LogError("Failed to open CSV: " + target);
+       return INVALID_HANDLE;
+    }
+    uchar bom[] = {0xEF, 0xBB, 0xBF};
+@@ -14623,12 +15164,16 @@ int SafeOpenCSV(string filename, bool excel_sep = true)
+       StringToCharArray("sep=,\r\n", sep_data, 0, WHOLE_ARRAY, CP_UTF8);
+       FileWriteArray(h, sep_data, 0, ArraySize(sep_data) - 1);
+    }
++   FileFlush(h);
+    FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
+-   h = OpenTextUTF8(filename, FILE_READ | FILE_WRITE | FILE_TXT | FILE_SHARE_READ | FILE_COMMON );
++   h = OpenTextUTF8(target, FILE_READ | FILE_WRITE | FILE_TXT | FILE_SHARE_READ | FILE_COMMON );
+    if(h != INVALID_HANDLE)
+       FileSeek(h, 0, SEEK_END);
+    else
+-      LogError("Failed to reopen CSV as UTF-8: " + filename);
++   {
++      g_fam_run_write_errors++;
++      LogError("Failed to reopen CSV as UTF-8: " + target);
++   }
+    return h;
+ }
+ //|Safe Open file for Reading|
+@@ -14645,15 +15190,18 @@ int SafeOpenRead(string filename)
+ //|Safe Open file for Append|
+ int SafeOpenAppend(string filename)
+ {
+-   if(!FileIsExist(filename, FILE_COMMON))
++   string target = FAMRun_CommonPath(filename);
++   if(!FileIsExist(target, FILE_COMMON))
+    {
+-      LogError("File does not exist for append: " + filename);
++      g_fam_run_write_errors++;
++      LogError("File does not exist for append: " + target);
+       return INVALID_HANDLE;
+    }
+-   int h = OpenTextUTF8(filename, FILE_READ | FILE_WRITE | FILE_TXT | FILE_SHARE_READ | FILE_COMMON);
++   int h = OpenTextUTF8(target, FILE_READ | FILE_WRITE | FILE_TXT | FILE_SHARE_READ | FILE_COMMON);
+    if(h == INVALID_HANDLE)
+    {
+-      LogError("Failed to open for append: " + filename);
++      g_fam_run_write_errors++;
++      LogError("Failed to open for append: " + target);
+       return INVALID_HANDLE;
+    }
+    FileSeek(h, 0, SEEK_END);
+@@ -16777,6 +17325,8 @@ struct SReferenceResearchCandidate
+ };
+ string ReferenceResearchRunId()
+ {
++   if(g_fam_run_active && g_fam_run_id!="")
++      return g_fam_run_id;
+    if(g_ref_research_run_id=="")
+       g_ref_research_run_id=IntegerToString((int)TimeLocal())+"_"+IntegerToString((int)GetTickCount());
+    return g_ref_research_run_id;
+@@ -16792,8 +17342,9 @@ string ReferenceResearchFileStem()
+ int ReferenceResearchOpenCsv(const string suffix,bool &new_file)
+ {
+    string filename=ReferenceResearchFileStem()+suffix;
+-   int h=FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,filename),FILE_READ|FILE_WRITE|FILE_CSV|FILE_ANSI|FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_COMMON,';',CP_UTF8);
+-   if(h==INVALID_HANDLE){Print("MT5_RESEARCH_IO_ERROR|File=",filename,"|Error=",GetLastError());new_file=false;return INVALID_HANDLE;}
++   string target=FAMRun_CommonPath(filename);
++   int h=FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,target),FILE_READ|FILE_WRITE|FILE_CSV|FILE_ANSI|FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_COMMON,';',CP_UTF8);
++   if(h==INVALID_HANDLE){g_fam_run_write_errors++;Print("MT5_RESEARCH_IO_ERROR|File=",target,"|Error=",GetLastError());new_file=false;return INVALID_HANDLE;}
+    new_file=(FileSize(h)==0); FileSeek(h,0,SEEK_END); return h;
+ }
+ string ReferenceResearchNum(const double v,const int digits=8)
+@@ -16916,18 +17467,22 @@ void ReferenceResearchLogCandidates(const SReferencePivotState &state,const bool
+    bool has_regular=ReferenceResearchFindBest(state,bullish,scale,false,regular);
+    bool has_hidden=inp_div_research_hidden&&ReferenceResearchFindBest(state,bullish,scale,true,hidden);
+    if(!has_regular&&!has_hidden) return;
++   g_fam_run_div_file=ReferenceResearchFileStem()+"_DivergenceCandidates.csv";
+    bool new_file=false; int h=ReferenceResearchOpenCsv("_DivergenceCandidates.csv",new_file);
+-   if(h==INVALID_HANDLE) return;
++   if(h==INVALID_HANDLE) { g_fam_run_div_errors++; return; }
+    if(new_file)
+-      FileWrite(FAMPerfInt(FAM_PO_FILE_WRITE,h),"SchemaVersion","RunId","Symbol","ChartTF","P3PivotTime","ConfirmationTime","Side","PatternType",
++   {
++      if(FileWrite(FAMPerfInt(FAM_PO_FILE_WRITE,h),"SchemaVersion","RunId","Symbol","ChartTF","P3PivotTime","ConfirmationTime","Side","PatternType",
+          "PivotScale","LeftBars","RightBars","PriceWick","RSISource","RSIPeriod","MatchBars","PriceToleranceATR",
+          "RSITolerance","MinGap","MaxGap","MaxSpan","P1Time","P2Time","P3Time","P1RSITime","P2RSITime","P3RSITime",
+          "P1Price","P2Price","P3Price","P1RSI","P2RSI","P3RSI","RSILag1","RSILag2","RSILag3",
+          "Gap12","Gap23","Span","PriceSpreadATR4","PriceSpreadATR14","RSISpread","PromP1ATR14","PromP2ATR14",
+          "PromP3ATR14","MinPromATR14","GapSymmetry","LineClearPass","LegacyFiltersPass","LegacyZonePass",
+-         "QualityScore","PriceScore","RSIScore","ProminenceScore","SymmetryScore","ZoneScore");
+-   if(has_regular) ReferenceResearchWriteCandidate(h,bullish,false,scale,confirmation_time,legacy_filters_pass,regular);
+-   if(has_hidden) ReferenceResearchWriteCandidate(h,bullish,true,scale,confirmation_time,legacy_filters_pass,hidden);
++         "QualityScore","PriceScore","RSIScore","ProminenceScore","SymmetryScore","ZoneScore")==0) { g_fam_run_div_errors++; g_fam_run_write_errors++; }
++   }
++   if(has_regular) { ReferenceResearchWriteCandidate(h,bullish,false,scale,confirmation_time,legacy_filters_pass,regular); g_fam_run_div_rows++; }
++   if(has_hidden)  { ReferenceResearchWriteCandidate(h,bullish,true,scale,confirmation_time,legacy_filters_pass,hidden);  g_fam_run_div_rows++; }
++   FileFlush(h);
+    FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
+ }
+ void ReferenceResearchProcessPivot(SReferencePivotState &state,const int scale,const bool bullish,
+@@ -17887,7 +18442,7 @@ void ExportProfileStatisticsCSV()
+ {
+    CFAMPerfScope fam_perf_scope(FAM_PF_FN_COUNT,true);
+    string fn="ProfileStats_"+_Symbol+"_"+TestProfileName(TestProfile)+".csv";
+-   int h=SafeOpenCSV(fn); if(h==INVALID_HANDLE) return;
++   int h=SafeOpenCSV(fn); if(h==INVALID_HANDLE) { g_fam_run_prof_errors++; return; }
+    FileWriteString(h,"Profile,Selected,LiveArmed,TotalSignals,Entries,RejectedStructure,RejectedRSI,RejectedRegime,RejectedVolatility,Step1,Step2,Step3,Step4,Step5,Completed,Stops,StopRate,Deep4Plus,DeepRate,TotalPnL\r\n");
+    for(int p=0;p<4;p++)
+    {
+@@ -17906,6 +18461,7 @@ void ExportProfileStatisticsCSV()
+          DoubleToString(s.total_pnl,2)+"\r\n";
+       FileWriteString(h,row);
+    }
++   g_fam_run_prof_rows=4;
+    FileFlush(h);FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
+    Print("Profile statistics exported: ",fn);
+ }
+@@ -19354,6 +19910,7 @@ void ExportPositionOpenDatasetCSV()
+    int h = SafeOpenCSV(fn);
+    if(h == INVALID_HANDLE)
+    {
++      g_fam_run_po_errors++;
+       Print("ExportPositionOpenDatasetCSV: cannot create file.");
+       return;
+    }
+@@ -19672,6 +20229,7 @@ void ExportPositionOpenDatasetCSV()
+       row += "," + DoubleToString(r.h4_entry_candle_clv, 6);
+       FileWriteString(h, row + "\r\n");
+    }
++   g_fam_run_po_rows = g_position_open_count;
+    FileFlush(h);
+    FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
+    Print("Position open dataset exported: ", fn,
+@@ -19685,7 +20243,7 @@ void ExportStep1OutcomeComparisonCSV()
+    CFAMPerfScope fam_perf_scope(FAM_PF_FN_COUNT,true);
+    string fn = "Step1_OutcomeComparison_" + _Symbol + ".csv";
+    int h = SafeOpenCSV(fn);
+-   if(h == INVALID_HANDLE) return;
++   if(h == INVALID_HANDLE) { g_fam_run_s1c_errors++; return; }
+    string header = "RecordID,SetupID,OpenTime,Side,SignalSource,OutcomeGroup,FinalMaxStep,FinalPnL,FinalEvent,"
+                    "EntryHour,EntryDay,EntryMonth,Session,FillPrice,PlannedLevel,"
+                    "DivP1Price,DivP2Price,DivP3Price,DivP1RSI,DivP2RSI,DivP3RSI,"
+@@ -19746,6 +20304,7 @@ void ExportStep1OutcomeComparisonCSV()
+       FileWriteString(h,row);
+       rows++;
+    }
++   g_fam_run_s1c_rows = rows;
+    FileFlush(h);
+    FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
+    Print("Step1 outcome comparison exported: ",fn," | Rows=",rows);
+@@ -19764,7 +20323,7 @@ void ExportStep1OutcomeComparisonSummaryCSV()
+ {
+    CFAMPerfScope fam_perf_scope(FAM_PF_FN_COUNT,true);
+    string fn="Step1_OutcomeComparison_Summary_"+_Symbol+".csv";
+-   int h=SafeOpenCSV(fn); if(h==INVALID_HANDLE) return;
++   int h=SafeOpenCSV(fn); if(h==INVALID_HANDLE) { g_fam_run_s1cs_errors++; return; }
+    FileWriteString(h,"TF,Feature,SingleStepN,Deep45N,SingleStepMean,Deep45Mean,DeepMinusSingle\r\n");
+    double sr[TF_COUNT],sa[TF_COUNT],sd[TF_COUNT],sc[TF_COUNT],sg[TF_COUNT],se[TF_COUNT],sx[TF_COUNT];
+    double dr[TF_COUNT],da[TF_COUNT],dd[TF_COUNT],dc[TF_COUNT],dg[TF_COUNT],de[TF_COUNT],dx[TF_COUNT];
+@@ -19801,6 +20360,7 @@ void ExportStep1OutcomeComparisonSummaryCSV()
+       Step1ComparisonWriteMetric(h,t,"EMA200_Dist_ATR",se[tf],sn[tf],de[tf],dn[tf]);
+       Step1ComparisonWriteMetric(h,t,"EMA_Compression",sx[tf],sn[tf],dx[tf],dn[tf]);
+    }
++   g_fam_run_s1cs_rows = TF_COUNT * 7;
+    FileFlush(h);FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
+    Print("Step1 outcome comparison summary exported: ",fn);
+ }
+@@ -19816,6 +20376,7 @@ void ExportStepPlacementResearchCSV()
+    int h = SafeOpenCSV(fn);
+    if(h == INVALID_HANDLE)
+    {
++      g_fam_run_sp_errors++;
+       Print("ExportStepPlacementResearchCSV: cannot create file.");
+       return;
+    }
+@@ -19903,6 +20464,7 @@ void ExportStepPlacementResearchCSV()
+       row += DoubleToString(r.position_realized_profit, 2);
+       FileWriteString(h, row + "\r\n");
+    }
++   g_fam_run_sp_rows = g_position_open_count;
+    FileFlush(h);
+    FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
+    Print("Step placement research dataset exported: ", fn,
+@@ -19919,8 +20481,7 @@ void ExportPositionOpenIndicatorStatsCSV()
+    }
+    string fn = "PositionOpenIndicatorStats_" + _Symbol + ".csv";
+    int h = SafeOpenCSV(fn);
+-   if(h == INVALID_HANDLE)
+-      return;
++   if(h == INVALID_HANDLE) { g_fam_run_pois_errors++; return; }
+    FileWriteString(h,
+       "Group,Side,TF,Indicator,N,Mean,Median,Q25,Q75,Min,Max\r\n");
+    ENUM_PO_GROUP groups[6] = {
+@@ -19980,7 +20541,8 @@ void ExportPositionOpenIndicatorStatsCSV()
+                row += DoubleToString(q75, 6) + ",";
+                row += DoubleToString(minv, 6) + ",";
+                row += DoubleToString(maxv, 6);
+-               FileWriteString(h, row + "\r\n");
++               if(FileWriteString(h, row + "\r\n")==0) { g_fam_run_pois_errors++; g_fam_run_write_errors++; }
++               else g_fam_run_pois_rows++;
+                ArrayFree(vals);
+             }
+          }
+@@ -19999,9 +20561,13 @@ void ExportPositionOpenSummaryReport()
+       return;
+    }
+    string fn = "PositionOpenSummary_" + _Symbol + ".txt";
+-   int h = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,fn), FILE_WRITE | FILE_TXT | FILE_COMMON);
++   int h = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,FAMRun_CommonPath(fn)), FILE_WRITE | FILE_TXT | FILE_COMMON);
+    if(h == INVALID_HANDLE)
++   {
++      g_fam_run_posum_errors++;
++      g_fam_run_write_errors++;
+       return;
++   }
+    string line = "================================================================\n";
+    string sep  = "----------------------------------------------------------------\n";
+    FileWriteString(h, line);
+@@ -20194,18 +20760,30 @@ void CF_LogEvent(int setup_idx, int step_from, int step_to, bool is_bull,
+ {
+    CFAMPerfScope fam_perf_scope(FAM_PF_FN_COUNT,true);
+    if(setup_idx < 0 || setup_idx >= g_setup_cnt) return;
+-   static int fh = INVALID_HANDLE;
+-   if(fh == INVALID_HANDLE)
++   if(g_cf_fh == INVALID_HANDLE)
+    {
+       string path = "CF_events_m" + IntegerToString(inp_cf_mode) + ".csv";
+-      fh = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,path), FILE_WRITE | FILE_CSV | FILE_ANSI | FILE_SHARE_READ, ';');
+-      if(fh != INVALID_HANDLE)
+-         FileWriteString(fh,
++      g_cf_local_path = path;
++      g_cf_closed = false;
++      g_cf_fh = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,path), FILE_WRITE | FILE_CSV | FILE_ANSI | FILE_SHARE_READ, ';');
++      if(g_cf_fh != INVALID_HANDLE)
++      {
++         if(FileWriteString(g_cf_fh,
+             "Event;SetupID;DecisionTime;StepFrom;StepTo;Direction;Bid;Ask;SpreadPoints;"
+             "ATR;ATRPct100;ATRRegime;ADX;DIPlus;DIMinus;RSI;MACDHist;EMA200DistATR;EMA200Slope5ATR;"
+-            "FloatingPnLNoCost;OpenPositions;BasketBE;Session;OpenHour;Mode;Rule;FillPrice;FillTime\n");
++            "FloatingPnLNoCost;OpenPositions;BasketBE;Session;OpenHour;Mode;Rule;FillPrice;FillTime\n") == 0)
++         {
++            g_cf_write_errors++;
++            g_fam_run_write_errors++;
++         }
++      }
++      else
++      {
++         g_cf_write_errors++;
++         g_fam_run_write_errors++;
++      }
+    }
+-   if(fh == INVALID_HANDLE) return;
++   if(g_cf_fh == INVALID_HANDLE) return;
+    int mi = TF_IDX_MAIN;                                  // M1
+    g_tf[mi].CopyIndicatorBuffers(MIN_BUFFER_DEPTH);
+    double price_tf = iClose(_Symbol, g_tf[mi].timeframe, 0);
+@@ -20271,10 +20849,16 @@ void CF_LogEvent(int setup_idx, int step_from, int step_to, bool is_bull,
+       + IntegerToString(dt.hour) + ";" + IntegerToString(inp_cf_mode) + ";" + rule + ";"
+       + DoubleToString(fill_price, _Digits) + ";"
+       + (fill_time > 0 ? TimeToString(fill_time, TIME_DATE | TIME_SECONDS) : "");
+-   FileWriteString(fh, row + "\n");
+-   static int cf_rows = 0;
+-   cf_rows++;
+-   if((cf_rows % 500) == 0) FileFlush(fh);
++   if(FileWriteString(g_cf_fh, row + "\n") == 0)
++   {
++      g_cf_write_errors++;
++      g_fam_run_write_errors++;
++   }
++   else
++   {
++      g_cf_row_count++;
++   }
++   if((g_cf_row_count % 500) == 0 && g_cf_row_count > 0) FileFlush(g_cf_fh);
+ }
+ 
+ // ============================================================================
+@@ -20321,27 +20905,32 @@ void C2M2_LogStep34Decision(int setup_idx, int step_from, int step_to, bool is_b
+ {
+    CFAMPerfScope fam_perf_scope(FAM_PF_FN_COUNT,true);
+    if(setup_idx < 0 || setup_idx >= g_setup_cnt) return;
+-   static int fh = INVALID_HANDLE;
+-   if(fh == INVALID_HANDLE)
++   if(g_c2m2_fh == INVALID_HANDLE)
+    {
+-      string path = output_file;
++      string path = FAMRun_CommonPath(output_file);
+       // Diagnostic export fix: write to FILE_COMMON like every other run export
+       // (SafeOpenCSV uses FILE_COMMON), so the file is recovered in the result
+       // folder.
+-      fh = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,path), FILE_WRITE | FILE_CSV | FILE_ANSI | FILE_SHARE_READ | FILE_COMMON, ';');
+-      if(fh == INVALID_HANDLE)
++      g_c2m2_fh = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,path), FILE_WRITE | FILE_CSV | FILE_ANSI | FILE_SHARE_READ | FILE_COMMON, ';');
++      if(g_c2m2_fh == INVALID_HANDLE)
+       {
++         g_c2m2_write_errors++;
++         g_fam_run_write_errors++;
+          Print("C2M2_EXPORT_OPEN_FAILED|", path);
+          return;
+       }
+-      FileWriteString(fh,
++      if(FileWriteString(g_c2m2_fh,
+          "Event;SetupID;StepFrom;StepTo;T_decision;DecisionServerTime;FeatureShift;"
+          "BarOpenTime_Shift1;BarCloseTime_Shift1;ATR_Shift1;ATRPct_Shift1;"
+          "ADX_Shift1;DIPlus_Shift1;DIMinus_Shift1;PriceRef_Shift1;"
+          "strict_before_check;C2M2_Decision;LatchStatus;Direction;Mode;Rule;"
+-         "SourceCommit;SpecVersion;Build\n");
++         "SourceCommit;SpecVersion;Build\n") == 0)
++      {
++         g_c2m2_write_errors++;
++         g_fam_run_write_errors++;
++      }
+    }
+-   if(fh == INVALID_HANDLE) return;
++   if(g_c2m2_fh == INVALID_HANDLE) return;
+    string row = event_label + ";"
+       + IntegerToString(g_setups[setup_idx].setup_id) + ";"
+       + IntegerToString(step_from) + ";" + IntegerToString(step_to) + ";"
+@@ -20363,10 +20952,16 @@ void C2M2_LogStep34Decision(int setup_idx, int step_from, int step_to, bool is_b
+       + source_commit + ";"
+       + spec_version + ";"
+       + build;
+-   FileWriteString(fh, row + "\n");
+-   static int c2m2_rows = 0;
+-   c2m2_rows++;
+-   if((c2m2_rows % 100) == 0) FileFlush(fh);
++   if(FileWriteString(g_c2m2_fh, row + "\n") == 0)
++   {
++      g_c2m2_write_errors++;
++      g_fam_run_write_errors++;
++   }
++   else
++   {
++      g_c2m2_row_count++;
++   }
++   if((g_c2m2_row_count % 100) == 0 && g_c2m2_row_count > 0) FileFlush(g_c2m2_fh);
+ }
+ 
+ bool C2M2_Step34ShouldVeto(int setup_idx, bool is_bull, const MqlTick &tk)
+@@ -46581,6 +47176,406 @@ bool LoadPersistentState()
+    CalculateGroupStats();
+    return true;
+ }
++//========================================================
++// Phase 2.1: Run Lifecycle, Pre-Cleanup Stats Snapshot & RunManifest Writer
++//========================================================
++void FAMRun_WriteFileEntryJson(const int h, const string dataset_id, const string name,
++                               const string filename, const string storage_scope,
++                               const bool is_expected, const int data_rows,
++                               const string delimiter, const bool has_bom,
++                               const bool has_excel_sep, const string line_term,
++                               const int expected_cols, const int write_errors,
++                               const bool flushed_closed, const bool copy_verified,
++                               const bool is_last,
++                               bool &out_exists, ulong &out_bytes)
++{
++   string rel = FAMRun_CommonPath(filename);
++   out_bytes = FAMRun_QueryFileSize(rel, true, out_exists);
++   string comma = is_last ? "" : ",";
++   FileWriteString(h, "    {\n");
++   FileWriteString(h, "      \"dataset_id\": \"" + FAMRun_EscapeJson(dataset_id) + "\",\n");
++   FileWriteString(h, "      \"name\": \"" + FAMRun_EscapeJson(name) + "\",\n");
++   FileWriteString(h, "      \"filename\": \"" + FAMRun_EscapeJson(filename) + "\",\n");
++   FileWriteString(h, "      \"relative_path\": \"" + FAMRun_EscapeJson(rel) + "\",\n");
++   FileWriteString(h, "      \"storage_scope\": \"" + FAMRun_EscapeJson(storage_scope) + "\",\n");
++   FileWriteString(h, "      \"expected\": " + (is_expected ? "true" : "false") + ",\n");
++   FileWriteString(h, "      \"exists\": " + (out_exists ? "true" : "false") + ",\n");
++   FileWriteString(h, "      \"data_rows\": " + IntegerToString(data_rows) + ",\n");
++   FileWriteString(h, "      \"file_size_bytes\": " + StringFormat("%I64u", out_bytes) + ",\n");
++   FileWriteString(h, "      \"csv_dialect\": {\n");
++   FileWriteString(h, "        \"delimiter\": \"" + FAMRun_EscapeJson(delimiter) + "\",\n");
++   FileWriteString(h, "        \"bom\": " + (has_bom ? "true" : "false") + ",\n");
++   FileWriteString(h, "        \"excel_sep_header\": " + (has_excel_sep ? "true" : "false") + ",\n");
++   FileWriteString(h, "        \"line_terminator\": \"" + FAMRun_EscapeJson(line_term) + "\",\n");
++   FileWriteString(h, "        \"expected_columns\": " + IntegerToString(expected_cols) + "\n");
++   FileWriteString(h, "      },\n");
++   FileWriteString(h, "      \"write_errors\": " + IntegerToString(write_errors) + ",\n");
++   FileWriteString(h, "      \"flushed_and_closed\": " + (flushed_closed ? "true" : "false") + ",\n");
++   FileWriteString(h, "      \"copy_verified\": " + (copy_verified ? "true" : "false") + "\n");
++   FileWriteString(h, "    }" + comma + "\n");
++}
++
++void FAMRun_SnapshotPreCleanupStats()
++{
++   if(g_fam_run_stats_snapshotted) return;
++   g_fam_run_stats_snapshotted = true;
++   g_fam_run_total_setups    = g_rx_row_count;
++   g_fam_run_total_positions = g_position_open_count;
++   for(int s = 0; s < 5; s++) g_fam_run_step_trades[s] = 0;
++   for(int i = 0; i < g_position_open_count; i++)
++   {
++      int st = g_position_open_records[i].step_no;
++      if(st >= 1 && st <= 5) g_fam_run_step_trades[st - 1]++;
++   }
++   g_fam_run_tp_count       = 0;
++   g_fam_run_stop_count     = 0;
++   g_fam_run_eot_count      = 0;
++   g_fam_run_other_closed   = 0;
++   g_fam_run_censored_count = 0;
++   g_fam_run_total_pnl      = 0.0;
++   for(int i = 0; i < g_rx_row_count; i++)
++   {
++      SRXStep1Snapshot r = g_rx_rows[i];
++      string ev = NormalizeEventString(r.final_event);
++      bool is_eot = (r.censored || StringFind(ev, "EOT_OPEN") >= 0 || StringFind(ev, "EA_STOPPED_OPEN") >= 0);
++      if(r.censored) g_fam_run_censored_count++;
++      if(is_eot)
++      {
++         g_fam_run_eot_count++;
++      }
++      else
++      {
++         string ft = OS_GetFinalToken(ev);
++         if(OS_IsStopToken(ft))        g_fam_run_stop_count++;
++         else if(OS_IsTargetToken(ft)) g_fam_run_tp_count++;
++         else                          g_fam_run_other_closed++;
++         if(MathIsValidNumber(r.final_profit))
++            g_fam_run_total_pnl += r.final_profit;
++      }
++   }
++}
++
++string FAMRun_TesterModeStr()
++{
++   if(!g_testing) return "LIVE";
++   if(MQLInfoInteger(MQL_OPTIMIZATION)) return "TESTER_OPTIMIZATION";
++   if(g_visual) return "TESTER_VISUAL";
++   return "TESTER_NONVISUAL";
++}
++
++bool FAMRun_WriteManifestFile(const bool is_final, const int deinit_reason,
++                              const string status_str, const string incomplete_reasons_json)
++{
++   if(!g_fam_run_active || g_fam_run_dir == "" || g_fam_run_id == "")
++      return false;
++   string mf_name = "FAM_RunManifest_" + g_fam_run_id + ".json";
++   string mf_path = FAMRun_CommonPath(mf_name);
++   int h = FileOpen(mf_path, FILE_WRITE | FILE_TXT | FILE_ANSI | FILE_COMMON, 0, CP_UTF8);
++   if(h == INVALID_HANDLE)
++   {
++      g_fam_run_write_errors++;
++      Print("FAM_MANIFEST_ERROR|Cannot open ", mf_path, "|Err=", GetLastError());
++      return false;
++   }
++   string perf_status = "NOT_EXECUTED";
++   if(!g_testing) perf_status = "DISABLED_NON_TESTER";
++   else if(g_fam_perf_executed && g_fam_perf_last_csv != "" && g_fam_perf_last_csv_errors == 0 && g_fam_run_perf_copy_ok)
++      perf_status = "EXECUTED_AND_COPIED";
++   else if(g_fam_perf_executed && g_fam_perf_last_csv != "" && !g_fam_run_perf_copy_ok)
++      perf_status = "EXECUTED_LOCAL_ONLY_COPY_FAILED";
++   else if(g_fam_perf_executed)
++      perf_status = "EXECUTED_WITH_ERRORS";
++
++   FileWriteString(h, "{\n");
++   FileWriteString(h, "  \"schema_version\": \"" + FAM_MANIFEST_SCHEMA_VER + "\",\n");
++   FileWriteString(h, "  \"contract_phase\": \"" + FAM_CONTRACT_PHASE + "\",\n");
++   FileWriteString(h, "  \"status\": \"" + FAMRun_EscapeJson(status_str) + "\",\n");
++   FileWriteString(h, "  \"run_id\": \"" + FAMRun_EscapeJson(g_fam_run_id) + "\",\n");
++   FileWriteString(h, "  \"run_folder_common\": \"" + FAMRun_EscapeJson(g_fam_run_dir) + "\",\n");
++   FileWriteString(h, "  \"ea_version\": \"" + FAM_EA_VERSION_STR + "\",\n");
++   FileWriteString(h, "  \"build_commit\": \"" + FAMRun_EscapeJson(FAM_BUILD_COMMIT) + "\",\n");
++   FileWriteString(h, "  \"source_sha256\": \"UNKNOWN\",\n");
++   FileWriteString(h, "  \"ex5_sha256\": \"UNKNOWN\",\n");
++   FileWriteString(h, "  \"compile_date\": \"" + FAMRun_EscapeJson(__DATE__) + "\",\n");
++   FileWriteString(h, "  \"compile_time\": \"" + FAMRun_EscapeJson(__TIME__) + "\",\n");
++   FileWriteString(h, "  \"terminal_build\": " + IntegerToString((int)TerminalInfoInteger(TERMINAL_BUILD)) + ",\n");
++   FileWriteString(h, "  \"mql_debug\": " + (MQLInfoInteger(MQL_DEBUG) ? "true" : "false") + ",\n");
++   FileWriteString(h, "  \"symbol\": \"" + FAMRun_EscapeJson(_Symbol) + "\",\n");
++   FileWriteString(h, "  \"timeframe\": \"" + FAMRun_EscapeJson(EnumToString((ENUM_TIMEFRAMES)_Period)) + "\",\n");
++   FileWriteString(h, "  \"digits\": " + IntegerToString(_Digits) + ",\n");
++   FileWriteString(h, "  \"point\": " + FAMRun_JsonDouble(_Point) + ",\n");
++   FileWriteString(h, "  \"tester_mode\": \"" + FAMRun_TesterModeStr() + "\",\n");
++   FileWriteString(h, "  \"is_tester\": " + (g_testing ? "true" : "false") + ",\n");
++   FileWriteString(h, "  \"is_visual\": " + (g_visual ? "true" : "false") + ",\n");
++   FileWriteString(h, "  \"is_optimization\": " + (MQLInfoInteger(MQL_OPTIMIZATION) ? "true" : "false") + ",\n");
++   FileWriteString(h, "  \"initial_deposit\": " + FAMRun_JsonDouble(g_fam_run_initial_deposit) + ",\n");
++   FileWriteString(h, "  \"account_currency\": \"" + FAMRun_EscapeJson(AccountInfoString(ACCOUNT_CURRENCY)) + "\",\n");
++   FileWriteString(h, "  \"first_processed_bar\": \"" + FAMRun_TimeISO(g_fam_run_first_bar) + "\",\n");
++   FileWriteString(h, "  \"last_processed_bar\": \"" + FAMRun_TimeISO(g_fam_run_last_bar) + "\",\n");
++   FileWriteString(h, "  \"bars_processed\": " + StringFormat("%I64d", g_fam_run_bars_processed) + ",\n");
++   FileWriteString(h, "  \"deinit_reached\": " + (is_final ? "true" : "false") + ",\n");
++   FileWriteString(h, "  \"deinit_reason\": " + (is_final ? IntegerToString(deinit_reason) : "null") + ",\n");
++   FileWriteString(h, "  \"incomplete_reasons\": [" + incomplete_reasons_json + "],\n");
++   FileWriteString(h, "  \"trade_summary\": {\n");
++   FileWriteString(h, "    \"total_setups\": " + IntegerToString(g_fam_run_total_setups) + ",\n");
++   FileWriteString(h, "    \"total_positions\": " + IntegerToString(g_fam_run_total_positions) + ",\n");
++   FileWriteString(h, "    \"step_trade_counts\": {\n");
++   FileWriteString(h, "      \"step1\": " + IntegerToString(g_fam_run_step_trades[0]) + ",\n");
++   FileWriteString(h, "      \"step2\": " + IntegerToString(g_fam_run_step_trades[1]) + ",\n");
++   FileWriteString(h, "      \"step3\": " + IntegerToString(g_fam_run_step_trades[2]) + ",\n");
++   FileWriteString(h, "      \"step4\": " + IntegerToString(g_fam_run_step_trades[3]) + ",\n");
++   FileWriteString(h, "      \"step5\": " + IntegerToString(g_fam_run_step_trades[4]) + "\n");
++   FileWriteString(h, "    },\n");
++   FileWriteString(h, "    \"tp_count\": " + IntegerToString(g_fam_run_tp_count) + ",\n");
++   FileWriteString(h, "    \"stop_count\": " + IntegerToString(g_fam_run_stop_count) + ",\n");
++   FileWriteString(h, "    \"eot_count\": " + IntegerToString(g_fam_run_eot_count) + ",\n");
++   FileWriteString(h, "    \"other_closed_count\": " + IntegerToString(g_fam_run_other_closed) + ",\n");
++   FileWriteString(h, "    \"censored_count\": " + IntegerToString(g_fam_run_censored_count) + ",\n");
++   FileWriteString(h, "    \"total_realized_pnl\": " + FAMRun_JsonDouble(g_fam_run_total_pnl) + "\n");
++   FileWriteString(h, "  },\n");
++   FileWriteString(h, "  \"perf_audit\": {\n");
++   FileWriteString(h, "    \"status\": \"" + perf_status + "\",\n");
++   FileWriteString(h, "    \"executed\": " + (g_fam_perf_executed ? "true" : "false") + ",\n");
++   FileWriteString(h, "    \"local_filename\": \"" + FAMRun_EscapeJson(g_fam_perf_last_csv) + "\",\n");
++   FileWriteString(h, "    \"common_relative_path\": \"" + FAMRun_EscapeJson(g_fam_perf_last_csv != "" ? FAMRun_CommonPath(g_fam_perf_last_csv) : "") + "\",\n");
++   FileWriteString(h, "    \"data_rows\": " + IntegerToString(g_fam_perf_last_rows) + ",\n");
++   FileWriteString(h, "    \"src_bytes\": " + StringFormat("%I64u", g_fam_run_perf_src_bytes) + ",\n");
++   FileWriteString(h, "    \"dst_bytes\": " + StringFormat("%I64u", g_fam_run_perf_dst_bytes) + ",\n");
++   FileWriteString(h, "    \"copy_verified\": " + (g_fam_run_perf_copy_ok ? "true" : "false") + ",\n");
++   FileWriteString(h, "    \"csv_write_errors\": " + IntegerToString(g_fam_perf_last_csv_errors) + ",\n");
++   FileWriteString(h, "    \"copy_error\": \"" + FAMRun_EscapeJson(g_fam_run_perf_copy_err) + "\"\n");
++   FileWriteString(h, "  },\n");
++   FileWriteString(h, "  \"screenshots\": {\n");
++   FileWriteString(h, "    \"tester_screenshots_enabled\": " + (inp_tester_screenshot_enable ? "true" : "false") + ",\n");
++   FileWriteString(h, "    \"stop_png_saved\": " + IntegerToString(g_fam_run_stop_png_saved) + ",\n");
++   FileWriteString(h, "    \"win_png_saved\": " + IntegerToString(g_fam_run_win_png_saved) + ",\n");
++   FileWriteString(h, "    \"png_write_errors\": " + IntegerToString(g_fam_run_png_errors) + "\n");
++   FileWriteString(h, "  },\n");
++   FileWriteString(h, "  \"write_errors_total\": " + IntegerToString(g_fam_run_write_errors + g_fam_perf_last_csv_errors) + ",\n");
++   FileWriteString(h, "  \"copy_errors_total\": " + IntegerToString(g_fam_run_copy_errors) + ",\n");
++
++   FAMRun_WriteInputsJson(h);
++
++   FileWriteString(h, "  \"files\": [\n");
++   bool dummy_ex = false; ulong dummy_sz = 0;
++   string div_fn  = (g_fam_run_div_file  != "" ? g_fam_run_div_file  : (ReferenceResearchFileStem() + "_DivergenceCandidates.csv"));
++   string gann_fn = (g_fam_run_gann_file != "" ? g_fam_run_gann_file : (ReferenceResearchFileStem() + "_GannSignal.csv"));
++   string me_fn   = "MarketEdge_" + inp_market_edge_version + "_" + _Symbol + ".csv";
++   string rx_stem = (g_fam_run_rx_stem != "" ? g_fam_run_rx_stem : ("RX_" + _Symbol + "_RX_" + g_fam_run_id));
++   string po_fn   = "PositionOpenDataset_" + _Symbol + ".csv";
++   string sp_fn   = "StepPlacementResearch_" + _Symbol + ".csv";
++   string s1c_fn  = "Step1_OutcomeComparison_" + _Symbol + ".csv";
++   string s1cs_fn = "Step1_OutcomeComparison_Summary_" + _Symbol + ".csv";
++   string pois_fn = "PositionOpenIndicatorStats_" + _Symbol + ".csv";
++   string pos_fn  = "PositionOpenSummary_" + _Symbol + ".txt";
++   string prof_fn = "ProfileStats_" + _Symbol + "_" + TestProfileName(TestProfile) + ".csv";
++   string cf_fn   = (g_cf_local_path != "" ? g_cf_local_path : ("CF_events_m" + IntegerToString(inp_cf_mode) + ".csv"));
++   string perf_fn = (g_fam_perf_last_csv != "" ? g_fam_perf_last_csv : "PERF_AUDIT_UNAVAILABLE.csv");
++
++   FAMRun_WriteFileEntryJson(h, "DS-02", "DivergenceCandidates", div_fn, "FILE_COMMON",
++      (inp_div_research_export && g_fam_run_div_rows > 0), g_fam_run_div_rows, ";", false, false, "crlf", 55, g_fam_run_div_errors, true, true, false, dummy_ex, dummy_sz);
++   FAMRun_WriteFileEntryJson(h, "DS-03", "GannSignal", gann_fn, "FILE_COMMON",
++      (inp_gann_enable && inp_gann_research_export && g_fam_run_gann_rows > 0), g_fam_run_gann_rows, ";", false, false, "crlf", 31, g_fam_run_gann_errors, true, true, false, dummy_ex, dummy_sz);
++   FAMRun_WriteFileEntryJson(h, "DS-04", "MarketEdge", me_fn, "FILE_COMMON",
++      inp_enable_market_edge_collector, g_fam_run_me_rows, ",", true, true, "crlf", 303, g_fam_run_me_errors, true, true, false, dummy_ex, dummy_sz);
++   FAMRun_WriteFileEntryJson(h, "DS-05a", "RX_Features", rx_stem + "_Features.csv", "FILE_COMMON",
++      true, g_fam_run_rx_rows, ",", true, false, "crlf", 463, g_fam_run_rx_errors, true, true, false, dummy_ex, dummy_sz);
++   FAMRun_WriteFileEntryJson(h, "DS-05b", "RX_Labels", rx_stem + "_Labels.csv", "FILE_COMMON",
++      true, g_fam_run_rx_rows, ",", true, false, "crlf", 33, g_fam_run_rx_errors, true, true, false, dummy_ex, dummy_sz);
++   FAMRun_WriteFileEntryJson(h, "DS-05c", "RX_SetupLifecycleEvents", rx_stem + "_SetupLifecycleEvents.csv", "FILE_COMMON",
++      true, g_fam_run_rx_events, ",", true, false, "crlf", 8, g_fam_run_rx_errors, true, true, false, dummy_ex, dummy_sz);
++   FAMRun_WriteFileEntryJson(h, "DS-05d", "RX_Manifest", rx_stem + "_Manifest.json", "FILE_COMMON",
++      true, 0, "", false, false, "lf", 0, g_fam_run_rx_errors, true, true, false, dummy_ex, dummy_sz);
++   FAMRun_WriteFileEntryJson(h, "DS-05e", "RX_DatasetQualityReport", rx_stem + "_DatasetQualityReport.html", "FILE_COMMON",
++      true, 0, "", false, false, "lf", 0, g_fam_run_rx_errors, true, true, false, dummy_ex, dummy_sz);
++   FAMRun_WriteFileEntryJson(h, "DS-06", "PositionOpenDataset", po_fn, "FILE_COMMON",
++      (inp_export_position_open_dataset && g_fam_run_total_positions > 0), g_fam_run_po_rows, ",", true, true, "crlf", 483, g_fam_run_po_errors, true, true, false, dummy_ex, dummy_sz);
++   FAMRun_WriteFileEntryJson(h, "DS-07", "StepPlacementResearch", sp_fn, "FILE_COMMON",
++      (inp_export_position_open_dataset && g_fam_run_total_positions > 0), g_fam_run_sp_rows, ",", true, true, "crlf", 76, g_fam_run_sp_errors, true, true, false, dummy_ex, dummy_sz);
++   FAMRun_WriteFileEntryJson(h, "DS-06b", "Step1_OutcomeComparison", s1c_fn, "FILE_COMMON",
++      inp_export_position_open_dataset, g_fam_run_s1c_rows, ",", true, true, "crlf", 279, g_fam_run_s1c_errors, true, true, false, dummy_ex, dummy_sz);
++   FAMRun_WriteFileEntryJson(h, "DS-06c", "Step1_OutcomeComparison_Summary", s1cs_fn, "FILE_COMMON",
++      inp_export_position_open_dataset, g_fam_run_s1cs_rows, ",", true, true, "crlf", 7, g_fam_run_s1cs_errors, true, true, false, dummy_ex, dummy_sz);
++   FAMRun_WriteFileEntryJson(h, "DS-06d", "PositionOpenIndicatorStats", pois_fn, "FILE_COMMON",
++      (inp_export_position_open_dataset && g_fam_run_total_positions > 0), g_fam_run_pois_rows, ",", true, true, "crlf", 11, g_fam_run_pois_errors, true, true, false, dummy_ex, dummy_sz);
++   FAMRun_WriteFileEntryJson(h, "DS-06e", "PositionOpenSummary", pos_fn, "FILE_COMMON",
++      (inp_export_position_open_dataset && g_fam_run_total_positions > 0), 0, "", false, false, "lf", 0, g_fam_run_posum_errors, true, true, false, dummy_ex, dummy_sz);
++   FAMRun_WriteFileEntryJson(h, "DS-06f", "ProfileStats", prof_fn, "FILE_COMMON",
++      true, g_fam_run_prof_rows, ",", true, true, "crlf", 20, g_fam_run_prof_errors, true, true, false, dummy_ex, dummy_sz);
++   FAMRun_WriteFileEntryJson(h, "DS-08", "CF_Events", cf_fn, "AGENT_SANDBOX_AND_FILE_COMMON",
++      (g_cf_row_count > 0), g_cf_row_count, ";", false, false, "lf", 28, g_cf_write_errors, g_cf_closed, g_fam_run_cf_copy_ok, false, dummy_ex, dummy_sz);
++   FAMRun_WriteFileEntryJson(h, "DS-09", "PerformanceAudit", perf_fn, "AGENT_SANDBOX_AND_FILE_COMMON",
++      g_testing, g_fam_perf_last_rows, ",", false, false, "crlf", 11, g_fam_perf_last_csv_errors, g_fam_perf_executed, g_fam_run_perf_copy_ok, true, dummy_ex, dummy_sz);
++
++   FileWriteString(h, "  ]\n");
++   FileWriteString(h, "}\n");
++   FileFlush(h);
++   FileClose(h);
++   return true;
++}
++
++void FAMRun_Init()
++{
++   CF_Reset();
++   g_fam_run_active            = false;
++   g_fam_run_id                = "";
++   g_fam_run_dir               = "";
++   g_fam_run_initial_deposit   = AccountInfoDouble(ACCOUNT_BALANCE);
++   g_fam_run_first_bar         = 0;
++   g_fam_run_last_bar          = 0;
++   g_fam_run_bars_processed    = 0;
++   g_fam_run_write_errors      = 0;
++   g_fam_run_copy_errors       = 0;
++   g_fam_run_div_file          = "";
++   g_fam_run_div_rows          = 0;
++   g_fam_run_div_errors        = 0;
++   g_fam_run_gann_file         = "";
++   g_fam_run_gann_rows         = 0;
++   g_fam_run_gann_errors       = 0;
++   g_fam_run_me_rows           = 0;
++   g_fam_run_me_errors         = 0;
++   g_fam_run_po_rows           = 0;
++   g_fam_run_po_errors         = 0;
++   g_fam_run_sp_rows           = 0;
++   g_fam_run_sp_errors         = 0;
++   g_fam_run_s1c_rows          = 0;
++   g_fam_run_s1c_errors        = 0;
++   g_fam_run_s1cs_rows         = 0;
++   g_fam_run_s1cs_errors       = 0;
++   g_fam_run_pois_rows         = 0;
++   g_fam_run_pois_errors       = 0;
++   g_fam_run_posum_errors      = 0;
++   g_fam_run_prof_rows         = 0;
++   g_fam_run_prof_errors       = 0;
++   g_fam_run_rx_stem           = "";
++   g_fam_run_rx_rows           = 0;
++   g_fam_run_rx_events         = 0;
++   g_fam_run_rx_errors         = 0;
++   g_fam_run_stop_png_saved    = 0;
++   g_fam_run_win_png_saved     = 0;
++   g_fam_run_png_errors        = 0;
++   g_fam_run_stats_snapshotted = false;
++   g_fam_run_total_setups      = 0;
++   g_fam_run_total_positions   = 0;
++   for(int s = 0; s < 5; s++) g_fam_run_step_trades[s] = 0;
++   g_fam_run_tp_count          = 0;
++   g_fam_run_stop_count        = 0;
++   g_fam_run_eot_count         = 0;
++   g_fam_run_other_closed      = 0;
++   g_fam_run_censored_count    = 0;
++   g_fam_run_total_pnl         = 0.0;
++   g_fam_run_perf_copy_ok      = false;
++   g_fam_run_perf_src_bytes    = 0;
++   g_fam_run_perf_dst_bytes    = 0;
++   g_fam_run_perf_copy_err     = "";
++   g_fam_run_cf_copy_ok        = false;
++   g_fam_run_cf_src_bytes      = 0;
++   g_fam_run_cf_dst_bytes      = 0;
++   g_fam_run_cf_copy_err       = "";
++   g_ref_research_run_id       = "";
++
++   // Preserve Live behavior 100% unchanged; isolate Strategy Tester runs under FILE_COMMON\FAM_Runs\<RunID>\
++   if(!g_testing) return;
++
++   MqlDateTime dt;
++   TimeToStruct(TimeLocal(), dt);
++   // Hash TERMINAL_DATA_PATH so concurrent Tester Agents (e.g., Agent-127.0.0.1-3000 vs 3001) get distinct tokens
++   uint agent_hash = FAMRun_HashString32(TerminalInfoString(TERMINAL_DATA_PATH) + "|" +
++                                         IntegerToString((int)AccountInfoInteger(ACCOUNT_LOGIN)) + "|" +
++                                         StringFormat("%I64d", ChartID()));
++   string sym_tok = FAMRun_SanitizeToken(_Symbol);
++   string tf_tok  = FAMRun_SanitizeToken(EnumToString((ENUM_TIMEFRAMES)_Period));
++   string base_id = StringFormat("%04d%02d%02d_%02d%02d%02d_T%I64u_U%I64u_A%08X_%s_%s",
++                                 dt.year, dt.mon, dt.day, dt.hour, dt.min, dt.sec,
++                                 GetTickCount64(), GetMicrosecondCount(),
++                                 agent_hash, sym_tok, tf_tok);
++
++   FolderCreate("FAM_Runs", FILE_COMMON);
++   for(int attempt = 0; attempt < 1000; attempt++)
++   {
++      string cand_id  = (attempt == 0 ? base_id : (base_id + "_" + IntegerToString(attempt)));
++      string cand_dir = "FAM_Runs\\" + cand_id;
++      string claim_mf = cand_dir + "\\FAM_RunManifest_" + cand_id + ".json";
++      if(!FileIsExist(claim_mf, FILE_COMMON))
++      {
++         g_fam_run_id     = cand_id;
++         g_fam_run_dir    = cand_dir;
++         g_fam_run_active = true;
++         FolderCreate(g_fam_run_dir, FILE_COMMON);
++         FAMRun_WriteManifestFile(false, 0, "INCOMPLETE", "\"RUN_IN_PROGRESS\"");
++         Print("FAM_RUN_INIT|RunID=", g_fam_run_id, "|Folder=FILE_COMMON\\", g_fam_run_dir, "|Status=INCOMPLETE");
++         return;
++      }
++   }
++   Print("FAM_RUN_INIT_ERROR|Unable to allocate unique RunID after 1000 attempts");
++}
++
++void FAMRun_AppendReason(string &reasons_json, const string reason)
++{
++   if(reasons_json != "") reasons_json += ", ";
++   reasons_json += "\"" + FAMRun_EscapeJson(reason) + "\"";
++}
++
++void FAMRun_Finalize(const int deinit_reason)
++{
++   if(!g_fam_run_active) return;
++
++   // 1. Copy & verify Agent Sandbox files into FILE_COMMON\FAM_Runs\<RunID>\ (never deleting source)
++   if(g_testing && g_fam_perf_executed && g_fam_perf_last_csv != "")
++   {
++      g_fam_run_perf_copy_ok = FAMRun_CopyLocalFileToRunFolder(
++         g_fam_perf_last_csv, g_fam_perf_last_csv,
++         g_fam_run_perf_src_bytes, g_fam_run_perf_dst_bytes, g_fam_run_perf_copy_err);
++   }
++   if(g_cf_local_path != "" && g_cf_row_count > 0)
++   {
++      g_fam_run_cf_copy_ok = FAMRun_CopyLocalFileToRunFolder(
++         g_cf_local_path, g_cf_local_path,
++         g_fam_run_cf_src_bytes, g_fam_run_cf_dst_bytes, g_fam_run_cf_copy_err);
++   }
++
++   // 2. Evaluate COMPLETE vs INCOMPLETE strictly from verified storage state
++   string reasons = "";
++   if(g_fam_run_write_errors > 0)
++      FAMRun_AppendReason(reasons, "WRITE_ERRORS:" + IntegerToString(g_fam_run_write_errors));
++   if(g_fam_run_copy_errors > 0)
++      FAMRun_AppendReason(reasons, "COPY_ERRORS:" + IntegerToString(g_fam_run_copy_errors));
++   if(g_testing && (!g_fam_perf_executed || g_fam_perf_last_csv_errors > 0 || !g_fam_run_perf_copy_ok))
++      FAMRun_AppendReason(reasons, "PERF_AUDIT_INCOMPLETE");
++   if(g_cf_row_count > 0 && (!g_cf_closed || g_cf_write_errors > 0 || !g_fam_run_cf_copy_ok))
++      FAMRun_AppendReason(reasons, "CF_EVENTS_INCOMPLETE");
++
++   bool ex = false; ulong sz = 0;
++   string rx_stem = (g_fam_run_rx_stem != "" ? g_fam_run_rx_stem : ("RX_" + _Symbol + "_RX_" + g_fam_run_id));
++   sz = FAMRun_QueryFileSize(FAMRun_CommonPath(rx_stem + "_Features.csv"), true, ex);
++   if(!ex || sz == 0) FAMRun_AppendReason(reasons, "MISSING_RX_FEATURES");
++   sz = FAMRun_QueryFileSize(FAMRun_CommonPath(rx_stem + "_Labels.csv"), true, ex);
++   if(!ex || sz == 0) FAMRun_AppendReason(reasons, "MISSING_RX_LABELS");
++   if(inp_export_position_open_dataset && g_fam_run_total_positions > 0)
++   {
++      sz = FAMRun_QueryFileSize(FAMRun_CommonPath("PositionOpenDataset_" + _Symbol + ".csv"), true, ex);
++      if(!ex || sz == 0) FAMRun_AppendReason(reasons, "MISSING_POSITION_OPEN_DATASET");
++      sz = FAMRun_QueryFileSize(FAMRun_CommonPath("StepPlacementResearch_" + _Symbol + ".csv"), true, ex);
++      if(!ex || sz == 0) FAMRun_AppendReason(reasons, "MISSING_STEP_PLACEMENT");
++   }
++   if(inp_div_research_export && g_fam_run_div_rows > 0 && g_fam_run_div_file != "")
++   {
++      sz = FAMRun_QueryFileSize(FAMRun_CommonPath(g_fam_run_div_file), true, ex);
++      if(!ex || sz == 0) FAMRun_AppendReason(reasons, "MISSING_DIVERGENCE_CANDIDATES");
++   }
++   if(inp_gann_enable && inp_gann_research_export && g_fam_run_gann_rows > 0 && g_fam_run_gann_file != "")
++   {
++      sz = FAMRun_QueryFileSize(FAMRun_CommonPath(g_fam_run_gann_file), true, ex);
++      if(!ex || sz == 0) FAMRun_AppendReason(reasons, "MISSING_GANN_SIGNAL");
++   }
++
++   string final_status = (reasons == "" ? "COMPLETE" : "INCOMPLETE");
++   FAMRun_WriteManifestFile(true, deinit_reason, final_status, reasons);
++   Print("FAM_RUN_FINALIZE|RunID=", g_fam_run_id, "|Status=", final_status,
++         "|WriteErrors=", (g_fam_run_write_errors + g_fam_perf_last_csv_errors),
++         "|CopyErrors=", g_fam_run_copy_errors);
++}
++
+ int OnInit()
+ {
+    g_symbol_name = _Symbol;
+@@ -46588,6 +47583,7 @@ int OnInit()
+    g_testing = MQLInfoInteger(MQL_TESTER);
+    FAMPerfStart(g_testing);
+    g_visual  = MQLInfoInteger(MQL_VISUAL_MODE);
++   FAMRun_Init();
+    g_fast_mode_active = (g_testing && !g_visual && inp_fast_backtest_mode);
+    ArrayInitialize(g_setup_stop_shot_taken, false);
+    g_stop_shot_seq = 0;
+@@ -47236,9 +48232,12 @@ void OnDeinit(const int reason)
+    PrintProfileStatistics();
+    ExportProfileStatisticsCSV();
+    RX_ExportAll();
++   CF_Close();
++   FAMRun_SnapshotPreCleanupStats();
+    GannFanDeleteChartObjects();
+    S2D_FinalCleanupOnly(reason);
+    FAMPerfReport(reason);
++   FAMRun_Finalize(reason);
+ }
+ #define AFM_MAX_CANDIDATES 512
+ #define AFM_MAX_EVALS      512
+@@ -48662,6 +49661,12 @@ void OnTick()
+    // --- فقط روی کندل جدید ---
+    if(cur_bar != last_bar)
+    {
++      if(cur_bar > 0)
++      {
++         if(g_fam_run_first_bar == 0) g_fam_run_first_bar = cur_bar;
++         g_fam_run_last_bar = cur_bar;
++         g_fam_run_bars_processed++;
++      }
+       // اول shadowهای مربوط به کندل بسته‌شده قبلی را آپدیت کن
+       if(last_bar != 0 && shadow_update_enabled)
+          UpdateShadowSignalsOnBar();
+@@ -49914,9 +50919,10 @@ bool CopyFileToCommonFiles(const string src_rel_path, const string dst_rel_path,
+    uint read_cnt = FileReadArray(src, data, 0, (int)fsize);
+    FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,src));
+    if(read_cnt != (uint)fsize) return false;
+-   int dst = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,dst_rel_path), FILE_WRITE | FILE_BIN | FILE_COMMON);
++   int dst = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,FAMRun_CommonPath(dst_rel_path)), FILE_WRITE | FILE_BIN | FILE_COMMON);
+    if(dst == INVALID_HANDLE) return false;
+    uint written = FileWriteArray(dst, data, 0, (int)read_cnt);
++   FileFlush(dst);
+    FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,dst));
+    if(written == read_cnt)
+    {
+@@ -50140,18 +51146,24 @@ bool SS_SavePngBytesToFiles(const string rel_path, const uchar &png_bytes[],
+    if(h_loc != INVALID_HANDLE)
+    {
+       uint w1 = FileWriteArray(h_loc, png_bytes, 0, n);
++      FileFlush(h_loc);
+       FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h_loc));
+       if((int)w1 == n) saved_local = true;
++      else { g_fam_run_png_errors++; g_fam_run_write_errors++; }
+    }
+    if(copy_common)
+    {
+-      int h_com = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,rel_path), FILE_WRITE | FILE_BIN | FILE_COMMON);
++      string com_rel = FAMRun_CommonPath(rel_path);
++      int h_com = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,com_rel), FILE_WRITE | FILE_BIN | FILE_COMMON);
+       if(h_com != INVALID_HANDLE)
+       {
+          uint w2 = FileWriteArray(h_com, png_bytes, 0, n);
++         FileFlush(h_com);
+          FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h_com));
+          if((int)w2 == n) saved_common = true;
++         else { g_fam_run_png_errors++; g_fam_run_write_errors++; }
+       }
++      else { g_fam_run_png_errors++; g_fam_run_write_errors++; }
+    }
+    if(saved_local || saved_common)
+    {
+@@ -53500,13 +54512,14 @@ void GannResearchExportAtSignal(const bool bullish,const datetime signal_time,co
+ {
+    CFAMPerfScope fam_perf_scope(FAM_PF_GANN_EXPORT,true);
+    if(!inp_gann_enable || !inp_gann_research_export || signal_time<=0 || asof_time<=0) return;
++   g_fam_run_gann_file=ReferenceResearchFileStem()+"_GannSignal.csv";
+    bool new_file=false; int h=ReferenceResearchOpenCsv("_GannSignal.csv",new_file);
+-   if(h==INVALID_HANDLE) return;
++   if(h==INVALID_HANDLE) { g_fam_run_gann_errors++; return; }
+    if(new_file)
+-      FileWrite(FAMPerfInt(FAM_PO_FILE_WRITE,h),"SchemaVersion","RunId","Symbol","SignalTime","AsOfTime","Side","Timeframe","Valid","Reason",
++      if(FileWrite(FAMPerfInt(FAM_PO_FILE_WRITE,h),"SchemaVersion","RunId","Symbol","SignalTime","AsOfTime","Side","Timeframe","Valid","Reason",
+          "AnchorMode","Preset","DirectionMode","LookbackBars","PivotLen","ATRMult","P2TimeRatio","UseWicks",
+          "Anchor1Time","Anchor1Price","Anchor2Time","Anchor2Price",
+-         "AnchorAgeBars","SlopePricePerBar","ATR14","SignedDistance1x1ATR","Above1x1","PrimaryFanBullish","Zone","WaveBars","SignalClose","Main1x1");
++         "AnchorAgeBars","SlopePricePerBar","ATR14","SignedDistance1x1ATR","Above1x1","PrimaryFanBullish","Zone","WaveBars","SignalClose","Main1x1")==0) { g_fam_run_gann_errors++; g_fam_run_write_errors++; }
+    ENUM_TIMEFRAMES tfs[6]={PERIOD_M1,PERIOD_M5,PERIOD_M15,PERIOD_M30,PERIOD_H1,PERIOD_H4};
+    string names[6]={"M1","M5","M15","M30","H1","H4"};
+    int req=(int)MathMin(4800,MathMax(60,inp_gann_lookback_bars)+60);
+@@ -53569,7 +54582,9 @@ void GannResearchExportAtSignal(const bool bullish,const datetime signal_time,co
+          (valid?ReferenceResearchNum(gr.atr14_now,_Digits):""),(valid?ReferenceResearchNum(distance,8):""),
+          (valid && gr.above_1x1?1:0),(valid && gr.primary_is_bull?1:0),(valid?gr.zone_lbl:""),(valid?gr.wave_bars:0),
+          ReferenceResearchNum(signal_close,_Digits),(valid?ReferenceResearchNum(gr.main_1x1_now,_Digits):""));
++      g_fam_run_gann_rows++;
+    }
++   FileFlush(h);
+    FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,h));
+ }
+ // Exact Liang-Barsky clipped line segment inside [cx0, cy0] .. [cx1, cy1]
+@@ -54732,11 +55747,11 @@ bool CaptureStopScreenshotInternal(const int setup_id, const bool has_dir,
+    {
+       FolderCreate(folder);
+       if(inp_stop_screenshot_copy_common)
+-         FolderCreate(folder, FILE_COMMON);
++         FolderCreate(FAMRun_CommonPath(folder), FILE_COMMON);
+    }
+    FolderCreate(target_dir);
+    if(inp_stop_screenshot_copy_common)
+-      FolderCreate(target_dir, FILE_COMMON);
++      FolderCreate(FAMRun_CommonPath(target_dir), FILE_COMMON);
+    // Resolve setup signal timestamp & divergence scale for filename & Signal-moment snapshot
+    datetime snap_sig_time = 0;
+    string   scale_tok = "";
+@@ -54812,6 +55827,7 @@ bool CaptureStopScreenshotInternal(const int setup_id, const bool has_dir,
+                                 setup_id, has_dir, is_bull, step, reason, pnl,
+                                 rw, rh, rbytes, rloc, rcom, false))
+       {
++         g_fam_run_stop_png_saved++;
+          Comment("");
+          Print("STOP_SCREENSHOT_SAVED|Mode=PURE_MQL5_UNIFIED_SIGNAL_DIAG|Setup=", setup_id,
+                "|Side=", side_tok, "|Scale=", (scale_tok != "" ? scale_tok : "NONE"),
+@@ -54948,11 +55964,11 @@ void CaptureWinScreenshotForSetup(const int idx, const string reason,
+    {
+       FolderCreate(folder);
+       if(inp_stop_screenshot_copy_common)
+-         FolderCreate(folder, FILE_COMMON);
++         FolderCreate(FAMRun_CommonPath(folder), FILE_COMMON);
+    }
+    FolderCreate(target_dir);
+    if(inp_stop_screenshot_copy_common)
+-      FolderCreate(target_dir, FILE_COMMON);
++      FolderCreate(FAMRun_CommonPath(target_dir), FILE_COMMON);
+    int setup_id = g_setups[idx].setup_id;
+    datetime snap_sig_time = (g_setups[idx].signal_time > 0) ? g_setups[idx].signal_time : g_setups[idx].step_times[0];
+    string scale_tok = (g_setups[idx].div_valid && g_setups[idx].div_scale >= 0)
+@@ -54978,6 +55994,7 @@ void CaptureWinScreenshotForSetup(const int idx, const string reason,
+                              (reason != "" ? reason : "TP"), pnl,
+                              rw, rh, rbytes, rloc, rcom, true))
+    {
++      g_fam_run_win_png_saved++;
+       Print("WIN_SCREENSHOT_SAVED|Mode=PURE_MQL5_UNIFIED_SIGNAL_DIAG|Setup=", setup_id,
+             "|Side=", side_tok, "|Dir=", dir_sub, "|Scale=", scale_tok,
+             "|Step=", g_setups[idx].current_step, "|SideWinSample=#", side_elig,
+@@ -55585,7 +56602,7 @@ void ExportToExcel(bool is_bull, string evt, double profit, int steps,
+    if(!inp_enable_export || !inp_enable_excel_export) return;
+    if(StringFind(evt, "ENTRY_") >= 0) return;
+    string fn = inp_export_file_name + "_" + g_symbol_name + ".csv";
+-   bool file_exists = FileIsExist(fn, FILE_COMMON);
++   bool file_exists = FileIsExist(FAMRun_CommonPath(fn), FILE_COMMON);
+    int h = INVALID_HANDLE;
+    if(!file_exists)
+    {
