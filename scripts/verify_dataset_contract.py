@@ -1,29 +1,36 @@
 #!/usr/bin/env python3
 """
-FAM Dataset Contract Verifier — Phase 2.1.1 (Hardened, Streaming + SQLite)
+FAM Dataset Contract Verifier — Phase 2.1.2 (Hardened, Streaming + SQLite)
 ==========================================================================
 Independently validates a FAM Strategy Tester run directory against the
-FAM_RUN_MANIFEST_V1 contract (Phase 2.1.1, base v9.243 commit 7adff72).
+FAM_RUN_MANIFEST_V1 contract (Phase 2.1.2, base v9.243 commit 7adff72).
 
 Security & Integrity Guarantees:
   - NEVER blindly trusts FAM_RunManifest_<RunID>.json: derives mandatory
     datasets independently from schema_version, is_tester, inputs, and
     run trade conditions.
+  - Strictly enforces independent storage_status == 'COMPLETE' AND
+    run_completion_status against a closed allowlist
+    ({'UNKNOWN', 'UNKNOWN_END_OF_RANGE_ZERO_TRADES'}) — rejecting missing
+    keys, invalid/invented values, and explicit failure/abort statuses.
   - Validates all 219 exact EA input names from 7adff72.
   - Validates exact column count, exact column names, AND exact column order
     for all 14 CSV datasets via single-pass streaming (zero keep_rows / zero
     in-memory CSV caching).
+  - Reconciles trade_summary (tp_count, stop_count, eot_count,
+    other_closed_count, censored_count, total_realized_pnl) directly against
+    streamed RX_Labels.csv using MQL5's exact event normalization & censoring
+    rules and per-row 2-decimal rounding precision bounds.
+  - Strictly validates PERF_AUDIT (DS-09) row-by-row: exact 17 FUNCTION names,
+    exact 6 OP names, valid record_type ('FUNCTION'/'OP'), canonical order,
+    non-negative metrics, symbol/timeframe binding, and 18-bin histogram sums.
+  - Checks open_failed and header_written on file entries where applicable.
   - Validates RunID consistency across DivergenceCandidates, GannSignal,
-    RX_Features, RX_Labels, RX_SetupLifecycleEvents, and RX_Manifest against
-    the top-level Manifest RunID (including exact `RX_` prefix rules).
+    RX_Features, RX_Labels, RX_SetupLifecycleEvents, and RX_Manifest.
+  - Validates screenshot folders & PNG integrity when enabled.
   - Uses a bounded-RAM temporary on-disk SQLite database for duplicate-key
     detection and cross-file relational join verification, scaling to 12-year
     multi-hundred-thousand-row runs.
-  - Rejects empty files lists, duplicate DatasetIDs, omitted mandatory entries,
-    mandatory datasets flagged expected=false, missing physical files (incl.
-    PERF_AUDIT), extra unlisted files, mismatched byte sizes, mismatched row
-    counts, truncated CSV rows, write/copy errors, flushed_and_closed!=true,
-    INCOMPLETE status, non-normal completion states, and corrupted JSON.
   - Preserves --legacy mode for pre-Phase-2.1 folders (e.g. origin/main:test1/).
 
 Usage:
@@ -35,7 +42,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
-import os
+import math
 import sqlite3
 import sys
 import tempfile
@@ -50,23 +57,101 @@ if str(SCRIPT_DIR) not in sys.path:
 from dataset_contract_schema import (  # noqa: E402
     CSV_COLUMN_SCHEMAS,
     DATASET_CATALOG,
+    KNOWN_NONPASS_RUN_COMPLETION_STATUSES,
+    PERF_AUDIT_FUNCTION_NAMES,
+    PERF_AUDIT_HIST_BINS,
+    PERF_AUDIT_OP_NAMES,
     REQUIRED_INPUT_NAMES,
     SCHEMA_VERSION,
+    VALID_PASS_RUN_COMPLETION_STATUSES,
     resolve_expected_columns,
 )
 
 REQUIRED_INPUT_SET = frozenset(REQUIRED_INPUT_NAMES)
+PERF_FN_SET = frozenset(PERF_AUDIT_FUNCTION_NAMES)
+PERF_OP_SET = frozenset(PERF_AUDIT_OP_NAMES)
 BATCH_SIZE = 5000
+PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 
-DISALLOWED_COMPLETION_STATUSES = frozenset(
-    {
-        "IN_PROGRESS",
-        "INIT_FAILED",
-        "MANUAL_STOP_OR_REMOVED",
-        "INTERRUPTED_BY_TERMINAL_EVENT",
-        "NO_BARS_PROCESSED",
-    }
-)
+
+# ---------------------------------------------------------------------------
+# Exact MQL5 event-token parity helpers (mirroring 7adff72 L890/L46160/L59638)
+# ---------------------------------------------------------------------------
+def _normalize_event_token(tok: str) -> str:
+    t = tok.strip()
+    if not t:
+        return ""
+    u = t.upper()
+    if u in ("TP1_ATR_TRAIL", "TRAIL_ARM", "TIME_STOP", "EOT_OPEN"):
+        return u
+    if "STOP" in u or u == "SO" or "MARGIN" in u:
+        return "STOP"
+    if "SL_DOLLAR" in u or "SL_$" in u or "SL$" in u:
+        return "SL$"
+    if "SL" in u:
+        return "SL"
+    if "EMA" in u:
+        return "EMA"
+    for k in ("TP1", "TP2", "TP3", "TP4", "TP5"):
+        if k in u:
+            return k
+    if "TAKE_PROFIT" in u or "TARGET" in u or "PROFIT" in u:
+        return "TP"
+    return t
+
+
+def _normalize_event_string(evt: str) -> str:
+    if not evt:
+        return ""
+    if "->" in evt:
+        out: List[str] = []
+        last = ""
+        for part in evt.split("->"):
+            tok = _normalize_event_token(part)
+            if not tok or tok == last:
+                continue
+            out.append(tok)
+            last = tok
+        return "->".join(out)
+    return _normalize_event_token(evt)
+
+
+def _os_get_final_token(evt: str) -> str:
+    ev = _normalize_event_string(evt)
+    if not ev:
+        return ""
+    return _normalize_event_token(ev.rsplit("->", 1)[-1])
+
+
+def _os_is_stop_token(tok: str) -> bool:
+    return _normalize_event_token(tok) in ("SL", "SL$", "STOP")
+
+
+def _os_is_target_token(tok: str) -> bool:
+    nt = _normalize_event_token(tok)
+    return nt == "EMA" or nt == "TP" or nt.startswith("TP")
+
+
+def _sanitize_file_token(raw: str) -> str:
+    out = []
+    for ch in raw.strip():
+        if ch.isalnum() or ch in ("_", "-"):
+            out.append(ch)
+        else:
+            out.append("_")
+    return "".join(out)
+
+
+def _is_strict_int(val: Any) -> bool:
+    return isinstance(val, int) and not isinstance(val, bool)
+
+
+def _is_finite_number(val: Any) -> bool:
+    return (
+        isinstance(val, (int, float))
+        and not isinstance(val, bool)
+        and math.isfinite(float(val))
+    )
 
 
 @dataclass
@@ -103,6 +188,22 @@ class StreamedCSVStats:
     duplicate_keys: int = 0
     first_duplicate_key: str = ""
     invalid_steps: int = 0
+    # Streaming RX_Labels (DS-05b) outcome & PnL accumulators (O(1) RAM)
+    rx_tp_count: int = 0
+    rx_stop_count: int = 0
+    rx_eot_count: int = 0
+    rx_other_closed_count: int = 0
+    rx_censored_count: int = 0
+    rx_non_eot_count: int = 0
+    rx_realized_pnl_sum: float = 0.0
+    rx_invalid_profit_rows: int = 0
+    # Streaming PERF_AUDIT (DS-09) row metadata (exact 23 rows)
+    perf_function_names: List[str] = field(default_factory=list)
+    perf_op_names: List[str] = field(default_factory=list)
+    perf_invalid_record_types: List[str] = field(default_factory=list)
+    perf_duplicate_keys: List[str] = field(default_factory=list)
+    perf_metric_errors: List[str] = field(default_factory=list)
+    perf_symbol_tf_mismatches: int = 0
 
 
 def init_sqlite(db_path: Path) -> sqlite3.Connection:
@@ -161,7 +262,6 @@ def _flush_unique_batch(
         with conn:
             conn.executemany(sql, batch)
     except sqlite3.IntegrityError:
-        # Slow path ONLY on collision so we pinpoint exact duplicate key(s)
         with conn:
             for item in batch:
                 try:
@@ -185,6 +285,153 @@ def _flush_ignore_batch(
     batch.clear()
 
 
+def _validate_perf_audit_row(
+    row: List[str],
+    col_idx: Dict[str, int],
+    row_no: int,
+    expected_symbol: Optional[str],
+    expected_timeframe: Optional[str],
+    seen_perf_keys: Set[Tuple[str, str]],
+    stats: StreamedCSVStats,
+) -> None:
+    rt = row[col_idx["record_type"]].strip()
+    name = row[col_idx["name"]].strip()
+    sym = row[col_idx["symbol"]].strip()
+    tf = row[col_idx["timeframe"]].strip()
+    calls_s = row[col_idx["calls"]].strip()
+    total_us_s = row[col_idx["total_us"]].strip()
+    avg_us_s = row[col_idx["avg_us"]].strip()
+    max_us_s = row[col_idx["max_us"]].strip()
+    hist_s = row[col_idx["hist_counts"]].strip()
+
+    if expected_symbol and sym != expected_symbol:
+        stats.perf_symbol_tf_mismatches += 1
+    if expected_timeframe and tf != expected_timeframe:
+        stats.perf_symbol_tf_mismatches += 1
+
+    if rt not in ("FUNCTION", "OP"):
+        if len(stats.perf_invalid_record_types) < 10:
+            stats.perf_invalid_record_types.append(f"row#{row_no}: record_type={rt!r} (name={name!r})")
+        return
+
+    key = (rt, name)
+    if key in seen_perf_keys:
+        if len(stats.perf_duplicate_keys) < 10:
+            stats.perf_duplicate_keys.append(f"{rt}:{name}")
+    else:
+        seen_perf_keys.add(key)
+
+    try:
+        calls = int(calls_s)
+        if calls < 0:
+            raise ValueError("negative calls")
+    except ValueError:
+        if len(stats.perf_metric_errors) < 10:
+            stats.perf_metric_errors.append(f"row#{row_no} ({rt}:{name}): invalid calls={calls_s!r}")
+        calls = -1
+
+    if rt == "FUNCTION":
+        stats.perf_function_names.append(name)
+        try:
+            tot_u = int(total_us_s)
+            max_u = int(max_us_s)
+            avg_u = float(avg_us_s)
+            if tot_u < 0 or max_u < 0 or not math.isfinite(avg_u) or avg_u < 0.0:
+                raise ValueError("negative or non-finite timing")
+        except ValueError:
+            if len(stats.perf_metric_errors) < 10:
+                stats.perf_metric_errors.append(
+                    f"row#{row_no} (FUNCTION:{name}): invalid timing total_us={total_us_s!r} avg_us={avg_us_s!r} max_us={max_us_s!r}"
+                )
+        if hist_s:
+            parts = hist_s.split("|")
+            if len(parts) != PERF_AUDIT_HIST_BINS:
+                if len(stats.perf_metric_errors) < 10:
+                    stats.perf_metric_errors.append(
+                        f"row#{row_no} (FUNCTION:{name}): hist_counts has {len(parts)} bins, expected {PERF_AUDIT_HIST_BINS}"
+                    )
+            else:
+                try:
+                    bins = [int(p) for p in parts]
+                    if any(b < 0 for b in bins):
+                        raise ValueError("negative bin")
+                    if calls >= 0 and sum(bins) != calls:
+                        if len(stats.perf_metric_errors) < 10:
+                            stats.perf_metric_errors.append(
+                                f"row#{row_no} (FUNCTION:{name}): sum(hist_counts)={sum(bins)} != calls={calls}"
+                            )
+                except ValueError:
+                    if len(stats.perf_metric_errors) < 10:
+                        stats.perf_metric_errors.append(
+                            f"row#{row_no} (FUNCTION:{name}): non-integer hist_counts"
+                        )
+        else:
+            if len(stats.perf_metric_errors) < 10:
+                stats.perf_metric_errors.append(f"row#{row_no} (FUNCTION:{name}): empty hist_counts")
+    else:
+        stats.perf_op_names.append(name)
+
+
+def validate_perf_audit_stats(stats: StreamedCSVStats, res: VerificationResult) -> None:
+    expected_total = len(PERF_AUDIT_FUNCTION_NAMES) + len(PERF_AUDIT_OP_NAMES)
+    if stats.perf_invalid_record_types:
+        res.fail(
+            "PERF_AUDIT_INVALID_RECORD_TYPE",
+            f"DS-09 ({stats.filename}): invalid record_type values ({'; '.join(stats.perf_invalid_record_types)})",
+        )
+    if stats.perf_duplicate_keys:
+        res.fail(
+            "PERF_AUDIT_DUPLICATE_ROW",
+            f"DS-09 ({stats.filename}): duplicate (record_type,name) rows: {stats.perf_duplicate_keys}",
+        )
+    if stats.perf_symbol_tf_mismatches > 0:
+        res.fail(
+            "PERF_AUDIT_SYMBOL_TIMEFRAME_MISMATCH",
+            f"DS-09 ({stats.filename}): {stats.perf_symbol_tf_mismatches} rows have symbol/timeframe mismatch vs Manifest",
+        )
+    if stats.perf_metric_errors:
+        res.fail(
+            "PERF_AUDIT_INVALID_METRICS",
+            f"DS-09 ({stats.filename}): invalid profiler metrics ({'; '.join(stats.perf_metric_errors[:5])})",
+        )
+
+    fn_set = set(stats.perf_function_names)
+    op_set = set(stats.perf_op_names)
+    if fn_set != PERF_FN_SET or len(stats.perf_function_names) != len(PERF_AUDIT_FUNCTION_NAMES):
+        missing_fn = sorted(PERF_FN_SET - fn_set)
+        extra_fn = sorted(fn_set - PERF_FN_SET)
+        res.fail(
+            "PERF_AUDIT_FUNCTION_SET_MISMATCH",
+            f"DS-09 ({stats.filename}): expected exact {len(PERF_AUDIT_FUNCTION_NAMES)} FUNCTION rows, "
+            f"got {len(stats.perf_function_names)} (missing={missing_fn[:6]}, extra={extra_fn[:6]})",
+        )
+    elif tuple(stats.perf_function_names) != PERF_AUDIT_FUNCTION_NAMES:
+        res.fail(
+            "PERF_AUDIT_FUNCTION_ORDER_MISMATCH",
+            f"DS-09 ({stats.filename}): FUNCTION rows are not in canonical FAMPerfReport order",
+        )
+
+    if op_set != PERF_OP_SET or len(stats.perf_op_names) != len(PERF_AUDIT_OP_NAMES):
+        missing_op = sorted(PERF_OP_SET - op_set)
+        extra_op = sorted(op_set - PERF_OP_SET)
+        res.fail(
+            "PERF_AUDIT_OP_SET_MISMATCH",
+            f"DS-09 ({stats.filename}): expected exact {len(PERF_AUDIT_OP_NAMES)} OP rows, "
+            f"got {len(stats.perf_op_names)} (missing={missing_op[:6]}, extra={extra_op[:6]})",
+        )
+    elif tuple(stats.perf_op_names) != PERF_AUDIT_OP_NAMES:
+        res.fail(
+            "PERF_AUDIT_OP_ORDER_MISMATCH",
+            f"DS-09 ({stats.filename}): OP rows are not in canonical FAMPerfReport order",
+        )
+
+    if stats.row_count != expected_total:
+        res.fail(
+            "PERF_AUDIT_ROW_COUNT_MISMATCH",
+            f"DS-09 ({stats.filename}): got {stats.row_count} rows, expected exact {expected_total} (17 FUNCTION + 6 OP)",
+        )
+
+
 def stream_validate_csv(
     path: Path,
     dataset_id: str,
@@ -196,6 +443,8 @@ def stream_validate_csv(
     res: VerificationResult,
     expect_bom: Optional[bool] = None,
     expect_excel_sep: Optional[bool] = None,
+    expected_symbol: Optional[str] = None,
+    expected_timeframe: Optional[str] = None,
 ) -> StreamedCSVStats:
     stats = StreamedCSVStats(dataset_id=dataset_id, filename=path.name)
     stats.file_size_bytes = path.stat().st_size
@@ -209,10 +458,10 @@ def stream_validate_csv(
     if expect_bom is True and not stats.has_bom:
         res.fail("BOM_MISMATCH", f"{dataset_id} ({path.name}): expected UTF-8 BOM, missing")
 
-    # Raise field size limit defensively without reading whole file into memory
     csv.field_size_limit(min(sys.maxsize, 16 * 1024 * 1024))
 
     batch: List[Tuple[Any, ...]] = []
+    seen_perf_keys: Set[Tuple[str, str]] = set()
     encoding = "utf-8-sig" if stats.has_bom else "utf-8"
 
     try:
@@ -252,7 +501,6 @@ def stream_validate_csv(
             header = tuple(next(csv.reader([header_line], delimiter=delimiter)))
             stats.header = header
 
-            # Exact column count, exact column names, AND exact column order verification
             if header != expected_columns:
                 if len(header) != len(expected_columns):
                     res.fail(
@@ -260,7 +508,6 @@ def stream_validate_csv(
                         f"{dataset_id} ({path.name}): got {len(header)} cols, expected {len(expected_columns)}",
                     )
                 else:
-                    # Distinguish column rename vs column reorder cleanly
                     if sorted(header) == sorted(expected_columns):
                         diffs = [
                             f"col[{idx}]: got={a!r} expected={b!r}"
@@ -286,13 +533,21 @@ def stream_validate_csv(
             expected_n = len(expected_columns)
             rid_i = col_idx.get(runid_col) if runid_col else None
 
-            # Pre-resolve key column indices for SQLite streaming insert
             setup_i = col_idx.get("SetupID")
             rec_i = col_idx.get("RecordID")
             pos_i = col_idx.get("PositionID")
             step_i = col_idx.get("StepNo")
             fev_i = col_idx.get("FinalEvent")
             cens_i = col_idx.get("IsCensored", col_idx.get("Censored"))
+            pnl_i = col_idx.get("FinalProfit")
+
+            has_perf_cols = (
+                dataset_id == "DS-09"
+                and all(
+                    k in col_idx
+                    for k in ("record_type", "name", "symbol", "timeframe", "calls", "total_us", "avg_us", "max_us", "hist_counts")
+                )
+            )
 
             reader = csv.reader(f, delimiter=delimiter)
             data_line_no = 0
@@ -319,6 +574,39 @@ def stream_validate_csv(
                             stats.first_runid_mismatch = (
                                 f"row#{data_line_no}: got RunID={rv!r}, expected {expected_runid!r}"
                             )
+
+                if has_perf_cols:
+                    _validate_perf_audit_row(
+                        row, col_idx, data_line_no, expected_symbol, expected_timeframe, seen_perf_keys, stats
+                    )
+
+                if dataset_id == "DS-05b":
+                    fev = row[fev_i] if fev_i is not None else ""
+                    cens_raw = row[cens_i].strip().lower() if cens_i is not None else "0"
+                    is_cens = cens_raw in ("1", "true", "yes")
+                    if is_cens:
+                        stats.rx_censored_count += 1
+                    ev_norm = _normalize_event_string(fev)
+                    is_eot = is_cens or ("EOT_OPEN" in ev_norm) or ("EA_STOPPED_OPEN" in ev_norm)
+                    if is_eot:
+                        stats.rx_eot_count += 1
+                    else:
+                        stats.rx_non_eot_count += 1
+                        ft = _os_get_final_token(ev_norm)
+                        if _os_is_stop_token(ft):
+                            stats.rx_stop_count += 1
+                        elif _os_is_target_token(ft):
+                            stats.rx_tp_count += 1
+                        else:
+                            stats.rx_other_closed_count += 1
+                        if pnl_i is not None:
+                            try:
+                                pv = float(row[pnl_i].strip())
+                                if not math.isfinite(pv):
+                                    raise ValueError("non-finite")
+                                stats.rx_realized_pnl_sum += pv
+                            except ValueError:
+                                stats.rx_invalid_profit_rows += 1
 
                 if conn is None:
                     continue
@@ -399,7 +687,6 @@ def stream_validate_csv(
                             "RecordID",
                         )
 
-            # Final SQLite batch flush
             if conn is not None and batch:
                 if dataset_id == "DS-05a":
                     _flush_unique_batch(
@@ -472,6 +759,13 @@ def stream_validate_csv(
             "INVALID_STEP_NUMBER",
             f"{dataset_id} ({path.name}): {stats.invalid_steps} rows have StepNo outside 1..5",
         )
+    if stats.rx_invalid_profit_rows > 0:
+        res.fail(
+            "RX_LABELS_INVALID_PROFIT",
+            f"{dataset_id} ({path.name}): {stats.rx_invalid_profit_rows} non-EOT rows have non-numeric/non-finite FinalProfit",
+        )
+    if dataset_id == "DS-09" and has_perf_cols:
+        validate_perf_audit_stats(stats, res)
     return stats
 
 
@@ -488,27 +782,26 @@ def derive_mandatory_datasets(
     total_positions = int(ts.get("total_positions", 0) or 0)
 
     mandatory: Set[str] = {
-        "DS-05a",  # RX_Features
-        "DS-05b",  # RX_Labels
-        "DS-05c",  # RX_SetupLifecycleEvents
-        "DS-05d",  # RX_Manifest
-        "DS-05e",  # RX_DatasetQualityReport
-        "DS-06f",  # ProfileStats
+        "DS-05a",
+        "DS-05b",
+        "DS-05c",
+        "DS-05d",
+        "DS-05e",
+        "DS-06f",
     }
 
     if is_tester:
-        mandatory.add("DS-09")  # PerformanceAudit
+        mandatory.add("DS-09")
 
     if inputs.get("inp_enable_market_edge_collector", True) is True:
-        mandatory.add("DS-04")  # MarketEdge
+        mandatory.add("DS-04")
 
     if inputs.get("inp_export_position_open_dataset", True) is True:
-        mandatory.add("DS-06b")  # Step1_OutcomeComparison
-        mandatory.add("DS-06c")  # Step1_OutcomeComparison_Summary
+        mandatory.add("DS-06b")
+        mandatory.add("DS-06c")
         if total_positions > 0 or total_setups > 0:
             mandatory.update({"DS-06", "DS-07", "DS-06d", "DS-06e"})
 
-    # Conditional datasets: mandatory if trades occurred with export enabled, OR attempted > 0, OR file exists on disk
     def _file_on_disk(ds_id: str) -> bool:
         ent = entries_by_id.get(ds_id)
         if not ent or not ent.get("filename"):
@@ -545,12 +838,115 @@ def derive_mandatory_datasets(
     return mandatory
 
 
+def verify_trade_summary_outcomes(
+    trade_summary: Dict[str, Any],
+    rx_labels_stats: Optional[StreamedCSVStats],
+    actual_setups: int,
+    res: VerificationResult,
+) -> Dict[str, Any]:
+    """Reconcile trade_summary outcome counters and realized PnL against RX_Labels.csv."""
+    outcome_keys = ("tp_count", "stop_count", "eot_count", "other_closed_count", "censored_count")
+    vals: Dict[str, Optional[int]] = {}
+    all_valid_ints = True
+    for k in outcome_keys:
+        v = trade_summary.get(k)
+        if not _is_strict_int(v) or v < 0:
+            res.fail("INVALID_TRADE_SUMMARY_COUNTER", f"trade_summary.{k}={v!r} must be a non-negative integer")
+            vals[k] = None
+            all_valid_ints = False
+        else:
+            vals[k] = v
+
+    if all_valid_ints:
+        tp_m = vals["tp_count"] or 0
+        stop_m = vals["stop_count"] or 0
+        eot_m = vals["eot_count"] or 0
+        other_m = vals["other_closed_count"] or 0
+        cens_m = vals["censored_count"] or 0
+
+        outcome_sum = tp_m + stop_m + eot_m + other_m
+        m_setups = trade_summary.get("total_setups")
+        if _is_strict_int(m_setups) and outcome_sum != m_setups:
+            res.fail(
+                "OUTCOME_COUNT_SUM_MISMATCH",
+                f"tp({tp_m})+stop({stop_m})+eot({eot_m})+other({other_m})={outcome_sum} != manifest total_setups({m_setups})",
+            )
+        if outcome_sum != actual_setups:
+            res.fail(
+                "OUTCOME_SUM_VS_RX_MISMATCH",
+                f"tp({tp_m})+stop({stop_m})+eot({eot_m})+other({other_m})={outcome_sum} != actual RX setups({actual_setups})",
+            )
+        if cens_m > eot_m:
+            res.fail(
+                "CENSORED_EXCEEDS_EOT",
+                f"trade_summary.censored_count ({cens_m}) > eot_count ({eot_m})",
+            )
+
+        if rx_labels_stats is not None:
+            if tp_m != rx_labels_stats.rx_tp_count:
+                res.fail(
+                    "TP_COUNT_MISMATCH",
+                    f"Manifest tp_count={tp_m} != actual RX_Labels tp_count={rx_labels_stats.rx_tp_count}",
+                )
+            if stop_m != rx_labels_stats.rx_stop_count:
+                res.fail(
+                    "STOP_COUNT_MISMATCH",
+                    f"Manifest stop_count={stop_m} != actual RX_Labels stop_count={rx_labels_stats.rx_stop_count}",
+                )
+            if eot_m != rx_labels_stats.rx_eot_count:
+                res.fail(
+                    "EOT_COUNT_MISMATCH",
+                    f"Manifest eot_count={eot_m} != actual RX_Labels eot_count={rx_labels_stats.rx_eot_count}",
+                )
+            if other_m != rx_labels_stats.rx_other_closed_count:
+                res.fail(
+                    "OTHER_CLOSED_COUNT_MISMATCH",
+                    f"Manifest other_closed_count={other_m} != actual RX_Labels other_closed_count={rx_labels_stats.rx_other_closed_count}",
+                )
+            if cens_m != rx_labels_stats.rx_censored_count:
+                res.fail(
+                    "CENSORED_COUNT_MISMATCH",
+                    f"Manifest censored_count={cens_m} != actual RX_Labels censored_count={rx_labels_stats.rx_censored_count}",
+                )
+
+    m_pnl = trade_summary.get("total_realized_pnl")
+    if not _is_finite_number(m_pnl):
+        res.fail(
+            "INVALID_TOTAL_REALIZED_PNL",
+            f"trade_summary.total_realized_pnl={m_pnl!r} must be a finite number",
+        )
+    elif rx_labels_stats is not None:
+        non_eot_n = rx_labels_stats.rx_non_eot_count
+        # Each non-EOT row in RX_Labels.csv is formatted with DoubleToString(final_profit, 2),
+        # so worst-case rounding delta vs raw double sum is <= 0.005 * non_eot_n (+ float eps).
+        tol = (0.005 * non_eot_n + 1e-6) if non_eot_n > 0 else 1e-6
+        diff = abs(float(m_pnl) - rx_labels_stats.rx_realized_pnl_sum)
+        if diff > tol:
+            res.fail(
+                "REALIZED_PNL_MISMATCH",
+                f"Manifest total_realized_pnl={float(m_pnl):.6f} != actual RX_Labels non-EOT sum="
+                f"{rx_labels_stats.rx_realized_pnl_sum:.6f} (diff={diff:.6f} > tol={tol:.6f}, non_eot_rows={non_eot_n})",
+            )
+
+    if rx_labels_stats is None:
+        return {}
+    return {
+        "rx_tp_count": rx_labels_stats.rx_tp_count,
+        "rx_stop_count": rx_labels_stats.rx_stop_count,
+        "rx_eot_count": rx_labels_stats.rx_eot_count,
+        "rx_other_closed_count": rx_labels_stats.rx_other_closed_count,
+        "rx_censored_count": rx_labels_stats.rx_censored_count,
+        "rx_realized_pnl_sum": round(rx_labels_stats.rx_realized_pnl_sum, 6),
+    }
+
+
 def verify_sqlite_joins(
     conn: sqlite3.Connection,
     has_pos_open: bool,
     has_step_place: bool,
     has_s1_comp: bool,
     trade_summary: Optional[Dict[str, Any]],
+    rx_labels_stats: Optional[StreamedCSVStats],
     res: VerificationResult,
 ) -> Dict[str, Any]:
     cur = conn.cursor()
@@ -637,20 +1033,21 @@ def verify_sqlite_joins(
         if s1_orphans > 0:
             res.fail("ORPHAN_SETUP_ID_STEP1_COMP", f"{s1_orphans} orphan SetupIDs in Step1_OutcomeComparison")
 
-    # 6. Cross-check against Manifest trade_summary (never trust Manifest blindly!)
+    # 6. Cross-check against Manifest trade_summary (setups, positions, steps, outcomes & realized PnL)
+    outcome_summary: Dict[str, Any] = {}
     if trade_summary is not None:
         m_setups = trade_summary.get("total_setups")
         m_positions = trade_summary.get("total_positions")
         m_steps = trade_summary.get("step_trade_counts") or {}
-        if m_setups != rx_f_cnt:
+        if not _is_strict_int(m_setups) or m_setups != rx_f_cnt:
             res.fail(
                 "MANIFEST_TOTAL_SETUPS_MISMATCH",
-                f"Manifest trade_summary.total_setups={m_setups} != actual RX_Features rows={rx_f_cnt}",
+                f"Manifest trade_summary.total_setups={m_setups!r} != actual RX_Features rows={rx_f_cnt}",
             )
-        if has_pos_open and m_positions != po_cnt:
+        if has_pos_open and (not _is_strict_int(m_positions) or m_positions != po_cnt):
             res.fail(
                 "MANIFEST_TOTAL_POSITIONS_MISMATCH",
-                f"Manifest trade_summary.total_positions={m_positions} != actual PositionOpenDataset rows={po_cnt}",
+                f"Manifest trade_summary.total_positions={m_positions!r} != actual PositionOpenDataset rows={po_cnt}",
             )
         elif not has_pos_open and m_positions not in (0, None):
             res.fail(
@@ -661,7 +1058,7 @@ def verify_sqlite_joins(
         for st_idx in range(1, 6):
             key = f"step{st_idx}"
             mv = m_steps.get(key)
-            if not isinstance(mv, int) or mv < 0:
+            if not _is_strict_int(mv) or mv < 0:
                 res.fail("INVALID_MANIFEST_STEP_COUNT", f"trade_summary.step_trade_counts.{key}={mv!r}")
                 continue
             sum_m_steps += mv
@@ -670,13 +1067,20 @@ def verify_sqlite_joins(
                     "STEP_COUNT_MISMATCH",
                     f"Manifest {key}={mv} != actual PositionOpenDataset {key}={step_counts[st_idx]}",
                 )
-        if sum_m_steps != m_positions:
+        if _is_strict_int(m_positions) and sum_m_steps != m_positions:
             res.fail(
                 "STEP_SUM_MISMATCH",
                 f"Sum of manifest step1..step5 ({sum_m_steps}) != total_positions ({m_positions})",
             )
 
-    return {
+        outcome_summary = verify_trade_summary_outcomes(
+            trade_summary=trade_summary,
+            rx_labels_stats=rx_labels_stats,
+            actual_setups=rx_f_cnt,
+            res=res,
+        )
+
+    out = {
         "rx_features_setups": rx_f_cnt,
         "rx_labels_setups": rx_l_cnt,
         "rx_event_distinct_setups": rx_e_setups,
@@ -685,10 +1089,93 @@ def verify_sqlite_joins(
         "step1_outcome_comp_rows": s1_cnt,
         "step_counts": {f"step{k}": v for k, v in step_counts.items()},
     }
+    if outcome_summary:
+        out["outcomes"] = outcome_summary
+    return out
+
+
+def _verify_png_file(path: Path) -> bool:
+    try:
+        sz = path.stat().st_size
+        if sz < 67:
+            return False
+        with path.open("rb") as f:
+            head = f.read(8)
+            if head != PNG_MAGIC:
+                return False
+            f.seek(max(0, sz - 16))
+            tail = f.read(16)
+            return b"IEND" in tail
+    except OSError:
+        return False
+
+
+def verify_screenshots_folder(
+    run_dir: Path,
+    inputs: Dict[str, Any],
+    manifest: Dict[str, Any],
+    res: VerificationResult,
+) -> None:
+    ss_meta = manifest.get("screenshots")
+    if isinstance(ss_meta, dict):
+        if ss_meta.get("png_write_errors", 0) != 0:
+            res.fail("NONZERO_PNG_ERRORS", f"screenshots.png_write_errors={ss_meta.get('png_write_errors')}")
+
+    stop_raw = str(inputs.get("inp_stop_screenshot_folder", "StopScreenshots") or "")
+    win_raw = str(inputs.get("inp_win_screenshot_folder", "WinScreenshots") or "")
+    stop_dir_name = _sanitize_file_token(stop_raw)
+    win_dir_name = _sanitize_file_token(win_raw)
+
+    allowed_dirs: Set[str] = set()
+    if stop_dir_name:
+        allowed_dirs.add(stop_dir_name)
+    else:
+        allowed_dirs.update({"LONG", "SHORT"})
+    if win_dir_name:
+        allowed_dirs.add(win_dir_name)
+    else:
+        allowed_dirs.update({"LONG", "SHORT"})
+
+    stop_png_count = 0
+    win_png_count = 0
+    for child in sorted(run_dir.iterdir()):
+        if not child.is_dir():
+            continue
+        if child.name not in allowed_dirs:
+            res.fail("UNEXPECTED_SUBDIRECTORY", f"Unexpected subdirectory in run folder: {child.name}")
+            continue
+        for p in sorted(child.rglob("*")):
+            if p.is_dir():
+                continue
+            if p.suffix.lower() != ".png" or not _verify_png_file(p):
+                res.fail("INVALID_SCREENSHOT_PNG", f"Invalid or non-PNG file inside screenshot folder: {p.relative_to(run_dir)}")
+                continue
+            if stop_dir_name and child.name == stop_dir_name:
+                stop_png_count += 1
+            elif win_dir_name and child.name == win_dir_name:
+                win_png_count += 1
+            else:
+                if p.name.startswith("STOP_"):
+                    stop_png_count += 1
+                elif p.name.startswith("WIN_"):
+                    win_png_count += 1
+
+    copy_common = inputs.get("inp_stop_screenshot_copy_common", True) is True
+    if copy_common and isinstance(ss_meta, dict):
+        if _is_strict_int(ss_meta.get("stop_png_saved")) and ss_meta["stop_png_saved"] != stop_png_count:
+            res.fail(
+                "SCREENSHOT_COUNT_MISMATCH",
+                f"Manifest stop_png_saved={ss_meta['stop_png_saved']} != actual STOP PNG files on disk={stop_png_count}",
+            )
+        if _is_strict_int(ss_meta.get("win_png_saved")) and ss_meta["win_png_saved"] != win_png_count:
+            res.fail(
+                "SCREENSHOT_COUNT_MISMATCH",
+                f"Manifest win_png_saved={ss_meta['win_png_saved']} != actual WIN PNG files on disk={win_png_count}",
+            )
 
 
 def verify_phase_2_1_run(run_dir: Path) -> VerificationResult:
-    res = VerificationResult(run_dir=str(run_dir), mode="PHASE_2_1_1_STRICT")
+    res = VerificationResult(run_dir=str(run_dir), mode="PHASE_2_1_2_STRICT")
     if not run_dir.is_dir():
         res.fail("MISSING_RUN_DIR", f"Directory does not exist: {run_dir}")
         return res
@@ -712,10 +1199,12 @@ def verify_phase_2_1_run(run_dir: Path) -> VerificationResult:
         res.fail("INVALID_MANIFEST_TYPE", "Manifest root must be a JSON object")
         return res
 
-    # 1. Required top-level schema & status checks
+    # 1. Required top-level schema & status checks (storage_status + run_completion_status strictly mandatory!)
     req_top_keys = (
         "schema_version",
         "status",
+        "storage_status",
+        "run_completion_status",
         "run_id",
         "symbol",
         "timeframe",
@@ -738,6 +1227,9 @@ def verify_phase_2_1_run(run_dir: Path) -> VerificationResult:
             f"schema_version={manifest.get('schema_version')!r}, expected {SCHEMA_VERSION!r}",
         )
 
+    contract_phase = str(manifest.get("contract_phase", ""))
+    require_v212_entry_flags = (contract_phase == "2.1.2")
+
     run_id = manifest.get("run_id")
     if not isinstance(run_id, str) or not run_id.strip():
         res.fail("INVALID_RUN_ID", f"Manifest run_id must be non-empty string, got {run_id!r}")
@@ -748,7 +1240,7 @@ def verify_phase_2_1_run(run_dir: Path) -> VerificationResult:
         res.fail("MANIFEST_FILENAME_RUNID_MISMATCH", f"Filename {mf_path.name} != {expected_mf_name}")
 
     status_val = manifest.get("status")
-    storage_status_val = manifest.get("storage_status", status_val)
+    storage_status_val = manifest.get("storage_status")
     if status_val != "COMPLETE":
         res.fail("MANIFEST_STATUS_NOT_COMPLETE", f"Manifest status={status_val!r} (must be 'COMPLETE')")
     if storage_status_val != "COMPLETE":
@@ -759,9 +1251,28 @@ def verify_phase_2_1_run(run_dir: Path) -> VerificationResult:
     if manifest.get("deinit_reached") is not True:
         res.fail("DEINIT_NOT_REACHED", f"Manifest deinit_reached={manifest.get('deinit_reached')!r}")
 
-    run_comp = manifest.get("run_completion_status")
-    if run_comp in DISALLOWED_COMPLETION_STATUSES:
-        res.fail("INVALID_RUN_COMPLETION_STATUS", f"run_completion_status={run_comp!r} indicates failed/aborted/empty run")
+    # Strict closed-allowlist enforcement for run_completion_status
+    if "run_completion_status" in manifest:
+        run_comp = manifest.get("run_completion_status")
+        if run_comp in KNOWN_NONPASS_RUN_COMPLETION_STATUSES:
+            res.fail(
+                "INVALID_RUN_COMPLETION_STATUS",
+                f"run_completion_status={run_comp!r} indicates failed/aborted/empty run",
+            )
+        elif not isinstance(run_comp, str) or run_comp not in VALID_PASS_RUN_COMPLETION_STATUSES:
+            res.fail(
+                "UNKNOWN_RUN_COMPLETION_STATUS",
+                f"run_completion_status={run_comp!r} is not in allowed passing values {sorted(VALID_PASS_RUN_COMPLETION_STATUSES)}",
+            )
+        elif run_comp == "UNKNOWN_END_OF_RANGE_ZERO_TRADES":
+            ts_obj = manifest.get("trade_summary") if isinstance(manifest.get("trade_summary"), dict) else {}
+            if (ts_obj.get("total_setups") or 0) != 0 or (ts_obj.get("total_positions") or 0) != 0:
+                res.fail(
+                    "ZERO_TRADES_STATUS_MISMATCH",
+                    f"run_completion_status='UNKNOWN_END_OF_RANGE_ZERO_TRADES' contradicts non-zero trade_summary",
+                )
+    else:
+        run_comp = None
 
     inc_reasons = manifest.get("incomplete_reasons")
     if isinstance(inc_reasons, list) and len(inc_reasons) > 0:
@@ -772,7 +1283,7 @@ def verify_phase_2_1_run(run_dir: Path) -> VerificationResult:
     if manifest.get("copy_errors_total", 0) != 0:
         res.fail("NONZERO_COPY_ERRORS", f"Manifest copy_errors_total={manifest.get('copy_errors_total')}")
 
-    # 2. Exact 219 EA Inputs verification (never trust count alone — check exact names!)
+    # 2. Exact 219 EA Inputs verification
     inputs = manifest.get("inputs")
     if not isinstance(inputs, dict):
         res.fail("INVALID_INPUTS_OBJECT", "Manifest inputs must be a JSON object")
@@ -821,7 +1332,6 @@ def verify_phase_2_1_run(run_dir: Path) -> VerificationResult:
                 res.fail("DUPLICATE_FILENAME", f"Duplicate filename in manifest files: {fn}")
             seen_filenames.add(fn)
 
-    # Check ALL 17 catalog entries exist in manifest["files"]
     missing_catalog = sorted(set(DATASET_CATALOG.keys()) - set(entries_by_id.keys()))
     if missing_catalog:
         res.fail(
@@ -829,7 +1339,7 @@ def verify_phase_2_1_run(run_dir: Path) -> VerificationResult:
             f"Manifest files array omitted required catalog DatasetIDs: {missing_catalog}",
         )
 
-    # 4. Independently derive mandatory datasets (NEVER trust entry["expected"] alone!)
+    # 4. Independently derive mandatory datasets
     mandatory_ids = derive_mandatory_datasets(manifest, entries_by_id, run_dir)
     for ds_id in sorted(mandatory_ids):
         if ds_id not in entries_by_id:
@@ -841,7 +1351,7 @@ def verify_phase_2_1_run(run_dir: Path) -> VerificationResult:
                 f"Mandatory dataset {ds_id} ({DATASET_CATALOG[ds_id]['name']}) is marked expected={entries_by_id[ds_id].get('expected')!r}",
             )
 
-    # 5. Check for unexpected / unlisted extra files in run_dir
+    # 5. Check for unexpected / unlisted extra files (including leftover .tmp / .prev.bak) & screenshots
     allowed_top_files = {mf_path.name}
     claim_lock_name = manifest.get("claim_lock_file")
     if isinstance(claim_lock_name, str) and claim_lock_name:
@@ -861,8 +1371,14 @@ def verify_phase_2_1_run(run_dir: Path) -> VerificationResult:
             continue
         if child.name not in allowed_top_files:
             res.fail("UNLISTED_EXTRA_FILE", f"Unexpected unlisted file in run folder: {child.name}")
+    if screenshots_enabled:
+        verify_screenshots_folder(run_dir, inputs, manifest, res)
+    else:
+        ss_meta = manifest.get("screenshots")
+        if isinstance(ss_meta, dict) and ss_meta.get("png_write_errors", 0) != 0:
+            res.fail("NONZERO_PNG_ERRORS", f"screenshots.png_write_errors={ss_meta.get('png_write_errors')}")
 
-    # 6. Pre-read RX_Manifest.json (DS-05d) so we know custom mtf_layout if any & validate it
+    # 6. Pre-read RX_Manifest.json (DS-05d)
     rx_run_id = f"RX_{run_id}"
     rx_mtf_layout: Optional[str] = None
     rx_manifest_obj: Optional[Dict[str, Any]] = None
@@ -884,7 +1400,7 @@ def verify_phase_2_1_run(run_dir: Path) -> VerificationResult:
             except Exception as exc:
                 res.fail("CORRUPTED_RX_MANIFEST_JSON", f"Failed to parse {rx_mf_fn}: {exc}")
 
-    # 7. Verify PERF_AUDIT metadata & physical file (when is_tester)
+    # 7. Verify PERF_AUDIT metadata (when is_tester)
     perf_meta = manifest.get("perf_audit")
     if manifest.get("is_tester", True):
         if not isinstance(perf_meta, dict):
@@ -902,10 +1418,12 @@ def verify_phase_2_1_run(run_dir: Path) -> VerificationResult:
                 res.fail("PERF_AUDIT_ROWS_FAILED", f"perf_audit.rows_failed={perf_meta.get('rows_failed')}")
             src_b = perf_meta.get("src_bytes", 0)
             dst_b = perf_meta.get("dst_bytes", 0)
-            if not isinstance(src_b, int) or src_b <= 0 or src_b != dst_b:
+            if not _is_strict_int(src_b) or src_b <= 0 or src_b != dst_b:
                 res.fail("PERF_AUDIT_BYTE_MISMATCH", f"perf_audit src_bytes={src_b}, dst_bytes={dst_b}")
 
     # 8. Stream-validate every expected/mandatory file + populate temporary SQLite DB
+    manifest_sym = manifest.get("symbol") if isinstance(manifest.get("symbol"), str) else None
+    manifest_tf = manifest.get("timeframe") if isinstance(manifest.get("timeframe"), str) else None
     csv_stats: Dict[str, StreamedCSVStats] = {}
     with tempfile.TemporaryDirectory(prefix="fam_contract_sqlite_") as tmp_dir:
         db_path = Path(tmp_dir) / "contract.sqlite3"
@@ -919,11 +1437,34 @@ def verify_phase_2_1_run(run_dir: Path) -> VerificationResult:
                 fn = entry.get("filename", "")
                 fpath = run_dir / fn if fn else None
 
+                # open_failed must NEVER be True on any entry (even optional)
+                if "open_failed" in entry:
+                    if not isinstance(entry["open_failed"], bool):
+                        res.fail("INVALID_OPEN_FAILED_FLAG", f"{ds_id} ({fn}) open_failed={entry['open_failed']!r} must be bool")
+                    elif entry["open_failed"] is True:
+                        res.fail("FILE_OPEN_FAILED", f"{ds_id} ({fn}) reported open_failed=true")
+
                 if not is_expected:
-                    # Non-expected optional file must not have write errors
                     if entry.get("write_errors", 0) != 0:
                         res.fail("FILE_WRITE_ERRORS", f"{ds_id} has write_errors={entry.get('write_errors')}")
                     continue
+
+                if require_v212_entry_flags and "open_failed" not in entry:
+                    res.fail("MISSING_OPEN_FAILED_FIELD", f"{ds_id} ({fn}) missing open_failed field in Phase 2.1.2 manifest")
+
+                # Check header_written on CSV datasets (mandatory in Phase 2.1.2, checked whenever present on older phases)
+                if cat["kind"] == "csv":
+                    if "header_written" in entry:
+                        if entry["header_written"] is not True:
+                            res.fail(
+                                "FILE_HEADER_NOT_WRITTEN",
+                                f"{ds_id} ({fn}) header_written={entry['header_written']!r} (must be true for CSV)",
+                            )
+                    elif require_v212_entry_flags:
+                        res.fail(
+                            "MISSING_HEADER_WRITTEN_FIELD",
+                            f"{ds_id} ({fn}) missing header_written field in Phase 2.1.2 manifest",
+                        )
 
                 # Filename RunID binding check
                 if cat["runid_mode"] == "exact" and run_id not in fn:
@@ -962,7 +1503,7 @@ def verify_phase_2_1_run(run_dir: Path) -> VerificationResult:
                             f"perf_audit.dst_bytes={perf_meta.get('dst_bytes')} != actual disk size={actual_sz}",
                         )
 
-                # Row-counter internal consistency (RowsAttempted / RowsWritten / RowsFailed / data_rows)
+                # Row-counter internal consistency
                 r_att = entry.get("rows_attempted")
                 r_wr = entry.get("rows_written")
                 r_fail = entry.get("rows_failed")
@@ -1007,10 +1548,11 @@ def verify_phase_2_1_run(run_dir: Path) -> VerificationResult:
                     res=res,
                     expect_bom=cat["bom"],
                     expect_excel_sep=cat["excel_sep"],
+                    expected_symbol=manifest_sym if ds_id == "DS-09" else None,
+                    expected_timeframe=manifest_tf if ds_id == "DS-09" else None,
                 )
                 csv_stats[ds_id] = st
 
-                # Actual streamed CSV row count MUST match Manifest rows_written & data_rows!
                 expected_rows = r_wr if r_wr is not None else r_data
                 if expected_rows is not None and st.row_count != expected_rows:
                     res.fail(
@@ -1020,7 +1562,7 @@ def verify_phase_2_1_run(run_dir: Path) -> VerificationResult:
                 if ds_id == "DS-09" and st.row_count == 0:
                     res.fail("EMPTY_PERF_AUDIT_CSV", f"{ds_id} ({fn}) has 0 data rows")
 
-            # Cross-check RX_Manifest.json internal row counts & columns against actual CSVs
+            # Cross-check RX_Manifest.json internal row counts & columns
             if isinstance(rx_manifest_obj, dict):
                 if "DS-05a" in csv_stats:
                     if rx_manifest_obj.get("rows") != csv_stats["DS-05a"].row_count:
@@ -1042,13 +1584,14 @@ def verify_phase_2_1_run(run_dir: Path) -> VerificationResult:
                             f"RX_Manifest events={rx_manifest_obj.get('events')} != actual RX_Events rows={csv_stats['DS-05c'].row_count}",
                         )
 
-            # 9. SQLite Relational Joins & Step-Count Verification
+            # 9. SQLite Relational Joins, Step-Count, Outcome & PnL Verification
             join_summary = verify_sqlite_joins(
                 conn=conn,
                 has_pos_open=("DS-06" in csv_stats),
                 has_step_place=("DS-07" in csv_stats),
                 has_s1_comp=("DS-06b" in csv_stats),
                 trade_summary=manifest.get("trade_summary") if isinstance(manifest.get("trade_summary"), dict) else None,
+                rx_labels_stats=csv_stats.get("DS-05b"),
                 res=res,
             )
 
@@ -1095,7 +1638,7 @@ def verify_legacy_run(run_dir: Path) -> VerificationResult:
         "DS-06e": "PositionOpenSummary_*.txt",
         "DS-06f": "ProfileStats_*.csv",
         "DS-08": "CF_events_*.csv",
-        "DS-09": "FAM_PerfAudit_*.csv",
+        "DS-09": "PERF_AUDIT_*.csv",
     }
 
     found: Dict[str, Path] = {}
@@ -1109,7 +1652,7 @@ def verify_legacy_run(run_dir: Path) -> VerificationResult:
             res.fail("MULTIPLE_LEGACY_FILES", f"{ds_id} matched multiple files: {[m.name for m in matches]}")
 
     if "DS-09" not in found:
-        res.warn("LEGACY_NO_PERF_AUDIT", "No FAM_PerfAudit_*.csv in legacy folder (expected pre-Phase-2.1)")
+        res.warn("LEGACY_NO_PERF_AUDIT", "No PERF_AUDIT_*.csv in legacy folder (expected pre-Phase-2.1)")
 
     rx_mtf_layout = None
     rx_manifest_obj = None
@@ -1146,7 +1689,6 @@ def verify_legacy_run(run_dir: Path) -> VerificationResult:
                 if cat["runid_col"] and len(st.distinct_runids) > 1:
                     res.fail("MIXED_RUNIDS_IN_FILE", f"{ds_id} contains multiple RunIDs: {sorted(st.distinct_runids)}")
 
-            # Legacy consistency: DS-02 & DS-03 must share same RunId; DS-05a/b/c/d must share same RX RunID
             if "DS-02" in csv_stats and "DS-03" in csv_stats:
                 if csv_stats["DS-02"].distinct_runids and csv_stats["DS-03"].distinct_runids:
                     if csv_stats["DS-02"].distinct_runids != csv_stats["DS-03"].distinct_runids:
@@ -1169,6 +1711,7 @@ def verify_legacy_run(run_dir: Path) -> VerificationResult:
                 has_step_place=("DS-07" in csv_stats),
                 has_s1_comp=("DS-06b" in csv_stats),
                 trade_summary=None,
+                rx_labels_stats=csv_stats.get("DS-05b"),
                 res=res,
             )
             res.summary = {
@@ -1183,7 +1726,7 @@ def verify_legacy_run(run_dir: Path) -> VerificationResult:
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    parser = argparse.ArgumentParser(description="FAM Phase 2.1.1 Hardened Dataset Contract Verifier")
+    parser = argparse.ArgumentParser(description="FAM Phase 2.1.2 Hardened Dataset Contract Verifier")
     parser.add_argument("run_dir", type=Path, help="Path to FAM run folder")
     parser.add_argument("--legacy", action="store_true", help="Validate pre-Phase-2.1 legacy folder (no manifest)")
     parser.add_argument("--json", dest="as_json", action="store_true", help="Print JSON output")

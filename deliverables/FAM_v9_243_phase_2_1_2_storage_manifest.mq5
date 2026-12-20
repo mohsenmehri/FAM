@@ -1348,7 +1348,7 @@ input bool  inp_tester_screenshot_enable = false; // Opt in to STOP/WIN PNGs in 
 #define FAM_BUILD_COMMIT          "UNKNOWN"
 #endif
 #define FAM_MANIFEST_SCHEMA_VER   "FAM_RUN_MANIFEST_V1"
-#define FAM_CONTRACT_PHASE        "2.1.1"
+#define FAM_CONTRACT_PHASE        "2.1.2"
 #define FAM_CLAIM_LOCK_FILENAME   ".fam_run_claim.lock"
 
 struct SFAMDatasetWriteStats
@@ -1587,6 +1587,27 @@ string FAMRun_CommonPath(const string filename)
    if(StringFind(filename, g_fam_run_dir + "\\") == 0)
       return filename;
    return g_fam_run_dir + "\\" + filename;
+}
+
+bool FAMRun_EnsureCommonParentFolders(const string common_rel_path)
+{
+   if(!FAMRun_StorageAllowed()) return false;
+   int len = StringLen(common_rel_path);
+   if(len <= 0) return false;
+   int pos = 0;
+   while(pos < len)
+   {
+      int sep = StringFind(common_rel_path, "\\", pos);
+      if(sep < 0) break;
+      if(sep > 0)
+      {
+         string sub = StringSubstr(common_rel_path, 0, sep);
+         if(!FolderCreate(sub, FILE_COMMON))
+            return false;
+      }
+      pos = sep + 1;
+   }
+   return true;
 }
 
 ulong FAMRun_QueryFileSize(const string rel_path, const bool is_common, bool &exists_out)
@@ -47451,6 +47472,8 @@ bool FAMRun_WriteFileEntryJson(const int h, ulong &bytes_accum,
                                const bool is_expected,
                                const int rows_attempted, const int rows_written,
                                const int rows_failed, const int write_errors,
+                               const bool open_failed, const bool is_csv_file,
+                               const bool header_written,
                                const string delimiter, const bool has_bom,
                                const bool has_excel_sep, const string line_term,
                                const int expected_cols,
@@ -47461,6 +47484,7 @@ bool FAMRun_WriteFileEntryJson(const int h, ulong &bytes_accum,
    string rel = FAMRun_CommonPath(filename);
    out_bytes = FAMRun_QueryFileSize(rel, true, out_exists);
    string comma = is_last ? "" : ",";
+   string hdr_json = (is_csv_file ? (header_written ? "true" : "false") : "null");
    bool ok = true;
    ok = ok && FAMRun_WriteChecked(h, "    {\n", bytes_accum);
    ok = ok && FAMRun_WriteChecked(h, "      \"dataset_id\": \"" + FAMRun_EscapeJson(dataset_id) + "\",\n", bytes_accum);
@@ -47470,6 +47494,8 @@ bool FAMRun_WriteFileEntryJson(const int h, ulong &bytes_accum,
    ok = ok && FAMRun_WriteChecked(h, "      \"storage_scope\": \"" + FAMRun_EscapeJson(storage_scope) + "\",\n", bytes_accum);
    ok = ok && FAMRun_WriteChecked(h, "      \"expected\": " + (is_expected ? "true" : "false") + ",\n", bytes_accum);
    ok = ok && FAMRun_WriteChecked(h, "      \"exists\": " + (out_exists ? "true" : "false") + ",\n", bytes_accum);
+   ok = ok && FAMRun_WriteChecked(h, "      \"open_failed\": " + (open_failed ? "true" : "false") + ",\n", bytes_accum);
+   ok = ok && FAMRun_WriteChecked(h, "      \"header_written\": " + hdr_json + ",\n", bytes_accum);
    ok = ok && FAMRun_WriteChecked(h, "      \"rows_attempted\": " + IntegerToString(rows_attempted) + ",\n", bytes_accum);
    ok = ok && FAMRun_WriteChecked(h, "      \"rows_written\": " + IntegerToString(rows_written) + ",\n", bytes_accum);
    ok = ok && FAMRun_WriteChecked(h, "      \"rows_failed\": " + IntegerToString(rows_failed) + ",\n", bytes_accum);
@@ -47542,19 +47568,25 @@ string FAMRun_ClassifyRunCompletion(const bool is_final, const int deinit_reason
    if(!is_final) return "IN_PROGRESS";
    if(!g_fam_run_init_succeeded || deinit_reason == REASON_INITFAILED)
       return "INIT_FAILED";
-   if(deinit_reason == REASON_REMOVE || deinit_reason == REASON_CHARTCLOSE || deinit_reason == REASON_CLOSE)
-      return "MANUAL_STOP_OR_REMOVED";
+   if(g_fam_run_bars_processed <= 0)
+      return "NO_BARS_PROCESSED";
    if(deinit_reason == REASON_PARAMETERS || deinit_reason == REASON_CHARTCHANGE ||
       deinit_reason == REASON_ACCOUNT || deinit_reason == REASON_RECOMPILE || deinit_reason == REASON_TEMPLATE)
       return "INTERRUPTED_BY_TERMINAL_EVENT";
-   if(g_fam_run_bars_processed <= 0)
-      return "NO_BARS_PROCESSED";
+   if(deinit_reason == REASON_CHARTCLOSE || deinit_reason == REASON_CLOSE)
+      return "MANUAL_STOP_OR_REMOVED";
+   if(!g_testing && deinit_reason == REASON_REMOVE)
+      return "MANUAL_STOP_OR_REMOVED";
+   // In MT5 Strategy Tester, OnDeinit receives REASON_REMOVE (1) BOTH at natural end-of-range
+   // and on manual Stop. MQL5 cannot query configured Tester ToDate to prove horizon completion,
+   // so we honestly report UNKNOWN (or UNKNOWN_END_OF_RANGE_ZERO_TRADES), NEVER falsely COMPLETE.
    if(g_fam_run_total_setups == 0 && g_fam_run_total_positions == 0)
       return "UNKNOWN_END_OF_RANGE_ZERO_TRADES";
    return "UNKNOWN";
 }
 
 bool FAMRun_WriteManifestFile(const bool is_final, const int deinit_reason,
+                              const string overall_status_str,
                               const string storage_status_str,
                               const string run_completion_str,
                               const string incomplete_reasons_json)
@@ -47565,6 +47597,7 @@ bool FAMRun_WriteManifestFile(const bool is_final, const int deinit_reason,
    string mf_name  = "FAM_RunManifest_" + g_fam_run_id + ".json";
    string mf_final = FAMRun_CommonPath(mf_name);
    string mf_tmp   = mf_final + ".tmp";
+   string mf_bak   = mf_final + ".prev.bak";
 
    if(FileIsExist(mf_tmp, FILE_COMMON))
       FileDelete(mf_tmp, FILE_COMMON);
@@ -47579,7 +47612,8 @@ bool FAMRun_WriteManifestFile(const bool is_final, const int deinit_reason,
 
    string perf_status = "NOT_EXECUTED";
    if(!g_testing) perf_status = "DISABLED_NON_TESTER";
-   else if(g_fam_perf_executed && g_fam_perf_last_csv != "" && g_fam_perf_last_csv_errors == 0 && g_fam_perf_rows_failed == 0 && g_fam_run_perf_copy_ok)
+   else if(g_fam_perf_executed && g_fam_perf_last_csv != "" && g_fam_perf_header_written &&
+           g_fam_perf_last_csv_errors == 0 && g_fam_perf_rows_failed == 0 && g_fam_run_perf_copy_ok)
       perf_status = "EXECUTED_AND_COPIED";
    else if(g_fam_perf_executed && g_fam_perf_last_csv != "" && !g_fam_run_perf_copy_ok)
       perf_status = "EXECUTED_LOCAL_ONLY_COPY_FAILED";
@@ -47591,10 +47625,10 @@ bool FAMRun_WriteManifestFile(const bool is_final, const int deinit_reason,
    ok = ok && FAMRun_WriteChecked(h, "{\n", bytes_written);
    ok = ok && FAMRun_WriteChecked(h, "  \"schema_version\": \"" + FAM_MANIFEST_SCHEMA_VER + "\",\n", bytes_written);
    ok = ok && FAMRun_WriteChecked(h, "  \"contract_phase\": \"" + FAM_CONTRACT_PHASE + "\",\n", bytes_written);
-   ok = ok && FAMRun_WriteChecked(h, "  \"status\": \"" + FAMRun_EscapeJson(storage_status_str) + "\",\n", bytes_written);
+   ok = ok && FAMRun_WriteChecked(h, "  \"status\": \"" + FAMRun_EscapeJson(overall_status_str) + "\",\n", bytes_written);
    ok = ok && FAMRun_WriteChecked(h, "  \"storage_status\": \"" + FAMRun_EscapeJson(storage_status_str) + "\",\n", bytes_written);
    ok = ok && FAMRun_WriteChecked(h, "  \"run_completion_status\": \"" + FAMRun_EscapeJson(run_completion_str) + "\",\n", bytes_written);
-   ok = ok && FAMRun_WriteChecked(h, "  \"run_completion_note\": \"MQL5 cannot query configured Strategy Tester ToDate inside EA; natural end-of-horizon completion is reported as UNKNOWN unless an explicit failure/abort/zero-bar condition occurred.\",\n", bytes_written);
+   ok = ok && FAMRun_WriteChecked(h, "  \"run_completion_note\": \"In MT5 Strategy Tester, OnDeinit receives REASON_REMOVE (1) on both natural end-of-range and manual Stop; MQL5 cannot query configured Tester ToDate inside EA, so run_completion_status is reported as UNKNOWN unless an explicit init/terminal/zero-bar event occurred. storage_status is evaluated independently of run_completion_status.\",\n", bytes_written);
    ok = ok && FAMRun_WriteChecked(h, "  \"init_succeeded\": " + (g_fam_run_init_succeeded ? "true" : "false") + ",\n", bytes_written);
    ok = ok && FAMRun_WriteChecked(h, "  \"init_fail_reason\": \"" + FAMRun_EscapeJson(g_fam_run_init_fail_reason) + "\",\n", bytes_written);
    ok = ok && FAMRun_WriteChecked(h, "  \"run_id\": \"" + FAMRun_EscapeJson(g_fam_run_id) + "\",\n", bytes_written);
@@ -47682,74 +47716,92 @@ bool FAMRun_WriteManifestFile(const bool is_final, const int deinit_reason,
    string prof_fn = (g_fam_st_prof.filename != "" ? g_fam_st_prof.filename : ("ProfileStats_" + _Symbol + "_" + TestProfileName(TestProfile) + ".csv"));
    string cf_fn   = (g_cf_local_path        != "" ? g_cf_local_path        : ("CF_events_m" + IntegerToString(inp_cf_mode) + ".csv"));
    string perf_fn = (g_fam_perf_last_csv    != "" ? g_fam_perf_last_csv    : "PERF_AUDIT_UNAVAILABLE.csv");
+   bool perf_open_failed = (g_testing && g_fam_perf_executed && g_fam_perf_last_csv == "");
 
    ok = ok && FAMRun_WriteFileEntryJson(h, bytes_written, "DS-02", "DivergenceCandidates", div_fn, "FILE_COMMON",
       (inp_div_research_export && g_fam_st_div.rows_attempted > 0),
       g_fam_st_div.rows_attempted, g_fam_st_div.rows_written, g_fam_st_div.rows_failed, g_fam_st_div.write_errors,
+      g_fam_st_div.open_failed, true, g_fam_st_div.header_written,
       ";", false, false, "crlf", 55, g_fam_st_div.flushed_and_closed, true, false, dummy_ex, dummy_sz);
    ok = ok && FAMRun_WriteFileEntryJson(h, bytes_written, "DS-03", "GannSignal", gann_fn, "FILE_COMMON",
       (inp_gann_enable && inp_gann_research_export && g_fam_st_gann.rows_attempted > 0),
       g_fam_st_gann.rows_attempted, g_fam_st_gann.rows_written, g_fam_st_gann.rows_failed, g_fam_st_gann.write_errors,
+      g_fam_st_gann.open_failed, true, g_fam_st_gann.header_written,
       ";", false, false, "crlf", 31, g_fam_st_gann.flushed_and_closed, true, false, dummy_ex, dummy_sz);
    ok = ok && FAMRun_WriteFileEntryJson(h, bytes_written, "DS-04", "MarketEdge", me_fn, "FILE_COMMON",
       inp_enable_market_edge_collector,
       g_fam_st_me.rows_attempted, g_fam_st_me.rows_written, g_fam_st_me.rows_failed, g_fam_st_me.write_errors,
+      g_fam_st_me.open_failed, true, g_fam_st_me.header_written,
       ",", true, true, "crlf", 303, g_fam_st_me.flushed_and_closed, true, false, dummy_ex, dummy_sz);
    ok = ok && FAMRun_WriteFileEntryJson(h, bytes_written, "DS-05a", "RX_Features", rx_stem + "_Features.csv", "FILE_COMMON",
       true,
       g_fam_st_rx_feat.rows_attempted, g_fam_st_rx_feat.rows_written, g_fam_st_rx_feat.rows_failed, g_fam_st_rx_feat.write_errors,
+      g_fam_st_rx_feat.open_failed, true, g_fam_st_rx_feat.header_written,
       ",", true, false, "crlf", 463, g_fam_st_rx_feat.flushed_and_closed, true, false, dummy_ex, dummy_sz);
    ok = ok && FAMRun_WriteFileEntryJson(h, bytes_written, "DS-05b", "RX_Labels", rx_stem + "_Labels.csv", "FILE_COMMON",
       true,
       g_fam_st_rx_lbl.rows_attempted, g_fam_st_rx_lbl.rows_written, g_fam_st_rx_lbl.rows_failed, g_fam_st_rx_lbl.write_errors,
+      g_fam_st_rx_lbl.open_failed, true, g_fam_st_rx_lbl.header_written,
       ",", true, false, "crlf", 33, g_fam_st_rx_lbl.flushed_and_closed, true, false, dummy_ex, dummy_sz);
    ok = ok && FAMRun_WriteFileEntryJson(h, bytes_written, "DS-05c", "RX_SetupLifecycleEvents", rx_stem + "_SetupLifecycleEvents.csv", "FILE_COMMON",
       true,
       g_fam_st_rx_evt.rows_attempted, g_fam_st_rx_evt.rows_written, g_fam_st_rx_evt.rows_failed, g_fam_st_rx_evt.write_errors,
+      g_fam_st_rx_evt.open_failed, true, g_fam_st_rx_evt.header_written,
       ",", true, false, "crlf", 8, g_fam_st_rx_evt.flushed_and_closed, true, false, dummy_ex, dummy_sz);
    ok = ok && FAMRun_WriteFileEntryJson(h, bytes_written, "DS-05d", "RX_Manifest", rx_stem + "_Manifest.json", "FILE_COMMON",
       true,
       0, 0, 0, g_fam_st_rx_mf.write_errors,
+      g_fam_st_rx_mf.open_failed, false, false,
       "", false, false, "lf", 0, g_fam_st_rx_mf.flushed_and_closed, true, false, dummy_ex, dummy_sz);
    ok = ok && FAMRun_WriteFileEntryJson(h, bytes_written, "DS-05e", "RX_DatasetQualityReport", rx_stem + "_DatasetQualityReport.html", "FILE_COMMON",
       true,
       0, 0, 0, g_fam_st_rx_html.write_errors,
+      g_fam_st_rx_html.open_failed, false, false,
       "", false, false, "lf", 0, g_fam_st_rx_html.flushed_and_closed, true, false, dummy_ex, dummy_sz);
    ok = ok && FAMRun_WriteFileEntryJson(h, bytes_written, "DS-06", "PositionOpenDataset", po_fn, "FILE_COMMON",
       (inp_export_position_open_dataset && g_fam_run_total_positions > 0),
       g_fam_st_po.rows_attempted, g_fam_st_po.rows_written, g_fam_st_po.rows_failed, g_fam_st_po.write_errors,
+      g_fam_st_po.open_failed, true, g_fam_st_po.header_written,
       ",", true, true, "crlf", 483, g_fam_st_po.flushed_and_closed, true, false, dummy_ex, dummy_sz);
    ok = ok && FAMRun_WriteFileEntryJson(h, bytes_written, "DS-07", "StepPlacementResearch", sp_fn, "FILE_COMMON",
       (inp_export_position_open_dataset && g_fam_run_total_positions > 0),
       g_fam_st_sp.rows_attempted, g_fam_st_sp.rows_written, g_fam_st_sp.rows_failed, g_fam_st_sp.write_errors,
+      g_fam_st_sp.open_failed, true, g_fam_st_sp.header_written,
       ",", true, true, "crlf", 76, g_fam_st_sp.flushed_and_closed, true, false, dummy_ex, dummy_sz);
    ok = ok && FAMRun_WriteFileEntryJson(h, bytes_written, "DS-06b", "Step1_OutcomeComparison", s1c_fn, "FILE_COMMON",
       inp_export_position_open_dataset,
       g_fam_st_s1c.rows_attempted, g_fam_st_s1c.rows_written, g_fam_st_s1c.rows_failed, g_fam_st_s1c.write_errors,
+      g_fam_st_s1c.open_failed, true, g_fam_st_s1c.header_written,
       ",", true, true, "crlf", 279, g_fam_st_s1c.flushed_and_closed, true, false, dummy_ex, dummy_sz);
    ok = ok && FAMRun_WriteFileEntryJson(h, bytes_written, "DS-06c", "Step1_OutcomeComparison_Summary", s1cs_fn, "FILE_COMMON",
       inp_export_position_open_dataset,
       g_fam_st_s1cs.rows_attempted, g_fam_st_s1cs.rows_written, g_fam_st_s1cs.rows_failed, g_fam_st_s1cs.write_errors,
+      g_fam_st_s1cs.open_failed, true, g_fam_st_s1cs.header_written,
       ",", true, true, "crlf", 7, g_fam_st_s1cs.flushed_and_closed, true, false, dummy_ex, dummy_sz);
    ok = ok && FAMRun_WriteFileEntryJson(h, bytes_written, "DS-06d", "PositionOpenIndicatorStats", pois_fn, "FILE_COMMON",
       (inp_export_position_open_dataset && g_fam_run_total_positions > 0),
       g_fam_st_pois.rows_attempted, g_fam_st_pois.rows_written, g_fam_st_pois.rows_failed, g_fam_st_pois.write_errors,
+      g_fam_st_pois.open_failed, true, g_fam_st_pois.header_written,
       ",", true, true, "crlf", 11, g_fam_st_pois.flushed_and_closed, true, false, dummy_ex, dummy_sz);
    ok = ok && FAMRun_WriteFileEntryJson(h, bytes_written, "DS-06e", "PositionOpenSummary", pos_fn, "FILE_COMMON",
       (inp_export_position_open_dataset && g_fam_run_total_positions > 0),
       0, 0, 0, g_fam_st_posum.write_errors,
+      g_fam_st_posum.open_failed, false, false,
       "", false, false, "lf", 0, g_fam_st_posum.flushed_and_closed, true, false, dummy_ex, dummy_sz);
    ok = ok && FAMRun_WriteFileEntryJson(h, bytes_written, "DS-06f", "ProfileStats", prof_fn, "FILE_COMMON",
       true,
       g_fam_st_prof.rows_attempted, g_fam_st_prof.rows_written, g_fam_st_prof.rows_failed, g_fam_st_prof.write_errors,
+      g_fam_st_prof.open_failed, true, g_fam_st_prof.header_written,
       ",", true, true, "crlf", 20, g_fam_st_prof.flushed_and_closed, true, false, dummy_ex, dummy_sz);
    ok = ok && FAMRun_WriteFileEntryJson(h, bytes_written, "DS-08", "CF_Events", cf_fn, "AGENT_SANDBOX_AND_FILE_COMMON",
       (g_fam_st_cf.rows_attempted > 0),
       g_fam_st_cf.rows_attempted, g_fam_st_cf.rows_written, g_fam_st_cf.rows_failed, g_fam_st_cf.write_errors,
+      g_fam_st_cf.open_failed, true, g_fam_st_cf.header_written,
       ";", false, false, "lf", 28, g_fam_st_cf.flushed_and_closed, g_fam_run_cf_copy_ok, false, dummy_ex, dummy_sz);
    ok = ok && FAMRun_WriteFileEntryJson(h, bytes_written, "DS-09", "PerformanceAudit", perf_fn, "AGENT_SANDBOX_AND_FILE_COMMON",
       g_testing,
       g_fam_perf_rows_attempted, g_fam_perf_rows_written, g_fam_perf_rows_failed, g_fam_perf_last_csv_errors,
+      perf_open_failed, true, g_fam_perf_header_written,
       ",", false, false, "crlf", 11, g_fam_perf_flushed_closed, g_fam_run_perf_copy_ok, true, dummy_ex, dummy_sz);
 
    ok = ok && FAMRun_WriteChecked(h, "  ]\n", bytes_written);
@@ -47765,7 +47817,7 @@ bool FAMRun_WriteManifestFile(const bool is_final, const int deinit_reason,
       return false;
    }
 
-   // Verify temp manifest exists, matches written byte count (or non-empty framing), and ends with '}'
+   // Stage 1: Verify temp candidate framing before touching existing manifest
    ulong tmp_sz = 0;
    if(!FAMRun_VerifyJsonFileFraming(mf_tmp, 0, tmp_sz) || tmp_sz < 64)
    {
@@ -47775,18 +47827,53 @@ bool FAMRun_WriteManifestFile(const bool is_final, const int deinit_reason,
       return false;
    }
 
-   // Safe replacement: copy verified tmp -> final, verify final size == tmp size, then remove tmp
-   bool replaced = FileCopy(mf_tmp, FILE_COMMON, mf_final, FILE_COMMON | FILE_REWRITE);
+   // Stage 2: Preserve verified backup (.prev.bak) of any existing manifest BEFORE replacing it
+   bool had_prev = false;
+   ulong prev_sz = FAMRun_QueryFileSize(mf_final, true, had_prev);
+   if(had_prev && prev_sz >= 64)
+   {
+      bool bak_copied = FileCopy(mf_final, FILE_COMMON, mf_bak, FILE_COMMON | FILE_REWRITE);
+      ulong bak_sz = 0;
+      if(!bak_copied || !FAMRun_VerifyJsonFileFraming(mf_bak, prev_sz, bak_sz))
+      {
+         g_fam_run_write_errors++;
+         FileDelete(mf_tmp, FILE_COMMON);
+         Print("FAM_MANIFEST_ERROR|Stage=BACKUP_PREV_FAILED|Final=", mf_final,
+               "|Bak=", mf_bak, "|PrevBytes=", prev_sz, "|BakBytes=", bak_sz, "|Err=", GetLastError());
+         return false;
+      }
+   }
+
+   // Stage 3: Prefer same-directory FileMove(FILE_REWRITE) (metadata rename on NTFS) over in-place FileCopy;
+   // on any failure, automatically roll back from verified .prev.bak and report exact status.
+   bool moved = FileMove(mf_tmp, FILE_COMMON, mf_final, FILE_COMMON | FILE_REWRITE);
    ulong final_sz = 0;
-   bool final_ok = (replaced && FAMRun_VerifyJsonFileFraming(mf_final, tmp_sz, final_sz));
+   bool final_ok = (moved && FAMRun_VerifyJsonFileFraming(mf_final, tmp_sz, final_sz));
    if(!final_ok)
    {
       g_fam_run_write_errors++;
-      Print("FAM_MANIFEST_ERROR|Stage=SAFE_REPLACE_FAILED|Tmp=", mf_tmp, "|Final=", mf_final,
-            "|TmpBytes=", tmp_sz, "|FinalBytes=", final_sz, "|Err=", GetLastError());
+      bool rolled_back = false;
+      if(had_prev && FileIsExist(mf_bak, FILE_COMMON))
+      {
+         ulong restored_sz = 0;
+         if(FileCopy(mf_bak, FILE_COMMON, mf_final, FILE_COMMON | FILE_REWRITE) &&
+            FAMRun_VerifyJsonFileFraming(mf_final, prev_sz, restored_sz))
+         {
+            rolled_back = true;
+            FileDelete(mf_bak, FILE_COMMON);
+         }
+      }
+      Print("FAM_MANIFEST_ERROR|Stage=MOVE_REPLACE_FAILED|Tmp=", mf_tmp, "|Final=", mf_final,
+            "|TmpBytes=", tmp_sz, "|FinalBytes=", final_sz,
+            "|RolledBackPrev=", (rolled_back ? "YES" : "NO"),
+            "|BakRetained=", (FileIsExist(mf_bak, FILE_COMMON) ? "YES" : "NO"),
+            "|Err=", GetLastError());
       return false;
    }
-   FileDelete(mf_tmp, FILE_COMMON);
+
+   // Stage 4: Clean up backup & any residual tmp only after verified commit
+   if(FileIsExist(mf_bak, FILE_COMMON)) FileDelete(mf_bak, FILE_COMMON);
+   if(FileIsExist(mf_tmp, FILE_COMMON)) FileDelete(mf_tmp, FILE_COMMON);
    return true;
 }
 
@@ -47797,7 +47884,7 @@ void FAMRun_MarkInitFailed(const string reason_code)
    if(g_fam_run_active && !g_fam_run_storage_blocked)
    {
       string reasons = "\"INIT_FAILED:" + FAMRun_EscapeJson(reason_code) + "\"";
-      if(!FAMRun_WriteManifestFile(true, REASON_INITFAILED, "INCOMPLETE", "INIT_FAILED", reasons))
+      if(!FAMRun_WriteManifestFile(true, REASON_INITFAILED, "INCOMPLETE", "INCOMPLETE", "INIT_FAILED", reasons))
          Print("FAM_RUN_INIT_FAIL_MANIFEST_ERROR|RunID=", g_fam_run_id, "|Reason=", reason_code);
    }
 }
@@ -47923,7 +48010,7 @@ void FAMRun_Init()
       g_fam_run_claim_owner = owner_tok;
       g_fam_run_active      = true;
 
-      bool init_mf_ok = FAMRun_WriteManifestFile(false, 0, "INCOMPLETE", "IN_PROGRESS", "\"RUN_IN_PROGRESS\"");
+      bool init_mf_ok = FAMRun_WriteManifestFile(false, 0, "INCOMPLETE", "INCOMPLETE", "IN_PROGRESS", "\"RUN_IN_PROGRESS\"");
       bool still_owner = FAMRun_VerifyClaimOwnership(claim_path, owner_tok);
       if(init_mf_ok && still_owner)
       {
@@ -47955,7 +48042,8 @@ void FAMRun_AppendReason(string &reasons_json, const string reason)
 }
 
 void FAMRun_CheckRequiredDataset(string &reasons, const string tag, const string filename,
-                                 const SFAMDatasetWriteStats &st, const bool check_row_counts)
+                                 const SFAMDatasetWriteStats &st, const bool check_row_counts,
+                                 const bool check_header)
 {
    bool ex = false;
    ulong sz = FAMRun_QueryFileSize(FAMRun_CommonPath(filename), true, ex);
@@ -47963,6 +48051,8 @@ void FAMRun_CheckRequiredDataset(string &reasons, const string tag, const string
       FAMRun_AppendReason(reasons, "MISSING_OR_EMPTY_" + tag);
    if(st.open_failed)
       FAMRun_AppendReason(reasons, "OPEN_FAILED_" + tag);
+   if(check_header && !st.header_written)
+      FAMRun_AppendReason(reasons, "HEADER_NOT_WRITTEN_" + tag);
    if(st.write_errors > 0)
       FAMRun_AppendReason(reasons, "WRITE_ERRORS_" + tag + ":" + IntegerToString(st.write_errors));
    if(!st.flushed_and_closed)
@@ -47976,7 +48066,7 @@ void FAMRun_Finalize(const int deinit_reason)
    if(!g_testing) return;
    if(g_fam_run_storage_blocked || !g_fam_run_active)
    {
-      Print("FAM_RUN_FINALIZE_ERROR|Status=INCOMPLETE|Reason=STORAGE_BLOCKED_AT_INIT|WriteErrors=", g_fam_run_write_errors);
+      Print("FAM_RUN_FINALIZE_ERROR|StorageStatus=INCOMPLETE|Reason=STORAGE_BLOCKED_AT_INIT|WriteErrors=", g_fam_run_write_errors);
       return;
    }
 
@@ -47994,117 +48084,123 @@ void FAMRun_Finalize(const int deinit_reason)
          g_fam_run_cf_src_bytes, g_fam_run_cf_dst_bytes, g_fam_run_cf_copy_err);
    }
 
-   // 2. Classify run completion status separately from storage health
+   // 2. Classify run_completion_status STRICTLY INDEPENDENT of storage_status
    string run_comp = FAMRun_ClassifyRunCompletion(true, deinit_reason);
 
-   // 3. Evaluate ALL mandatory storage invariants before permitting COMPLETE
-   string reasons = "";
+   // 3. Compute storage_status PURELY from storage/export/claim/write/copy/header/flush integrity
+   string storage_reasons = "";
    if(!FAMRun_VerifyClaimOwnership(FAMRun_CommonPath(FAM_CLAIM_LOCK_FILENAME), g_fam_run_claim_owner))
-      FAMRun_AppendReason(reasons, "CLAIM_OWNERSHIP_LOST");
-   if(!g_fam_run_init_succeeded || deinit_reason == REASON_INITFAILED)
-      FAMRun_AppendReason(reasons, "INIT_FAILED:" + g_fam_run_init_fail_reason);
-   if(run_comp == "MANUAL_STOP_OR_REMOVED" || run_comp == "INTERRUPTED_BY_TERMINAL_EVENT")
-      FAMRun_AppendReason(reasons, "NON_NORMAL_DEINIT:" + run_comp);
-   if(run_comp == "NO_BARS_PROCESSED")
-      FAMRun_AppendReason(reasons, "NO_BARS_PROCESSED");
+      FAMRun_AppendReason(storage_reasons, "CLAIM_OWNERSHIP_LOST");
    if(g_fam_run_write_errors > 0)
-      FAMRun_AppendReason(reasons, "WRITE_ERRORS:" + IntegerToString(g_fam_run_write_errors));
+      FAMRun_AppendReason(storage_reasons, "WRITE_ERRORS:" + IntegerToString(g_fam_run_write_errors));
    if(g_fam_run_copy_errors > 0)
-      FAMRun_AppendReason(reasons, "COPY_ERRORS:" + IntegerToString(g_fam_run_copy_errors));
+      FAMRun_AppendReason(storage_reasons, "COPY_ERRORS:" + IntegerToString(g_fam_run_copy_errors));
+   if(g_fam_run_png_errors > 0)
+      FAMRun_AppendReason(storage_reasons, "PNG_WRITE_ERRORS:" + IntegerToString(g_fam_run_png_errors));
 
    // Verify PERF_AUDIT end-to-end
-   if(!g_fam_perf_executed || g_fam_perf_last_csv == "" || g_fam_perf_last_csv_errors > 0 ||
-      g_fam_perf_rows_failed > 0 || !g_fam_perf_flushed_closed || !g_fam_run_perf_copy_ok)
+   if(!g_fam_perf_executed || g_fam_perf_last_csv == "" || !g_fam_perf_header_written ||
+      g_fam_perf_last_csv_errors > 0 || g_fam_perf_rows_failed > 0 ||
+      !g_fam_perf_flushed_closed || !g_fam_run_perf_copy_ok)
    {
-      FAMRun_AppendReason(reasons, "PERF_AUDIT_INCOMPLETE");
+      FAMRun_AppendReason(storage_reasons, "PERF_AUDIT_INCOMPLETE");
    }
    else
    {
       bool pex = false;
       ulong psz = FAMRun_QueryFileSize(FAMRun_CommonPath(g_fam_perf_last_csv), true, pex);
       if(!pex || psz == 0 || psz != g_fam_run_perf_src_bytes)
-         FAMRun_AppendReason(reasons, "PERF_AUDIT_SIZE_OR_MISSING");
+         FAMRun_AppendReason(storage_reasons, "PERF_AUDIT_SIZE_OR_MISSING");
    }
 
    // Verify CF_Events if any rows were attempted
    if(g_fam_st_cf.rows_attempted > 0)
    {
-      if(!g_fam_st_cf.flushed_and_closed || g_fam_st_cf.write_errors > 0 ||
-         g_fam_st_cf.rows_failed > 0 || !g_fam_run_cf_copy_ok)
-         FAMRun_AppendReason(reasons, "CF_EVENTS_INCOMPLETE");
+      if(g_fam_st_cf.open_failed || !g_fam_st_cf.header_written || !g_fam_st_cf.flushed_and_closed ||
+         g_fam_st_cf.write_errors > 0 || g_fam_st_cf.rows_failed > 0 || !g_fam_run_cf_copy_ok)
+         FAMRun_AppendReason(storage_reasons, "CF_EVENTS_INCOMPLETE");
       else
       {
          bool cex = false;
          ulong csz = FAMRun_QueryFileSize(FAMRun_CommonPath(g_cf_local_path), true, cex);
          if(!cex || csz == 0 || csz != g_fam_run_cf_src_bytes)
-            FAMRun_AppendReason(reasons, "CF_EVENTS_SIZE_OR_MISSING");
+            FAMRun_AppendReason(storage_reasons, "CF_EVENTS_SIZE_OR_MISSING");
       }
    }
 
    // Verify ALL 5 RX deliverables
    string rx_stem = (g_fam_run_rx_stem != "" ? g_fam_run_rx_stem : ("RX_" + _Symbol + "_RX_" + g_fam_run_id));
-   FAMRun_CheckRequiredDataset(reasons, "RX_FEATURES",   rx_stem + "_Features.csv",               g_fam_st_rx_feat, true);
-   FAMRun_CheckRequiredDataset(reasons, "RX_LABELS",     rx_stem + "_Labels.csv",                 g_fam_st_rx_lbl,  true);
-   FAMRun_CheckRequiredDataset(reasons, "RX_EVENTS",     rx_stem + "_SetupLifecycleEvents.csv",   g_fam_st_rx_evt,  true);
-   FAMRun_CheckRequiredDataset(reasons, "RX_MANIFEST",   rx_stem + "_Manifest.json",              g_fam_st_rx_mf,   false);
-   FAMRun_CheckRequiredDataset(reasons, "RX_QUALITY",    rx_stem + "_DatasetQualityReport.html",  g_fam_st_rx_html, false);
+   FAMRun_CheckRequiredDataset(storage_reasons, "RX_FEATURES",   rx_stem + "_Features.csv",               g_fam_st_rx_feat, true,  true);
+   FAMRun_CheckRequiredDataset(storage_reasons, "RX_LABELS",     rx_stem + "_Labels.csv",                 g_fam_st_rx_lbl,  true,  true);
+   FAMRun_CheckRequiredDataset(storage_reasons, "RX_EVENTS",     rx_stem + "_SetupLifecycleEvents.csv",   g_fam_st_rx_evt,  true,  true);
+   FAMRun_CheckRequiredDataset(storage_reasons, "RX_MANIFEST",   rx_stem + "_Manifest.json",              g_fam_st_rx_mf,   false, false);
+   FAMRun_CheckRequiredDataset(storage_reasons, "RX_QUALITY",    rx_stem + "_DatasetQualityReport.html",  g_fam_st_rx_html, false, false);
 
    // Verify ProfileStats (always exported)
    string prof_fn = (g_fam_st_prof.filename != "" ? g_fam_st_prof.filename : ("ProfileStats_" + _Symbol + "_" + TestProfileName(TestProfile) + ".csv"));
-   FAMRun_CheckRequiredDataset(reasons, "PROFILE_STATS", prof_fn, g_fam_st_prof, true);
+   FAMRun_CheckRequiredDataset(storage_reasons, "PROFILE_STATS", prof_fn, g_fam_st_prof, true, true);
 
    // Verify MarketEdge when enabled
    if(inp_enable_market_edge_collector)
    {
       string me_fn = (g_fam_st_me.filename != "" ? g_fam_st_me.filename : ("MarketEdge_" + inp_market_edge_version + "_" + _Symbol + ".csv"));
-      FAMRun_CheckRequiredDataset(reasons, "MARKET_EDGE", me_fn, g_fam_st_me, true);
+      FAMRun_CheckRequiredDataset(storage_reasons, "MARKET_EDGE", me_fn, g_fam_st_me, true, true);
    }
 
    // Verify PositionOpen family when enabled
    if(inp_export_position_open_dataset)
    {
-      FAMRun_CheckRequiredDataset(reasons, "STEP1_OUTCOME_COMP",
-         "Step1_OutcomeComparison_" + _Symbol + ".csv", g_fam_st_s1c, true);
-      FAMRun_CheckRequiredDataset(reasons, "STEP1_OUTCOME_SUMMARY",
-         "Step1_OutcomeComparison_Summary_" + _Symbol + ".csv", g_fam_st_s1cs, true);
+      FAMRun_CheckRequiredDataset(storage_reasons, "STEP1_OUTCOME_COMP",
+         "Step1_OutcomeComparison_" + _Symbol + ".csv", g_fam_st_s1c, true, true);
+      FAMRun_CheckRequiredDataset(storage_reasons, "STEP1_OUTCOME_SUMMARY",
+         "Step1_OutcomeComparison_Summary_" + _Symbol + ".csv", g_fam_st_s1cs, true, true);
       if(g_fam_run_total_positions > 0)
       {
-         FAMRun_CheckRequiredDataset(reasons, "POSITION_OPEN_DATASET",
-            "PositionOpenDataset_" + _Symbol + ".csv", g_fam_st_po, true);
-         FAMRun_CheckRequiredDataset(reasons, "STEP_PLACEMENT",
-            "StepPlacementResearch_" + _Symbol + ".csv", g_fam_st_sp, true);
-         FAMRun_CheckRequiredDataset(reasons, "POSITION_OPEN_IND_STATS",
-            "PositionOpenIndicatorStats_" + _Symbol + ".csv", g_fam_st_pois, true);
-         FAMRun_CheckRequiredDataset(reasons, "POSITION_OPEN_SUMMARY",
-            "PositionOpenSummary_" + _Symbol + ".txt", g_fam_st_posum, false);
+         FAMRun_CheckRequiredDataset(storage_reasons, "POSITION_OPEN_DATASET",
+            "PositionOpenDataset_" + _Symbol + ".csv", g_fam_st_po, true, true);
+         FAMRun_CheckRequiredDataset(storage_reasons, "STEP_PLACEMENT",
+            "StepPlacementResearch_" + _Symbol + ".csv", g_fam_st_sp, true, true);
+         FAMRun_CheckRequiredDataset(storage_reasons, "POSITION_OPEN_IND_STATS",
+            "PositionOpenIndicatorStats_" + _Symbol + ".csv", g_fam_st_pois, true, true);
+         FAMRun_CheckRequiredDataset(storage_reasons, "POSITION_OPEN_SUMMARY",
+            "PositionOpenSummary_" + _Symbol + ".txt", g_fam_st_posum, false, false);
       }
    }
 
    // Verify DivergenceCandidates & GannSignal when attempted
    if(inp_div_research_export && g_fam_st_div.rows_attempted > 0)
-      FAMRun_CheckRequiredDataset(reasons, "DIVERGENCE_CANDIDATES", g_fam_st_div.filename, g_fam_st_div, true);
+      FAMRun_CheckRequiredDataset(storage_reasons, "DIVERGENCE_CANDIDATES", g_fam_st_div.filename, g_fam_st_div, true, true);
    if(inp_gann_enable && inp_gann_research_export && g_fam_st_gann.rows_attempted > 0)
-      FAMRun_CheckRequiredDataset(reasons, "GANN_SIGNAL", g_fam_st_gann.filename, g_fam_st_gann, true);
+      FAMRun_CheckRequiredDataset(storage_reasons, "GANN_SIGNAL", g_fam_st_gann.filename, g_fam_st_gann, true, true);
 
-   string storage_status = (reasons == "" ? "COMPLETE" : "INCOMPLETE");
-   bool mf_written = FAMRun_WriteManifestFile(true, deinit_reason, storage_status, run_comp, reasons);
+   string storage_status = (storage_reasons == "" ? "COMPLETE" : "INCOMPLETE");
+
+   // Separate overall_status: COMPLETE iff storage_status==COMPLETE AND no explicit init/terminal/zero-bar abort
+   string all_reasons = storage_reasons;
+   bool hard_run_failure = (run_comp == "INIT_FAILED" || run_comp == "NO_BARS_PROCESSED" ||
+                            run_comp == "MANUAL_STOP_OR_REMOVED" || run_comp == "INTERRUPTED_BY_TERMINAL_EVENT");
+   if(hard_run_failure)
+      FAMRun_AppendReason(all_reasons, "RUN_COMPLETION:" + run_comp);
+   string overall_status = (storage_status == "COMPLETE" && !hard_run_failure ? "COMPLETE" : "INCOMPLETE");
+
+   bool mf_written = FAMRun_WriteManifestFile(true, deinit_reason, overall_status, storage_status, run_comp, all_reasons);
    if(!mf_written)
    {
-      // NEVER claim COMPLETE if atomic Manifest write/verify/replace failed
       Print("FAM_RUN_FINALIZE_ERROR|RunID=", g_fam_run_id,
-            "|StorageStatus=INCOMPLETE|RunCompletion=", run_comp,
-            "|Reason=FINAL_MANIFEST_WRITE_OR_REPLACE_FAILED",
+            "|Status=INCOMPLETE|StorageStatus=INCOMPLETE|RunCompletion=", run_comp,
+            "|Reason=FINAL_MANIFEST_WRITE_OR_MOVE_FAILED",
             "|WriteErrors=", (g_fam_run_write_errors + g_fam_perf_last_csv_errors),
             "|CopyErrors=", g_fam_run_copy_errors);
       return;
    }
 
    Print("FAM_RUN_FINALIZE|RunID=", g_fam_run_id,
+         "|Status=", overall_status,
          "|StorageStatus=", storage_status,
          "|RunCompletion=", run_comp,
          "|WriteErrors=", (g_fam_run_write_errors + g_fam_perf_last_csv_errors),
          "|CopyErrors=", g_fam_run_copy_errors,
-         (reasons != "" ? ("|Reasons=" + reasons) : ""));
+         (all_reasons != "" ? ("|Reasons=" + all_reasons) : ""));
 }
 
 int OnInit()
@@ -51429,17 +51525,27 @@ bool CopyFileToCommonFiles(const string src_rel_path, const string dst_rel_path,
    out_bytes = 0;
    ulong png_size = 0;
    if(!IsCompletePngFile(src_rel_path, png_size)) return false;
-   // 1. Native MQL5 atomic sandbox-to-common copy
-   ResetLastError();
-   if(FileCopy(src_rel_path, 0, dst_rel_path, FILE_COMMON | FILE_REWRITE))
+   if(!FAMRun_StorageAllowed())
    {
-      if(FileIsExist(dst_rel_path, FILE_COMMON))
+      g_fam_run_png_errors++;
+      g_fam_run_write_errors++;
+      return false;
+   }
+   string com_dst = FAMRun_CommonPath(dst_rel_path);
+   FAMRun_EnsureCommonParentFolders(com_dst);
+   // 1. Native MQL5 sandbox-to-common copy (strictly scoped to FAMRun_CommonPath in Tester)
+   ResetLastError();
+   if(FileCopy(src_rel_path, 0, com_dst, FILE_COMMON | FILE_REWRITE))
+   {
+      bool dst_ex = false;
+      ulong dst_sz = FAMRun_QueryFileSize(com_dst, true, dst_ex);
+      if(dst_ex && dst_sz == png_size)
       {
-         out_bytes = png_size;
+         out_bytes = dst_sz;
          return true;
       }
    }
-   // 2. Fallback: explicit binary read + write into FILE_COMMON
+   // 2. Fallback: explicit binary read + write into FAMRun_CommonPath(dst_rel_path)
    int src = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,src_rel_path), FILE_READ | FILE_BIN | FILE_SHARE_READ | FILE_SHARE_WRITE);
    if(src == INVALID_HANDLE) return false;
    ulong fsize = FileSize(src);
@@ -51457,9 +51563,13 @@ bool CopyFileToCommonFiles(const string src_rel_path, const string dst_rel_path,
    uint read_cnt = FileReadArray(src, data, 0, (int)fsize);
    FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,src));
    if(read_cnt != (uint)fsize) return false;
-   if(!FAMRun_StorageAllowed()) { g_fam_run_png_errors++; g_fam_run_write_errors++; return false; }
-   int dst = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,FAMRun_CommonPath(dst_rel_path)), FILE_WRITE | FILE_BIN | FILE_COMMON);
-   if(dst == INVALID_HANDLE) return false;
+   int dst = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,com_dst), FILE_WRITE | FILE_BIN | FILE_COMMON);
+   if(dst == INVALID_HANDLE)
+   {
+      g_fam_run_png_errors++;
+      g_fam_run_write_errors++;
+      return false;
+   }
    uint written = FileWriteArray(dst, data, 0, (int)read_cnt);
    FileFlush(dst);
    FileClose(FAMPerfInt(FAM_PO_FILE_CLOSE,dst));
@@ -51468,6 +51578,8 @@ bool CopyFileToCommonFiles(const string src_rel_path, const string dst_rel_path,
       out_bytes = (ulong)written;
       return true;
    }
+   g_fam_run_png_errors++;
+   g_fam_run_write_errors++;
    return false;
 }
 bool TryChartScreenShotWithFallbacks(const string sub_rel_path, const string flat_name,
@@ -51693,6 +51805,7 @@ bool SS_SavePngBytesToFiles(const string rel_path, const uchar &png_bytes[],
    if(copy_common && FAMRun_StorageAllowed())
    {
       string com_rel = FAMRun_CommonPath(rel_path);
+      FAMRun_EnsureCommonParentFolders(com_rel);
       int h_com = FileOpen(FAMPerfString(FAM_PO_FILE_OPEN,com_rel), FILE_WRITE | FILE_BIN | FILE_COMMON);
       if(h_com != INVALID_HANDLE)
       {
@@ -56200,9 +56313,10 @@ void FlushPendingStopShots(const bool is_deinit = false)
                                g_pending_stop_shots[i].dst_rel_path,
                                copied_bytes))
       {
+         g_fam_run_stop_png_saved++;
          Print("STOP_SCREENSHOT_COMMON_COPIED|Setup=", g_pending_stop_shots[i].setup_id,
                "|Src=", g_pending_stop_shots[i].src_rel_path,
-               "|CommonFile=", g_pending_stop_shots[i].dst_rel_path,
+               "|CommonFile=", FAMRun_CommonPath(g_pending_stop_shots[i].dst_rel_path),
                "|Bytes=", copied_bytes,
                "|Attempts=", g_pending_stop_shots[i].attempts,
                "|ElapsedMs=", (long)(now_ms - g_pending_stop_shots[i].queued_ms));
@@ -56257,6 +56371,7 @@ void FlushPendingStopShots(const bool is_deinit = false)
                                           g_pending_stop_shots[i].pnl,
                                           fw, fh, fbytes, floc, fcom))
          {
+            if(fcom) g_fam_run_stop_png_saved++;
             Print("STOP_SCREENSHOT_SAVED|Mode=PURE_MQL5_TIMEOUT_FALLBACK|Setup=",
                   g_pending_stop_shots[i].setup_id,
                   "|File=", g_pending_stop_shots[i].dst_rel_path,
@@ -56380,7 +56495,7 @@ bool CaptureStopScreenshotInternal(const int setup_id, const bool has_dir,
                                 setup_id, has_dir, is_bull, step, reason, pnl,
                                 rw, rh, rbytes, rloc, rcom, false))
       {
-         g_fam_run_stop_png_saved++;
+         if(rcom) g_fam_run_stop_png_saved++;
          Comment("");
          Print("STOP_SCREENSHOT_SAVED|Mode=PURE_MQL5_UNIFIED_SIGNAL_DIAG|Setup=", setup_id,
                "|Side=", side_tok, "|Scale=", (scale_tok != "" ? scale_tok : "NONE"),
@@ -56388,6 +56503,7 @@ bool CaptureStopScreenshotInternal(const int setup_id, const bool has_dir,
                "|Step=", step, "|Reason=", reason,
                "|PnL=", DoubleToString(pnl, 2),
                "|File=", rel_path,
+               "|CommonFile=", (rcom ? FAMRun_CommonPath(rel_path) : "NONE"),
                "|Local=", (rloc ? "OK" : "NO"), "|Common=", (rcom ? "OK" : "NO"),
                "|Size=", rw, "x", rh, "|Bytes=", rbytes);
          return true;
@@ -56424,12 +56540,13 @@ bool CaptureStopScreenshotInternal(const int setup_id, const bool has_dir,
          bool common_ok = CopyFileToCommonFiles(used_src, rel_path, copied_bytes);
          if(common_ok)
          {
+            g_fam_run_stop_png_saved++;
             g_stop_shot_overlay_until_ms = 0;
             Comment("");
             Print("STOP_SCREENSHOT_SAVED|Mode=CHART_SCREENSHOT|Setup=", setup_id,
                   "|Side=", side_tok, "|Step=", step, "|Reason=", reason,
                   "|PnL=", DoubleToString(pnl, 2),
-                  "|Src=", used_src, "|CommonFile=", rel_path,
+                  "|Src=", used_src, "|CommonFile=", FAMRun_CommonPath(rel_path),
                   "|Size=", used_w, "x", used_h, "|Bytes=", copied_bytes, "|CommonCopy=OK");
          }
          else
@@ -56459,11 +56576,13 @@ bool CaptureStopScreenshotInternal(const int setup_id, const bool has_dir,
                              setup_id, has_dir, is_bull, step, reason, pnl,
                              fw, fh, fbytes, floc, fcom, false))
    {
+      if(fcom) g_fam_run_stop_png_saved++;
       Comment("");
       Print("STOP_SCREENSHOT_SAVED|Mode=PURE_MQL5_UNIFIED_LIVE_FALLBACK|Setup=", setup_id,
             "|Side=", side_tok, "|Step=", step, "|Reason=", reason,
             "|PnL=", DoubleToString(pnl, 2),
-            "|File=", rel_path, "|Local=", (floc ? "OK" : "NO"), "|Common=", (fcom ? "OK" : "NO"),
+            "|File=", rel_path, "|CommonFile=", (fcom ? FAMRun_CommonPath(rel_path) : "NONE"),
+            "|Local=", (floc ? "OK" : "NO"), "|Common=", (fcom ? "OK" : "NO"),
             "|Size=", fw, "x", fh, "|Bytes=", fbytes, "|ChartErr=", err);
       return true;
    }
@@ -56547,12 +56666,12 @@ void CaptureWinScreenshotForSetup(const int idx, const string reason,
                              (reason != "" ? reason : "TP"), pnl,
                              rw, rh, rbytes, rloc, rcom, true))
    {
-      g_fam_run_win_png_saved++;
+      if(rcom) g_fam_run_win_png_saved++;
       Print("WIN_SCREENSHOT_SAVED|Mode=PURE_MQL5_UNIFIED_SIGNAL_DIAG|Setup=", setup_id,
             "|Side=", side_tok, "|Dir=", dir_sub, "|Scale=", scale_tok,
             "|Step=", g_setups[idx].current_step, "|SideWinSample=#", side_elig,
             "|PnL=+", DoubleToString(pnl, 2),
-            "|File=", rel_path,
+            "|File=", rel_path, "|CommonFile=", (rcom ? FAMRun_CommonPath(rel_path) : "NONE"),
             "|Local=", (rloc ? "OK" : "NO"), "|Common=", (rcom ? "OK" : "NO"),
             "|Size=", rw, "x", rh, "|Bytes=", rbytes);
    }

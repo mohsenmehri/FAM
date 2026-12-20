@@ -1,15 +1,62 @@
-"""Ground-truth FAM v9.243 (7adff72) Dataset Contract Schema (Phase 2.1.1).
+"""Ground-truth FAM v9.243 (7adff72) Dataset Contract Schema (Phase 2.1.2).
 
 Independent schema authority for scripts/verify_dataset_contract.py.
 Never blindly trust FAM_RunManifest_<RunID>.json — every mandatory dataset,
-exact 219 EA input names, CSV dialects, and exact column names + column order
-for all 14 CSV datasets are verified against this independent contract.
+exact 219 EA input names, exact Profiler 17 FUNCTION + 6 OP contract,
+exact run_completion_status allowlist, CSV dialects, and exact column names +
+column order for all 14 CSV datasets are verified against this independent contract.
 """
 
 SCHEMA_VERSION = "FAM_RUN_MANIFEST_V1"
 EA_BASE_COMMIT = "7adff724d5d3a3fca39da28beaf4cd96a6a43180"
 
-# Complete 17-dataset catalog emitted by FAM v9.243 Phase 2.1.1
+# Strict closed allowlist for run_completion_status
+VALID_PASS_RUN_COMPLETION_STATUSES = frozenset({
+    "UNKNOWN",
+    "UNKNOWN_END_OF_RANGE_ZERO_TRADES",
+})
+KNOWN_NONPASS_RUN_COMPLETION_STATUSES = frozenset({
+    "IN_PROGRESS",
+    "INIT_FAILED",
+    "NO_BARS_PROCESSED",
+    "MANUAL_STOP_OR_REMOVED",
+    "INTERRUPTED_BY_TERMINAL_EVENT",
+})
+ALL_VALID_RUN_COMPLETION_STATUSES = (
+    VALID_PASS_RUN_COMPLETION_STATUSES | KNOWN_NONPASS_RUN_COMPLETION_STATUSES
+)
+
+# Exact 17 FUNCTION + 6 OP Profiler rows emitted by FAMPerfReport (7adff72 L17-64)
+PERF_AUDIT_FUNCTION_NAMES = (
+    "OnTick",
+    "ProcessNewBar",
+    "ReferenceProcessNewBar",
+    "ReferenceProcessClosedBar",
+    "ReferenceResearchProcessClosedBar",
+    "ReferenceResearchFindBest",
+    "ReferenceResearchLogCandidates",
+    "GannResearchExportAtSignal",
+    "GannComputeFanForRates",
+    "GetNetBasketCostData",
+    "GetObservedCloseCostPerLot",
+    "ManageReferenceSetup",
+    "ReferenceSyncLegs",
+    "ReferenceCancelFutureLegOrders",
+    "CopyIndicatorBuffers",
+    "CalculateVARSI",
+    "GannFanUpdateChartOverlay",
+)
+PERF_AUDIT_OP_NAMES = (
+    "CopyBuffer",
+    "CopyRates",
+    "HistorySelect",
+    "FileOpen",
+    "FileWrite",
+    "FileClose",
+)
+PERF_AUDIT_HIST_BINS = 18
+
+# Complete 17-dataset catalog emitted by FAM v9.243 Phase 2.1.2
 DATASET_CATALOG = {
     "DS-02":  {"name": "DivergenceCandidates",            "kind": "csv",  "delimiter": ";", "bom": False, "excel_sep": False, "cols": 55,  "runid_col": "RunId",  "runid_mode": "exact"},
     "DS-03":  {"name": "GannSignal",                      "kind": "csv",  "delimiter": ";", "bom": False, "excel_sep": False, "cols": 31,  "runid_col": "RunId",  "runid_mode": "exact"},
