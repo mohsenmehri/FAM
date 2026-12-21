@@ -5019,7 +5019,7 @@ class TestFAMDatasetContractPhase212(unittest.TestCase):
           BEFORE ladder TP1 (HitTP1=0, TP1_FirstDirectionalCrossAfterEntry=0, TP1_FirstTouchAfterStepActivation=0,
           HitEMA200DynamicTarget=1, BrokerTPExecutionFlag=1, BrokerTPExecutionTargetType=EMA200_DYNAMIC).
         - Setup 2 (SELL, NO exact DS-02 match — same bar/side/scale as CAND-2, DIFFERENT pivots):
-          MatchType=SAME_BAR_SAME_SIDE_SAME_SCALE_DIFF_PIVOTS, CandidateID='', NearestCandidateID=CAND-2,
+          MatchType=SAME_BAR_SAME_SCALE_DIFF_P3, CandidateID='', NearestCandidateID=CAND-2,
           independent TRADING_PATTERN_INDEPENDENT row in DS-04; closes via LADDER_TP1 with positive slippage.
         - Setup 3 (BUY, NO exact DS-02 match — no DS-02 candidate on bar):
           MatchType=NO_RESEARCH_CANDIDATE_ON_BAR, CandidateID='', NearestCandidateID='',
@@ -5244,7 +5244,7 @@ class TestFAMDatasetContractPhase212(unittest.TestCase):
         tpat4 = "TPAT_XAUUSD_M1_20140305010500_BUY_REG_MN_20140305010100_20140305010200_20140305010300"
         sig4 = "SIG_XAUUSD_M1_20140305010500_BUY_20140305010100_20140305010200_20140305010300"
 
-        mt2 = "SAME_BAR_SAME_SIDE_SAME_SCALE_DIFF_PIVOTS"
+        mt2 = "SAME_BAR_SAME_SCALE_DIFF_P3"
         mt3 = "NO_RESEARCH_CANDIDATE_ON_BAR"
 
         # DS-10 TradingDivergenceSignals (4 trading engine signals: 2 exact matches, 2 non-matches)
@@ -6268,6 +6268,22 @@ class TestFAMDatasetContractPhase212(unittest.TestCase):
         p5b.write_bytes(b"\xef\xbb\xbf" + txt.replace(",103.00,", ",999.00,", 1).encode("utf-8"))
         rep_bad = compare_backtest_runs.compare_runs(d232, d233, verify_contracts=False)
         self.assertFalse(rep_bad["equivalent"], "Trading FinalProfit mismatch MUST fail 2.3.2->2.3.3 comparison!")
+
+    def test_87_mq5_match_type_enum_parity(self):
+        """Ensure VALID_MATCH_TYPES_V3_3 matches EVERY out_match_type string emitted by the Phase 2.3.3 MQ5."""
+        import re
+        from dataset_contract_schema import VALID_MATCH_TYPES_V3_3
+
+        mq5_path = REPO_ROOT / "deliverables" / "FAM_v9_243_phase_2_3_3_exact_pattern_integrity.mq5"
+        self.assertTrue(mq5_path.is_file(), f"Missing deliverable: {mq5_path}")
+        src = mq5_path.read_text(encoding="utf-8", errors="replace")
+        mq5_match_types = set(re.findall(r'out_match_type\s*=\s*"([^"]+)"', src))
+        self.assertTrue(mq5_match_types, "Expected out_match_type assignments in MQ5 deliverable")
+        self.assertEqual(
+            mq5_match_types,
+            set(VALID_MATCH_TYPES_V3_3),
+            f"MQ5 MatchType enum {sorted(mq5_match_types)} != Python VALID_MATCH_TYPES_V3_3 {sorted(VALID_MATCH_TYPES_V3_3)}",
+        )
 
 
 if __name__ == "__main__":
