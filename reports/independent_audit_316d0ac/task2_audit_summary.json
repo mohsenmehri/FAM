@@ -1,0 +1,81 @@
+{
+  "total_setups": 5742,
+  "closed_setups": 5741,
+  "closed_net_pnl_usd": "-9743.51",
+  "stop_out_5742_realized_usd": "-242.57",
+  "total_realized_including_5742_usd": "-9986.08",
+  "hard_stop_price_only_bounds_non_executable_without_spread_swap_concurrency": {
+    "liquidate_at_step4_touch_n": 664,
+    "liquidate_at_step4_price_only_pnl_usd": "-21578.19",
+    "actual_closed_step4plus_pnl_usd": "-28406.77",
+    "actual_including_5742_step4plus_pnl_usd": "-28649.34",
+    "liquidate_at_step5_touch_n": 261,
+    "liquidate_at_step5_price_only_pnl_usd": "-20032.04",
+    "actual_closed_step5_pnl_usd": "-25479.76"
+  },
+  "losing_nonstop_101_audit": {
+    "count": 101,
+    "matched_legs": 381,
+    "buy_count": 101,
+    "sell_count": 0,
+    "deal_price_pnl_usd": "154.67",
+    "realized_pnl_usd": "-940.34",
+    "non_price_swap_cost_usd": "-1095.01",
+    "required_extra_move_usd_per_oz": {
+      "min": "0.0047",
+      "median": "0.4127",
+      "p90": "2.3600",
+      "max": "6.8800",
+      "max_setup_id": 1352
+    }
+  },
+  "concurrency_gate_ds10_census": {
+    "ACCEPTED": 5742,
+    "GATE_SAME_DIRECTION_SETUP_ACTIVE": 872,
+    "GATE_MARKET_CLOSED": 439
+  },
+  "ds05c_discrete_events_only": {
+    "total_rows": 27196,
+    "event_counts": {
+      "STEP1_OPEN": 5742,
+      "STEP2_OPEN": 3376,
+      "TP2_TOUCH": 1971,
+      "EMA200_DYNAMIC_TOUCH": 3601,
+      "BROKER_TP_CLOSE": 5633,
+      "STEP3_OPEN": 1601,
+      "TP3_TOUCH": 848,
+      "TP1_TOUCH": 2489,
+      "EMA200_ENTRY_TOUCH": 456,
+      "STEP4_OPEN": 664,
+      "TP4_TOUCH": 250,
+      "STEP5_OPEN": 261,
+      "EXIT_REQUESTED": 108,
+      "EXIT_COMPLETED": 108,
+      "TP5_TOUCH": 87,
+      "CENSORED_EOT_OPEN": 1
+    },
+    "contains_ohlc_or_tick_stream": false
+  },
+  "replayability_verdict_matrix": {
+    "cap_steps_at_3_or_4_without_hard_stop": {
+      "offline_replayable": false,
+      "reason": "Removing L4/L5 limit orders changes the weighted BE price and leaves a smaller basket (0.06 or 0.10 lots) open past the original TP/STOP timestamps; File2 contains zero post-CloseTime tick/OHLC paths and 872 same-direction signals depend on occupancy intervals.",
+      "requires": "Tick-level Bid/Ask history + Full MT5 Strategy Tester (for concurrency, swap rollover, and $300 AccountStop interaction)."
+    },
+    "cap_steps_at_3_or_4_with_immediate_hard_stop_at_L4_or_L5_touch": {
+      "offline_replayable": "PARTIAL_PRICE_ONLY_BOUND_ONLY",
+      "reason": "Price-only floating PnL at actual L4/L5 fill price can be bounded (-$21,578.19 at L4 touch; -$20,032.04 at L5 touch), but exact Bid/Ask exit spread, accumulated swap at touch, and unlocking of 872 gated same-direction setups cannot be replayed offline without ticks + MT5.",
+      "requires": "Full MT5 Strategy Tester for exact equity curve & concurrency feedback."
+    },
+    "change_step_spacing_and_lot_sizes": {
+      "offline_replayable": false,
+      "reason": "Altering spacing or lot progression changes every L2..L5 fill timestamp, weighted BE/TP price, floating margin, broker swap accruals, AccountStop (-$300) trigger timing, and concurrency blocking. Additionally, 4bf0b86 L17633 explicitly rejects custom lot weights unless EA code is modified (out of scope).",
+      "requires": "Tick-level Bid/Ask history + Full MT5 Strategy Tester (and EA source edit if custom weights are desired)."
+    },
+    "enable_real_cost_breakeven_inp_reference_be_use_real_costs": {
+      "offline_replayable": false,
+      "reason": "Shifting TP outward by $0.005..$6.880/oz (median $0.413/oz across the 101 losing non-stop trades) alters whether price reaches the higher TP before reversing into another ladder step or -$300 STOP. Neither post-CloseTime ticks nor stationary broker swap schedules exist in File2.",
+      "requires": "Tick-level Bid/Ask history + Broker historical swap schedule -> Full MT5 Strategy Tester."
+    }
+  }
+}
