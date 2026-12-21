@@ -1,0 +1,10 @@
+from common import *
+print(b,[(k,m.get(k)) for k in ['status','contract_phase','initial_deposit','first_processed_bar','last_processed_bar','bars_processed','trade_summary','screenshots','me_stream_metrics','incomplete_reasons']])
+print('signals',C((x['MatchType'],x['WasExecuted']) for x in s),C(x['RejectionReason'] for x in s))
+print('all',stats(r),'12',stats([x for x in r if x['Step1FillTime']<'2026']))
+for k in ['MaxStep','BrokerTPExecutionTargetType','FinalEvent']:print(k,group(lambda x:x[k]))
+print(group(lambda x:x['Step1FillTime'][:4]))
+print('inputs',len(m['inputs']),'sizes',[(x['dataset_id'],x['data_rows'],(b/x['filename']).stat().st_size-x['file_size_bytes']) for x in m['files']])
+print('max loss',[(x['SetupID'],x['Step1FillTime'],money(x)) for x in sorted(r,key=money)[:6]])
+print('invalid tp',[sum(x['HitTP'+str(i)]=='1' and int(x['MaxStep'])<i for x in r) for i in range(1,6)])
+print('html',next(b.glob('*.html')).read_bytes()[:420])
