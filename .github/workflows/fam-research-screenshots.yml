@@ -1,0 +1,49 @@
+name: FAM research screenshot extraction
+
+on:
+  push:
+    branches:
+      - research/fam-final-research-20261224
+    paths:
+      - ".github/workflows/fam-research-screenshots.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  extract-screenshots:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download pinned screenshot archive
+        run: |
+          set -euo pipefail
+          curl -fL --retry 3 \
+            "https://raw.githubusercontent.com/mohsenmehri/FAM/ea0d114d59b22242039443232e2a006bc98a29a9/exports/backtest_new_20261223/FAM_Backtest_Screenshots_PNG.zip" \
+            -o screenshots.zip
+          unzip -q screenshots.zip -d screenshots
+          find screenshots -type f -iname '*.png' | sort > screenshot_inventory.txt
+          python - <<'PY'
+          from pathlib import Path
+          files=[Path(x.strip()) for x in Path("screenshot_inventory.txt").read_text().splitlines() if x.strip()]
+          stop=[p for p in files if "StopScreenshots" in str(p)]
+          win=[p for p in files if "WinScreenshots" in str(p)]
+          print(f"png_total={len(files)}")
+          print(f"stop_png={len(stop)}")
+          print(f"win_png={len(win)}")
+          print("sample_paths:")
+          for p in files[:20]: print(p)
+          Path("screenshot_summary.txt").write_text(
+              f"png_total={len(files)}\nstop_png={len(stop)}\nwin_png={len(win)}\n"
+          )
+          PY
+          zip -qr fam-screenshots-extracted.zip screenshots screenshot_inventory.txt screenshot_summary.txt
+      - name: Upload extracted screenshot archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: fam-screenshots-extracted
+          path: |
+            fam-screenshots-extracted.zip
+            screenshot_inventory.txt
+            screenshot_summary.txt
+          retention-days: 7
