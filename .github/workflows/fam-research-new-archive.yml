@@ -1,0 +1,62 @@
+name: FAM research New archive image inventory
+
+on:
+  push:
+    branches:
+      - research/fam-final-research-20261224
+    paths:
+      - ".github/workflows/fam-research-new-archive.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  extract-new-archive:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download pinned New archive volumes
+        run: |
+          set -euo pipefail
+          mkdir archive
+          BASE="https://raw.githubusercontent.com/mohsenmehri/FAM/c2f0d247d08f06744fc3a75c304a646d25687e5b/New"
+          for part in Files.z01 Files.z02 Files.z03 Files.zip; do
+            curl -fL --retry 3 "$BASE/$part" -o "archive/$part"
+          done
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq p7zip-full
+          mkdir extracted
+          7z x archive/Files.zip -oextracted -y
+      - name: Inventory and package PNGs
+        run: |
+          set -euo pipefail
+          find extracted -type f -iname '*.png' | sort > image_inventory.txt
+          mkdir pngs
+          while IFS= read -r f; do
+            mkdir -p "pngs/$(dirname "$f")"
+            cp "$f" "pngs/$f"
+          done < image_inventory.txt
+          python - <<'PY'
+          from pathlib import Path
+          paths=[Path(x.strip()) for x in Path("image_inventory.txt").read_text().splitlines() if x.strip()]
+          stop=[p for p in paths if "StopScreenshots" in str(p)]
+          win=[p for p in paths if "WinScreenshots" in str(p)]
+          other=[p for p in paths if p not in stop and p not in win]
+          print(f"png_total={len(paths)}")
+          print(f"stop_png={len(stop)}")
+          print(f"win_png={len(win)}")
+          print(f"other_png={len(other)}")
+          Path("image_summary.txt").write_text(
+              f"png_total={len(paths)}\nstop_png={len(stop)}\nwin_png={len(win)}\nother_png={len(other)}\n"
+          )
+          PY
+          zip -qr fam-new-archive-pngs.zip pngs image_inventory.txt image_summary.txt
+      - name: Upload extracted PNG artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: fam-new-archive-pngs
+          path: |
+            fam-new-archive-pngs.zip
+            image_inventory.txt
+            image_summary.txt
+          retention-days: 7
