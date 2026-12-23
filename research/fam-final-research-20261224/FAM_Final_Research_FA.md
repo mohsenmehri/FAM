@@ -93,6 +93,63 @@ The archive manifest lists 105 STOP screenshots and the 105 setup IDs exactly re
 7. Reconcile R35D timestamp gaps and STOP account-kill semantics.
 8. Complete visual audit: for each of 105 stop PNGs compare at least five same-side, same-era, nearest-neighbour TP PNGs; record image ID, pattern, regime, pivot geometry, confirmation delay, market structure and adjudication.
 
+
+## 9. Full divergence-candidate export linkage (all 12 parts)
+
+All 12 `DivergenceCandidates_parts` files were parsed at source commit `ea0d114d59b22242039443232e2a006bc98a29a9`.
+
+- Total candidate records: 1,118,248.
+- Pattern mix: 571,705 REGULAR (51.13%), 546,543 HIDDEN (48.87%).
+- Scale mix: SUPER_MINOR 491,647 (43.97%), MINOR 340,753 (30.47%), MID_MAJOR 192,220 (17.19%), MAJOR 93,628 (8.37%).
+- `LineClearPass=1`: 57,410 (5.13%) of all candidate rows.
+- `RSILag3=0`: 566,746 (50.68%); lag 1: 42.35%; lag 2: 5.14%; lag 3: 1.82%.
+- A strict endpoint geometry check of side + PatternType + P1/P3 price/RSI found 141 non-conforming records (0.0126%); all inspected exceptions were price ties at the CSV's two-decimal price precision. This is a coarse endpoint check, not a complete pivot-quality audit.
+
+### Candidate-to-execution linkage
+
+Every one of the 6,341 RX setups has an exact candidate timestamp+side match. There were 23,025 matching candidate rows, with median 4 candidates per executed setup (typically one per pivot scale). No duplicate RX signal timestamp+side keys were found.
+
+By outcome:
+- TP: 6,235 setups; 40 had at least one HIDDEN candidate.
+- STOP: 105 setups; none had a HIDDEN candidate.
+- At least one line-clear candidate: TP 3,850/6,235 (61.75%), STOP 55/105 (52.38%).
+- Candidate groups contained all four pivot scales for 4,365 TP setups and 68 STOP setups.
+
+This does not mean hidden divergence is protective: only 40 TP setups have any hidden candidate, and hidden candidates are almost absent from the executed setup population. This is a small, selected subset and may reflect how the engine selects the active signal rather than the causal quality of hidden divergence.
+
+### Candidate metric discrimination (STOP vs TP, setup-level)
+
+AUCs are STOP-positive; AUC >0.5 means higher values are more associated with STOP. Confidence intervals are stratified bootstrap percentile intervals (300 replicates), unadjusted for multiple testing.
+
+| Candidate feature | AUC | 95% bootstrap CI | STOP median | TP median |
+|---|---:|---:|---:|---:|
+| Best candidate QualityScore | 0.558 | 0.509–0.617 | 67.247 | 64.345 |
+| MID_MAJOR QualityScore | 0.579 | 0.513–0.637 | 67.969 | 64.358 |
+| MINOR QualityScore | 0.555 | 0.485–0.612 | 67.247 | 64.668 |
+| SUPER_MINOR QualityScore | 0.552 | 0.492–0.605 | 67.410 | 64.586 |
+| MAJOR QualityScore | 0.522 | 0.454–0.610 | 65.991 | 64.562 |
+| Any LineClearPass | 0.453 | 0.410–0.499 | 1 | 1 |
+| Mean LineClearPass rate | 0.464 | 0.414–0.520 | 0.750 | 1.000 |
+| RSILag3=0 share | 0.487 | 0.446–0.535 | 1.000 | 1.000 |
+| RSISpread median | 0.545 | 0.476–0.609 | 8.864 | 8.382 |
+| MinPromATR14 median | 0.545 | 0.489–0.599 | 1.107 | 1.033 |
+| Gap12 median | 0.531 | 0.470–0.582 | 24 | 22 |
+| Gap23 median | 0.535 | 0.480–0.592 | 22 | 19 |
+| Span median | 0.523 | 0.478–0.581 | 49 | 47 |
+| PriceSpreadATR14 median | 0.531 | 0.475–0.585 | 2.887 | 2.671 |
+| GapSymmetry median | 0.531 | 0.477–0.581 | 0.667 | 0.611 |
+
+Interpretation:
+- The current QualityScore is not a protective score in this dataset: higher values are slightly more common among STOPs. MID_MAJOR is the strongest single scale in this exploratory comparison, but its AUC is still only 0.579.
+- LineClearPass presence is directionally protective (AUC 0.453 as STOP-positive), but the effect is modest and its CI is near 0.5.
+- RSILag3=0 is almost universal among matched executed candidates and does not discriminate STOP vs TP.
+- No candidate feature is approved as a production veto. Confidence intervals are unadjusted; with multiple candidate metrics, apparent signals require a pre-registered independent holdout and multiplicity correction.
+
+### Confirmation delay interpretation
+
+Most candidate records have ConfirmationTime one minute after P3PivotTime. Some have 61/121-minute or ~2,941-minute wall-clock gaps. The latter align with market closures/weekend gaps (e.g. Friday evening pivot to Sunday reopening), not necessarily active-market confirmation delay. Do not treat raw wall-clock delta as confirmation lag without a trading-session calendar. A trading-minute delay measure is required.
+
+
 ## Final status
 
 Exploratory quantitative work is meaningful and reproducible from the listed CSVs. The full requested deliverables are not yet complete: individual screenshot review, divergence-candidate geometry audit across all candidate parts, complete multiple-testing correction, PDF/XLSX/ZIP atlas packaging, and independent rerun of the walk-forward script remain outstanding. No production filter or strategy change is approved.
