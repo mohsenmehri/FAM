@@ -123,7 +123,7 @@ AUCs are STOP-positive; AUC >0.5 means higher values are more associated with ST
 
 | Candidate feature | AUC | 95% bootstrap CI | STOP median | TP median |
 |---|---:|---:|---:|---:|
-| Best candidate QualityScore | 0.558 | 0.509–0.617 | 67.247 | 64.345 |
+| Median per-setup candidate QualityScore | 0.558 | 0.509–0.617 | 67.247 | 64.345 |
 | MID_MAJOR QualityScore | 0.579 | 0.513–0.637 | 67.969 | 64.358 |
 | MINOR QualityScore | 0.555 | 0.485–0.612 | 67.247 | 64.668 |
 | SUPER_MINOR QualityScore | 0.552 | 0.492–0.605 | 67.410 | 64.586 |
