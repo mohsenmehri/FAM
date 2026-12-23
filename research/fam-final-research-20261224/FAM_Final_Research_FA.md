@@ -7,7 +7,7 @@ Read-only analysis of the XAUUSD M1 backtest export at source commit `ea0d114d59
 Core files inspected:
 - RX Features: 6,341 setup rows.
 - RX Labels: 6,341 setup rows.
-- R34B event log: three parts, 137,306 + 137,307 + 36,? rows as split export; events reconciled by SetupID.
+- R34B event log: three CSV parts inspected and STOP Step-fill events reconciled by SetupID; full row-count manifest is retained in the source archive.
 - R35C step placement, R35D floating MAE/MFE/margin, R36B model-target follow-through, GannSignal, Step1_OutcomeComparison, StepPlacementResearch, archive integrity manifest.
 
 Outcome labels: 6,235 TP, 105 STOP, 1 EOT_OPEN. Completed-sample comparisons use 6,340 rows unless otherwise stated. The CSV export includes 6,341 rows and 6,340 complete outcomes.
