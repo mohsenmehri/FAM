@@ -1,0 +1,994 @@
+--- FAM_Research_3_6B_fix2_PNG.mq5
++++ FAM_Research_4_0_Fix1.mq5 (excluding 22,380-float CDF table)
+@@ -2,7 +2,10 @@
+ //|Version 8.1 - MTF + Tooltips|
+ #property copyright "Divergence EA v9.0 - MTF + Full Research Dataset"
+ #property version   "9.243"
+-#property description "FAM Research 3.3 | Tester only | V5 9.243"
++#property description "FAM Research 4.0 Fix1 | Tester only | Entry Quality Filter (11 Modes, Exact CDF) on 3_6B_fix2_PNG"
++#define R40_VERSION      "FAM_Research_4_0_Fix1"
++#define R40_BASE_VERSION "FAM_Research_3_6B_fix2_PNG"
++#define R40_BASE_SHA256  "db718e29807f1ad097050cdf6414dfe254c5e62b46a6aa253df5a9bffb73a2ff"
+ #property description "MT5 native closed-bar triple-divergence strategy + independent shadow research instrumentation"
+ // Frozen v9.23 source metadata (do not derive trading decisions from these).
+ #define V923_BASELINE_COMMIT "5d926eed3daf312d7810863a3786293984c991b1"
+@@ -1295,6 +1298,37 @@
+ input bool  inp_fast_backtest_mode = true;
+ input int inp_r33_mode = 0; // 0 Base, 1 D, 2 D+RSI15, 3 D+RSI30, 4 D+EMA5, 5 D+DI60, 6 B
+ input bool  inp_tester_screenshot_enable = false; // Opt in to STOP/WIN PNGs in Strategy Tester; live behavior unchanged.
++enum ENUM_R40_MODE
++{
++   R40_MODE_0_BASELINE               = 0,  // 0: Baseline (No R40 filter - exact 3_6B_fix2_PNG)
++   R40_MODE_1_DBPS_4_20              = 1,  // 1: F02 D_bps Band [4.0, 20.0] (Agent 2)
++   R40_MODE_2_TRENDALIGN_1954        = 2,  // 2: TRENDALIGN >= M2 threshold (Agent 1 keep50, exact CDF default)
++   R40_MODE_3_TRENDALIGN_2449        = 3,  // 3: TRENDALIGN >= M3 threshold (Agent 1 keep30, exact CDF default)
++   R40_MODE_4_LOGIT_F06              = 4,  // 4: IS-Frozen Logistic F06 p <= 0.137032 (Agent 2)
++   R40_MODE_5_LOGIT_F12              = 5,  // 5: IS-Frozen Logistic F12 p <= 0.123139 (Agent 2)
++   R40_MODE_6_LOGIT_F17              = 6,  // 6: IS-Frozen Logistic F17 p <= 0.110281 (Agent 2)
++   R40_MODE_7_HYBRID_F08             = 7,  // 7: Hybrid F08 D_bps[4.2,20.0] & BadFlags<=3 (Agent 2)
++   R40_MODE_8_HYBRID_F18             = 8,  // 8: Hybrid F18 D_bps[4.5,20.0] & BadFlags<=1 (Agent 2)
++   R40_MODE_9_PRE_H1_DI              = 9,  // 9: PRE_H1_DI >= Min (Agent 1 06_walkforward keep30: +5.5489446)
++   R40_MODE_10_RSI_M15_M30_DBPS_6_15 = 10  // 10: Custom RSI(M15 & M30) aligned + D_bps[6.0, 15.0]
++};
++enum ENUM_R40_TA_CDF_METHOD
++{
++   R40_TA_CDF_EXACT_EMPIRICAL        = 0,  // 0: Exact empirical CDF (Agent 1 12_locked_thresholds.py, default)
++   R40_TA_CDF_21PT_INTERP            = 1   // 1: 21-point piecewise-linear table interpolation (optional)
++};
++input group "=============== FAM Research 4.0 Fix1 Entry Filter ==============="
++input ENUM_R40_MODE          inp_r40_mode                     = R40_MODE_0_BASELINE;
++input bool                   inp_r40_log_csv                  = true;                        // Log all signals (accepted & rejected) + SetupID + all 11 scores
++input bool                   inp_r40_skip_m0_nolog            = true;                        // Mode 0 & CSV off: skip all R40 computations (zero overhead)
++input ENUM_R40_TA_CDF_METHOD inp_r40_ta_cdf_method            = R40_TA_CDF_EXACT_EMPIRICAL;  // TRENDALIGN CDF method (0=Exact default, 1=21-pt optional)
++input double                 inp_r40_ta_thr_m2                = 1.9540989462404001;          // Mode 2: TRENDALIGN keep 50% (configurable, locked 2014-2024)
++input double                 inp_r40_ta_thr_m3                = 2.4491516342203963;          // Mode 3: TRENDALIGN keep 30% (configurable, locked 2014-2024)
++input bool                   inp_r40_allow_bar_close_fallback = false;                       // false=require live pre-order Ask/Bid (no silent fallback); true=log fallback explicitly
++input double                 inp_r40_m9_h1_di_min             = 5.5489446;                   // Mode 9: PRE_H1_DI keep 30% (exact Agent 1 06_walkforward; 50%=-1.597417, 70%=-8.3600236)
++input double                 inp_r40_m10_dbps_min             = 6.0;                         // Mode 10: D_bps lower bound (custom experimental)
++input double                 inp_r40_m10_dbps_max             = 15.0;                        // Mode 10: D_bps upper bound (custom experimental)
++input double                 inp_r40_m10_rsi_mid              = 50.0;                        // Mode 10: M15 & M30 RSI threshold (BUY > mid, SELL < mid)
+ //========================================================
+ // Enums related to trade summary
+ //========================================================
+@@ -18025,10 +18059,848 @@
+    else Print("R35B_WRITE_ERROR|",GetLastError());
+ }
+ 
++
++//============================================================================
++// FAM Research 4.0 Fix1 - Entry-Quality Filter Module (11 Modes, Zero Look-Ahead)
++//   - Base EA: FAM_Research_3_6B_fix2_PNG (all trade management, lot sizing,
++//     step spacing, targets, breakeven, exits, $300 stop, and divergence engine
++//     are 100% BYTE-IDENTICAL / UNCHANGED).
++//   - Fix1 upgrades over c4f803b:
++//     (1) Exact empirical CDF for TRENDALIGN extracted & bit-verified against
++//         Agent 1 (12_locked_thresholds.py, N=5,599 train 2014-2024) as DEFAULT.
++//     (2) 21-point piecewise-linear interpolation retained as OPTIONAL mode.
++//     (3) Pre-order Ask/Bid D_bps preserved; explicit validation of primary
++//         ATR (g_ref_step_atr), RawD, and pre-order quote; NO silent fallback.
++//     (4) Strict fail-closed invalid-data control preserved (no silent NaN pass).
++//     (5) Exact Mode 9 threshold 5.5489446 (06_walkforward_filters.py keep30).
++//     (6) Configurable TRENDALIGN M2/M3 thresholds (inp_r40_ta_thr_m2 / m3).
++//     (7) Full zero-overhead compute bypass in Mode 0 when CSV logging is OFF.
++//     (8) Real MT5 SetupID logged on every opened trade for 1:1 dataset join.
++//============================================================================
++#define R40_PX_NONE                0
++#define R40_PX_TICK_ASK            1
++#define R40_PX_TICK_BID            2
++#define R40_PX_BAR_CLOSE_FALLBACK  3
++
++// [R40_EXACT_EMPIRICAL_CDF_TABLES: 22,380 exact sorted doubles omitted for readability; SHA-256=f931d027278fdd038bf9cf0fb7dc20a3f06b0ff4e2b5f949f0ff215cffe4ab95]
++
++// Optional 21-point table (Agent 1 trendalign_breakpoints.csv, 2014-2024)
++const double R40_TA_CDF[21] = {
++   0.0, 0.05, 0.1, 0.15, 0.2, 0.25, 0.3,
++   0.35, 0.4, 0.45, 0.5, 0.55, 0.6, 0.65,
++   0.7, 0.75, 0.8, 0.85, 0.9, 0.95, 1.0
++};
++const double R40_TA_DBPS[21] = {
++   1.1426307931381212, 2.739826964372281, 3.2799742682817126, 3.6749906158939276, 4.0182930605170535, 4.346807332972984, 4.73124063952376,
++   5.073059940883783, 5.448867404872893, 5.755349595037491, 6.1460773076859185, 6.520112794720973, 7.009300904880652, 7.563734405393352,
++   8.143978917088981, 8.8725018151248, 9.912218145152316, 11.248221526148392, 13.084914489516416, 16.361139248557738, 51.204450966006355
++};
++const double R40_TA_H1DI[21] = {
++   -41.09123, -22.15742675, -17.805144, -14.642571749999997, -12.323087, -10.32413925, -8.3907818,
++   -6.59060025, -4.882836799999998, -3.3611928000000013, -1.597417, 0.20762140000000023, 1.9158244000000042, 3.613147850000001,
++   5.572852000000003, 7.5487475, 9.925066200000005, 12.517346400000003, 15.601716399999999, 20.260999000000005, 41.810953
++};
++const double R40_TA_M1EMA[21] = {
++   -49.912898, -10.9162302, -8.9853236, -7.879478399999998, -7.1021963999999995, -6.4406405, -5.886408599999999,
++   -5.3723732, -4.9533398, -4.4943311999999995, -4.049769, -3.6969895, -3.3144443999999993, -2.913573299999999,
++   -2.5360697999999995, -2.1349615, -1.6944497999999977, -1.1573923999999995, -0.5259820000000007, 0.5222421000000025, 13.168904
++};
++const double R40_TA_M15RSI[21] = {
++   7.440670999999995, 24.152095449999994, 28.505769500000003, 31.31770005, 33.5047852, 35.257042, 36.8915301,
++   38.2031148, 39.569304800000005, 40.8532004, 42.1008965, 43.28566085, 44.4517882, 45.7808363,
++   47.2270942, 48.75785175, 50.4204364, 52.4976535, 54.8337226, 58.54639905000001, 80.059936
++};
++
++// Agent 2 (commit 73e8693e) IS-frozen (2014-2019, N=2571) Logistic Risk Model
++// Features: [0]=M15_RSI_Signed, [1]=M30_CCI_Signed, [2]=M15_BBPos_Signed,
++//           [3]=DI_AgainstCount, [4]=M1_EMA200Dist_Signed, [5]=log_Dbps
++const double R40_LOGIT_CONST = -1.9943759247911659;
++const double R40_LOGIT_MU[6] = {
++   -8.505050416731518, -68.97236789153335, -0.29732604357976655,
++   4.46441073512252, -4.58985915285881, 1.7721185406568372
++};
++const double R40_LOGIT_SD[6] = {
++   10.552237490686473, 104.83884677187996, 0.2672466464199061,
++   1.3677061347086705, 3.868307006775961, 0.5323834547999071
++};
++const double R40_LOGIT_BETA[6] = {
++   -0.1198341751978194, 0.08772217614652576, -0.07282954763584916,
++   0.09476025180342032, -0.012410223081599022, -0.19156193681189906
++};
++const double R40_LOGIT_THR_M4_F06 = 0.137032275577505; // IS 72nd pct (~0.137032, F06_IS_LOGIT_TOP75)
++const double R40_LOGIT_THR_M5_F12 = 0.123138764183367; // IS 52nd pct (~0.123139, F12_IS_LOGIT_TOP55)
++const double R40_LOGIT_THR_M6_F17 = 0.11028114236580203; // IS 32nd pct (~0.110281, F17_IS_LOGIT_TOP35)
++
++int    r40_file           = INVALID_HANDLE;
++string r40_path           = "";
++long   r40_rows           = 0;
++long   r40_accepted       = 0;
++long   r40_rejected       = 0;
++long   r40_blocked        = 0;
++long   r40_skipped_m0     = 0;
++long   r40_fallback_count = 0;
++
++struct R40Snapshot
++{
++   bool     bullish;
++   datetime decision_time;
++   double   bid;
++   double   ask;
++   bool     valid_tick_quote;
++   double   pre_px;
++   int      pre_px_src;
++   bool     used_price_fallback;
++   bool     valid_pre_px;
++
++   double   primary_atr;
++   bool     valid_primary_atr;
++   double   raw_d;
++   bool     valid_raw_d;
++   double   d_bps;
++   double   log_dbps;
++   bool     valid_d;
++
++   double   m1_close;
++   double   m1_ema200;
++   double   m1_atr4;
++   double   m1_ema_dist_atr;
++   double   m1_ema_dist_dir;
++   bool     valid_m1_ema;
++
++   double   m15_rsi;
++   double   m15_rsi_dir;
++   double   m15_rsi_signed;
++   bool     valid_m15_rsi;
++
++   double   m30_rsi;
++   double   m30_rsi_dir;
++   bool     valid_m30_rsi;
++
++   double   m30_cci;
++   double   m30_cci_signed;
++   bool     valid_m30_cci;
++
++   double   m15_close;
++   double   m15_bb_upper;
++   double   m15_bb_lower;
++   double   m15_bb_pos;
++   double   m15_bb_pos_signed;
++   bool     valid_m15_bb;
++
++   double   h1_di_plus;
++   double   h1_di_minus;
++   double   h1_di_aligned;
++   bool     valid_h1_di;
++
++   int      di_against_count;
++   int      di_valid_tfs;
++   int      trend_against_count;
++   int      trend_valid_tfs;
++
++   double   ta_cdf_dbps;
++   double   ta_cdf_h1di;
++   double   ta_cdf_m1ema;
++   double   ta_cdf_m15rsi;
++   double   trendalign_score_exact;
++   double   trendalign_score_21pt;
++   double   trendalign_score;
++   bool     valid_trendalign;
++
++   double   logit_eta;
++   double   logit_p;
++   bool     valid_logit;
++
++   int      hybrid_bad_flags;
++   int      hybrid_flag_bits;
++   bool     valid_hybrid;
++
++   bool     pass_mode[11];
++
++   void Reset()
++   {
++      bullish = false;
++      decision_time = 0;
++      bid = 0.0;
++      ask = 0.0;
++      valid_tick_quote = false;
++      pre_px = 0.0;
++      pre_px_src = R40_PX_NONE;
++      used_price_fallback = false;
++      valid_pre_px = false;
++
++      primary_atr = 0.0;
++      valid_primary_atr = false;
++      raw_d = 0.0;
++      valid_raw_d = false;
++      d_bps = 0.0;
++      log_dbps = 0.0;
++      valid_d = false;
++
++      m1_close = 0.0;
++      m1_ema200 = 0.0;
++      m1_atr4 = 0.0;
++      m1_ema_dist_atr = 0.0;
++      m1_ema_dist_dir = 0.0;
++      valid_m1_ema = false;
++
++      m15_rsi = 0.0;
++      m15_rsi_dir = 0.0;
++      m15_rsi_signed = 0.0;
++      valid_m15_rsi = false;
++
++      m30_rsi = 0.0;
++      m30_rsi_dir = 0.0;
++      valid_m30_rsi = false;
++
++      m30_cci = 0.0;
++      m30_cci_signed = 0.0;
++      valid_m30_cci = false;
++
++      m15_close = 0.0;
++      m15_bb_upper = 0.0;
++      m15_bb_lower = 0.0;
++      m15_bb_pos = 0.0;
++      m15_bb_pos_signed = 0.0;
++      valid_m15_bb = false;
++
++      h1_di_plus = 0.0;
++      h1_di_minus = 0.0;
++      h1_di_aligned = 0.0;
++      valid_h1_di = false;
++
++      di_against_count = 0;
++      di_valid_tfs = 0;
++      trend_against_count = 0;
++      trend_valid_tfs = 0;
++
++      ta_cdf_dbps = 0.0;
++      ta_cdf_h1di = 0.0;
++      ta_cdf_m1ema = 0.0;
++      ta_cdf_m15rsi = 0.0;
++      trendalign_score_exact = 0.0;
++      trendalign_score_21pt = 0.0;
++      trendalign_score = 0.0;
++      valid_trendalign = false;
++
++      logit_eta = 0.0;
++      logit_p = 1.0;
++      valid_logit = false;
++
++      hybrid_bad_flags = 0;
++      hybrid_flag_bits = 0;
++      valid_hybrid = false;
++
++      for(int k = 0; k < 11; k++) pass_mode[k] = false;
++   }
++};
++
++bool R40ShouldCompute()
++{
++   if((int)inp_r40_mode != 0) return true;
++   if(inp_r40_log_csv)        return true;
++   return !inp_r40_skip_m0_nolog;
++}
++
++string R40ModeName(const int mode)
++{
++   switch(mode)
++   {
++      case 0:  return "M0_BASELINE";
++      case 1:  return "M1_F02_DBPS_4_20";
++      case 2:  return "M2_TRENDALIGN_M2";
++      case 3:  return "M3_TRENDALIGN_M3";
++      case 4:  return "M4_LOGIT_F06";
++      case 5:  return "M5_LOGIT_F12";
++      case 6:  return "M6_LOGIT_F17";
++      case 7:  return "M7_HYBRID_F08";
++      case 8:  return "M8_HYBRID_F18";
++      case 9:  return "M9_PRE_H1_DI";
++      case 10: return "M10_RSI_M15_M30_DBPS_6_15";
++      default: return "M_UNKNOWN";
++   }
++}
++
++string R40CdfMethodName()
++{
++   return (inp_r40_ta_cdf_method == R40_TA_CDF_EXACT_EMPIRICAL) ? "EXACT_EMPIRICAL" : "21PT_INTERP";
++}
++
++string R40PxSrcName(const int src)
++{
++   switch(src)
++   {
++      case R40_PX_TICK_ASK:           return "TICK_ASK";
++      case R40_PX_TICK_BID:           return "TICK_BID";
++      case R40_PX_BAR_CLOSE_FALLBACK: return "BAR_CLOSE_FALLBACK";
++      default:                        return "NONE";
++   }
++}
++
++string R40Fmt(const bool ok, const double v, const int digits)
++{
++   if(!ok || !MathIsValidNumber(v)) return "";
++   return DoubleToString(v, digits);
++}
++
++// Exact binary search matching numpy.searchsorted(ref, v, side='left')
++int R40LowerBound(const double &ref[], const double v)
++{
++   int lo = 0;
++   int hi = ArraySize(ref);
++   while(lo < hi)
++   {
++      int mid = (lo + hi) >> 1;
++      if(ref[mid] < v) lo = mid + 1;
++      else             hi = mid;
++   }
++   return lo;
++}
++
++// Exact empirical CDF matching Agent 1 scripts/12_locked_thresholds.py:
++// searchsorted(sort(train_col), v, side='left') / len(train_col)
++double R40CdfExact(const double &ref[], const int total, const double v)
++{
++   if(total <= 0 || !MathIsValidNumber(v)) return 0.0;
++   return (double)R40LowerBound(ref, v) / (double)total;
++}
++
++// Optional 21-point piecewise-linear interpolation matching np.interp(x, bp, R40_TA_CDF, left=0.0, right=1.0)
++double R40InterpCDF21(const double x, const double &bp[])
++{
++   if(!MathIsValidNumber(x)) return 0.0;
++   if(x <= bp[0])  return 0.0;
++   if(x >= bp[20]) return 1.0;
++   for(int i = 0; i < 20; i++)
++   {
++      double x0 = bp[i];
++      double x1 = bp[i + 1];
++      if(x <= x1)
++      {
++         double span = x1 - x0;
++         if(span <= 1e-15) return R40_TA_CDF[i + 1];
++         double t = (x - x0) / span;
++         return R40_TA_CDF[i] + t * (R40_TA_CDF[i + 1] - R40_TA_CDF[i]);
++      }
++   }
++   return 1.0;
++}
++
++// Strictly closed shift=1 close price with bar-boundary timestamp guard (zero look-ahead)
++bool R40ReadClosedClose(const ENUM_TIMEFRAMES tf, const datetime now, double &out_close)
++{
++   out_close = 0.0;
++   int sec = PeriodSeconds(tf);
++   if(sec <= 0) return false;
++   datetime stamp   = iTime(_Symbol, tf, 1);
++   datetime current = iTime(_Symbol, tf, 0);
++   if(stamp <= 0 || current < stamp + sec || current > now || now >= current + sec)
++      return false;
++   double c = iClose(_Symbol, tf, 1);
++   if(!MathIsValidNumber(c) || c <= 0.0 || iTime(_Symbol, tf, 1) != stamp)
++      return false;
++   out_close = c;
++   return true;
++}
++
++bool R40PassMode(const R40Snapshot &x, const int mode)
++{
++   switch(mode)
++   {
++      case 0:
++         return true;
++      case 1:
++         return (x.valid_d && x.d_bps >= 4.0 && x.d_bps <= 20.0);
++      case 2:
++         return (x.valid_trendalign && x.trendalign_score >= inp_r40_ta_thr_m2);
++      case 3:
++         return (x.valid_trendalign && x.trendalign_score >= inp_r40_ta_thr_m3);
++      case 4:
++         return (x.valid_logit && x.logit_p <= R40_LOGIT_THR_M4_F06);
++      case 5:
++         return (x.valid_logit && x.logit_p <= R40_LOGIT_THR_M5_F12);
++      case 6:
++         return (x.valid_logit && x.logit_p <= R40_LOGIT_THR_M6_F17);
++      case 7:
++         return (x.valid_hybrid && x.d_bps >= 4.2 && x.d_bps <= 20.0 && x.hybrid_bad_flags <= 3);
++      case 8:
++         return (x.valid_hybrid && x.d_bps >= 4.5 && x.d_bps <= 20.0 && x.hybrid_bad_flags <= 1);
++      case 9:
++         return (x.valid_h1_di && x.h1_di_aligned >= inp_r40_m9_h1_di_min);
++      case 10:
++      {
++         if(!x.valid_d || !x.valid_m15_rsi || !x.valid_m30_rsi) return false;
++         if(x.d_bps < inp_r40_m10_dbps_min || x.d_bps > inp_r40_m10_dbps_max) return false;
++         if(x.bullish) return (x.m15_rsi > inp_r40_m10_rsi_mid && x.m30_rsi > inp_r40_m10_rsi_mid);
++         return (x.m15_rsi < inp_r40_m10_rsi_mid && x.m30_rsi < inp_r40_m10_rsi_mid);
++      }
++      default:
++         return false;
++   }
++}
++
++string R40InvalidDReason(const R40Snapshot &x)
++{
++   if(!x.valid_primary_atr) return "INVALID_PRIMARY_ATR";
++   if(!x.valid_raw_d)       return "INVALID_RAW_D";
++   if(!x.valid_pre_px)      return "INVALID_PREORDER_QUOTE";
++   return "INVALID_D_BPS";
++}
++
++string R40RejectReason(const R40Snapshot &x, const int mode)
++{
++   if(R40PassMode(x, mode)) return "ACCEPTED";
++   switch(mode)
++   {
++      case 1:
++         if(!x.valid_d) return R40InvalidDReason(x);
++         return (x.d_bps < 4.0) ? "DBPS_BELOW_4.0" : "DBPS_ABOVE_20.0";
++      case 2:
++      case 3:
++         if(!x.valid_d)       return R40InvalidDReason(x);
++         if(!x.valid_h1_di)   return "INVALID_H1_DI";
++         if(!x.valid_m1_ema)  return "INVALID_M1_EMA200DIST";
++         if(!x.valid_m15_rsi) return "INVALID_M15_RSI";
++         return (mode == 2) ? "TRENDALIGN_BELOW_M2_THR" : "TRENDALIGN_BELOW_M3_THR";
++      case 4:
++      case 5:
++      case 6:
++         if(!x.valid_d)         return R40InvalidDReason(x);
++         if(!x.valid_m15_rsi)   return "INVALID_M15_RSI";
++         if(!x.valid_m30_cci)   return "INVALID_M30_CCI";
++         if(!x.valid_m15_bb)    return "INVALID_M15_BB";
++         if(!x.valid_m1_ema)    return "INVALID_M1_EMA200DIST";
++         if(x.di_valid_tfs < 6) return "INVALID_DI_AGAINST_COUNT";
++         if(mode == 4) return "LOGIT_P_ABOVE_F06";
++         if(mode == 5) return "LOGIT_P_ABOVE_F12";
++         return "LOGIT_P_ABOVE_F17";
++      case 7:
++      case 8:
++      {
++         if(!x.valid_d)          return R40InvalidDReason(x);
++         if(!x.valid_m15_rsi)    return "INVALID_M15_RSI";
++         if(!x.valid_m30_cci)    return "INVALID_M30_CCI";
++         if(!x.valid_m15_bb)     return "INVALID_M15_BB";
++         if(x.di_valid_tfs < 6)  return "INVALID_DI_AGAINST_COUNT";
++         if(x.trend_valid_tfs<6) return "INVALID_TREND_AGAINST_COUNT";
++         double lo = (mode == 7) ? 4.2 : 4.5;
++         if(x.d_bps < lo)   return (mode == 7) ? "HYBRID_DBPS_BELOW_4.2" : "HYBRID_DBPS_BELOW_4.5";
++         if(x.d_bps > 20.0) return "HYBRID_DBPS_ABOVE_20.0";
++         return (mode == 7) ? "HYBRID_BADFLAGS_ABOVE_3" : "HYBRID_BADFLAGS_ABOVE_1";
++      }
++      case 9:
++         if(!x.valid_h1_di) return "INVALID_H1_DI";
++         return "H1_DI_BELOW_MIN";
++      case 10:
++         if(!x.valid_d)       return R40InvalidDReason(x);
++         if(!x.valid_m15_rsi) return "INVALID_M15_RSI";
++         if(!x.valid_m30_rsi) return "INVALID_M30_RSI";
++         if(x.d_bps < inp_r40_m10_dbps_min) return "M10_DBPS_BELOW_MIN";
++         if(x.d_bps > inp_r40_m10_dbps_max) return "M10_DBPS_ABOVE_MAX";
++         return "M10_RSI_NOT_ALIGNED";
++      default:
++         return "UNKNOWN_MODE";
++   }
++}
++
++void R40Capture(const bool bullish, const MqlRates &bar, R40Snapshot &x)
++{
++   x.Reset();
++   x.bullish = bullish;
++   datetime now = TimeCurrent();
++   x.decision_time = now;
++   double sgn = bullish ? 1.0 : -1.0;
++
++   // 1. Validate primary ATR (g_ref_step_atr), RawD (ReferenceStepDistance), and pre-order Ask/Bid
++   x.primary_atr       = g_ref_step_atr;
++   x.valid_primary_atr = (ReferenceValid(g_ref_step_atr) && MathIsValidNumber(g_ref_step_atr) && g_ref_step_atr > 0.0);
++   x.raw_d             = ReferenceStepDistance();
++   x.valid_raw_d       = (x.valid_primary_atr && ReferenceValid(x.raw_d) && MathIsValidNumber(x.raw_d) && x.raw_d > 0.0);
++
++   MqlTick tk;
++   if(SymbolInfoTick(_Symbol, tk))
++   {
++      x.bid = tk.bid;
++      x.ask = tk.ask;
++      if(bullish && tk.ask > 0.0 && MathIsValidNumber(tk.ask))
++      {
++         x.pre_px = tk.ask;
++         x.pre_px_src = R40_PX_TICK_ASK;
++         x.valid_tick_quote = true;
++         x.valid_pre_px = true;
++      }
++      else if(!bullish && tk.bid > 0.0 && MathIsValidNumber(tk.bid))
++      {
++         x.pre_px = tk.bid;
++         x.pre_px_src = R40_PX_TICK_BID;
++         x.valid_tick_quote = true;
++         x.valid_pre_px = true;
++      }
++   }
++   // Never silently substitute bar.close: only allow when explicitly enabled, and always log loudly
++   if(!x.valid_pre_px && inp_r40_allow_bar_close_fallback && bar.close > 0.0 && MathIsValidNumber(bar.close))
++   {
++      x.pre_px = bar.close;
++      x.pre_px_src = R40_PX_BAR_CLOSE_FALLBACK;
++      x.used_price_fallback = true;
++      x.valid_pre_px = true;
++      r40_fallback_count++;
++      Print("R40_PRICE_FALLBACK_USED|Bar=", TimeToString(bar.time, TIME_DATE|TIME_SECONDS),
++            "|Side=", (bullish ? "BUY" : "SELL"),
++            "|Bid=", DoubleToString(x.bid, _Digits),
++            "|Ask=", DoubleToString(x.ask, _Digits),
++            "|BarClose=", DoubleToString(bar.close, _Digits));
++   }
++
++   if(x.valid_raw_d && x.valid_pre_px && x.pre_px > 0.0)
++   {
++      x.d_bps = 10000.0 * x.raw_d / x.pre_px;
++      if(MathIsValidNumber(x.d_bps) && x.d_bps > 0.0)
++      {
++         x.log_dbps = MathLog(MathMax(x.d_bps, 0.5));
++         x.valid_d = MathIsValidNumber(x.log_dbps);
++      }
++   }
++
++   // 2. M1_EMA200DistATR = (Close_M1[1] - EMA200_M1[1]) / ATR4_M1[1]
++   bool ok_m1_c    = R40ReadClosedClose(g_tf[TF_IDX_MAIN].timeframe, now, x.m1_close);
++   bool ok_m1_e200 = R33Read(g_tf[TF_IDX_MAIN].handle_ema_200, 0, g_tf[TF_IDX_MAIN].timeframe, 200, now, x.m1_ema200);
++   bool ok_m1_atr  = R33Read(g_tf[TF_IDX_MAIN].handle_atr, 0, g_tf[TF_IDX_MAIN].timeframe, inp_atr_period, now, x.m1_atr4);
++   if(ok_m1_c && ok_m1_e200 && ok_m1_atr && x.m1_atr4 > 0.0)
++   {
++      x.m1_ema_dist_atr = (x.m1_close - x.m1_ema200) / x.m1_atr4;
++      x.m1_ema_dist_dir = sgn * x.m1_ema_dist_atr;
++      x.valid_m1_ema    = MathIsValidNumber(x.m1_ema_dist_atr);
++   }
++
++   // 3. M15 RSI(14) & M30 RSI(14) & M30 CCI(14)
++   if(R33Read(g_tf[TF_IDX_M15].handle_rsi, 0, g_tf[TF_IDX_M15].timeframe, inp_rsi_period, now, x.m15_rsi))
++   {
++      x.m15_rsi_dir    = bullish ? x.m15_rsi : (100.0 - x.m15_rsi);
++      x.m15_rsi_signed = sgn * (x.m15_rsi - 50.0);
++      x.valid_m15_rsi  = MathIsValidNumber(x.m15_rsi);
++   }
++   if(R33Read(g_tf[TF_IDX_M30].handle_rsi, 0, g_tf[TF_IDX_M30].timeframe, inp_rsi_period, now, x.m30_rsi))
++   {
++      x.m30_rsi_dir   = bullish ? x.m30_rsi : (100.0 - x.m30_rsi);
++      x.valid_m30_rsi = MathIsValidNumber(x.m30_rsi);
++   }
++   if(R33Read(g_tf[TF_IDX_M30].handle_cci, 0, g_tf[TF_IDX_M30].timeframe, inp_cci_period, now, x.m30_cci))
++   {
++      x.m30_cci_signed = sgn * x.m30_cci;
++      x.valid_m30_cci  = MathIsValidNumber(x.m30_cci);
++   }
++
++   // 4. M15 Bollinger Band Position = (Close_M15[1] - BBLower[1]) / (BBUpper[1] - BBLower[1])
++   bool ok_m15_c = R40ReadClosedClose(g_tf[TF_IDX_M15].timeframe, now, x.m15_close);
++   bool ok_m15_u = R33Read(g_tf[TF_IDX_M15].handle_bb, 1, g_tf[TF_IDX_M15].timeframe, 20, now, x.m15_bb_upper);
++   bool ok_m15_l = R33Read(g_tf[TF_IDX_M15].handle_bb, 2, g_tf[TF_IDX_M15].timeframe, 20, now, x.m15_bb_lower);
++   if(ok_m15_c && ok_m15_u && ok_m15_l)
++   {
++      double bb_w = x.m15_bb_upper - x.m15_bb_lower;
++      if(bb_w > 1e-12)
++      {
++         x.m15_bb_pos        = (x.m15_close - x.m15_bb_lower) / bb_w;
++         x.m15_bb_pos_signed = sgn * (x.m15_bb_pos - 0.5);
++         x.valid_m15_bb      = MathIsValidNumber(x.m15_bb_pos);
++      }
++   }
++
++   // 5. All 6 TFs (M1, M5, M15, M30, H1, H4): H1_DI_Aligned, DI_AgainstCount, TrendAgainstCount
++   for(int t = 0; t < 6; t++)
++   {
++      double dip = 0.0, dim = 0.0;
++      bool ok_dip = R33Read(g_tf[t].handle_adx, 1, g_tf[t].timeframe, inp_adx_period, now, dip);
++      bool ok_dim = R33Read(g_tf[t].handle_adx, 2, g_tf[t].timeframe, inp_adx_period, now, dim);
++      if(ok_dip && ok_dim)
++      {
++         x.di_valid_tfs++;
++         if((bullish && dip < dim) || (!bullish && dim < dip))
++            x.di_against_count++;
++         if(t == TF_IDX_H1)
++         {
++            x.h1_di_plus    = dip;
++            x.h1_di_minus   = dim;
++            x.h1_di_aligned = bullish ? (dip - dim) : (dim - dip);
++            x.valid_h1_di   = MathIsValidNumber(x.h1_di_aligned);
++         }
++      }
++
++      double e20 = 0.0, e50 = 0.0, e100 = 0.0, e200 = 0.0;
++      bool ok_e20  = R33Read(g_tf[t].handle_ema_20,  0, g_tf[t].timeframe, 20,  now, e20);
++      bool ok_e50  = R33Read(g_tf[t].handle_ema_50,  0, g_tf[t].timeframe, 50,  now, e50);
++      bool ok_e100 = R33Read(g_tf[t].handle_ema_100, 0, g_tf[t].timeframe, 100, now, e100);
++      bool ok_e200 = R33Read(g_tf[t].handle_ema_200, 0, g_tf[t].timeframe, 200, now, e200);
++      if(ok_e20 && ok_e50 && ok_e100 && ok_e200)
++      {
++         x.trend_valid_tfs++;
++         string ord = GetEMAOrder(e20, e50, e100, e200);
++         if((bullish && ord == "E200>E100>E50>E20") || (!bullish && ord == "E20>E50>E100>E200"))
++            x.trend_against_count++;
++      }
++   }
++
++   // 6. Score A: Agent 1 TRENDALIGN (Modes 2 & 3) — Exact Empirical CDF default + 21-pt optional
++   if(x.valid_d && x.valid_h1_di && x.valid_m1_ema && x.valid_m15_rsi)
++   {
++      double ex0 = R40CdfExact(R40_REF_DBPS,   R40_REF_DBPS_TOTAL,   x.d_bps);
++      double ex1 = R40CdfExact(R40_REF_H1DI,   R40_REF_H1DI_TOTAL,   x.h1_di_aligned);
++      double ex2 = R40CdfExact(R40_REF_M1E200, R40_REF_M1E200_TOTAL, x.m1_ema_dist_dir);
++      double ex3 = R40CdfExact(R40_REF_M15RSI, R40_REF_M15RSI_TOTAL, x.m15_rsi_dir);
++      x.trendalign_score_exact = ex0 + ex1 + ex2 + ex3;
++
++      double t0 = R40InterpCDF21(x.d_bps,           R40_TA_DBPS);
++      double t1 = R40InterpCDF21(x.h1_di_aligned,   R40_TA_H1DI);
++      double t2 = R40InterpCDF21(x.m1_ema_dist_dir, R40_TA_M1EMA);
++      double t3 = R40InterpCDF21(x.m15_rsi_dir,     R40_TA_M15RSI);
++      x.trendalign_score_21pt = t0 + t1 + t2 + t3;
++
++      if(inp_r40_ta_cdf_method == R40_TA_CDF_EXACT_EMPIRICAL)
++      {
++         x.ta_cdf_dbps      = ex0;
++         x.ta_cdf_h1di      = ex1;
++         x.ta_cdf_m1ema     = ex2;
++         x.ta_cdf_m15rsi    = ex3;
++         x.trendalign_score = x.trendalign_score_exact;
++      }
++      else
++      {
++         x.ta_cdf_dbps      = t0;
++         x.ta_cdf_h1di      = t1;
++         x.ta_cdf_m1ema     = t2;
++         x.ta_cdf_m15rsi    = t3;
++         x.trendalign_score = x.trendalign_score_21pt;
++      }
++      x.valid_trendalign = MathIsValidNumber(x.trendalign_score);
++   }
++
++   // 7. Score B: Agent 2 IS-Frozen Logistic Risk Model (Modes 4, 5, 6) — strict fail-closed
++   if(x.valid_d && x.valid_m15_rsi && x.valid_m30_cci && x.valid_m15_bb && x.valid_m1_ema && x.di_valid_tfs == 6)
++   {
++      double feats[6];
++      feats[0] = x.m15_rsi_signed;
++      feats[1] = x.m30_cci_signed;
++      feats[2] = x.m15_bb_pos_signed;
++      feats[3] = (double)x.di_against_count;
++      feats[4] = x.m1_ema_dist_dir;
++      feats[5] = x.log_dbps;
++      double eta = R40_LOGIT_CONST;
++      for(int j = 0; j < 6; j++)
++      {
++         double z = (feats[j] - R40_LOGIT_MU[j]) / R40_LOGIT_SD[j];
++         if(z < -5.0) z = -5.0;
++         if(z >  5.0) z =  5.0;
++         eta += R40_LOGIT_BETA[j] * z;
++      }
++      x.logit_eta = eta;
++      double ec = MathMax(-50.0, MathMin(50.0, eta));
++      x.logit_p = 1.0 / (1.0 + MathExp(-ec));
++      x.valid_logit = MathIsValidNumber(x.logit_p);
++   }
++
++   // 8. Score C: Agent 2 Hybrid BadFlags (Modes 7 & 8) — strict fail-closed
++   if(x.valid_d && x.valid_m15_rsi && x.valid_m30_cci && x.valid_m15_bb && x.di_valid_tfs == 6 && x.trend_valid_tfs == 6)
++   {
++      int f0 = (x.m15_rsi_signed    < -15.0) ? 1 : 0;
++      int f1 = (x.m30_cci_signed    < -120.0)? 1 : 0;
++      int f2 = (x.m15_bb_pos_signed < -0.38) ? 1 : 0;
++      int f3 = (x.di_against_count    >= 5)  ? 1 : 0;
++      int f4 = (x.trend_against_count >= 4)  ? 1 : 0;
++      x.hybrid_bad_flags = f0 + f1 + f2 + f3 + f4;
++      x.hybrid_flag_bits = (f0 << 4) | (f1 << 3) | (f2 << 2) | (f3 << 1) | f4;
++      x.valid_hybrid = true;
++   }
++
++   // 9. Pre-compute Pass/Fail for ALL 11 modes
++   for(int m = 0; m < 11; m++)
++      x.pass_mode[m] = R40PassMode(x, m);
++}
++
++string R40FlagsMaskStr(const bool valid, const int bits)
++{
++   if(!valid) return "";
++   string s = "";
++   s += ((bits & 16) != 0) ? "1" : "0";
++   s += ((bits & 8)  != 0) ? "1" : "0";
++   s += ((bits & 4)  != 0) ? "1" : "0";
++   s += ((bits & 2)  != 0) ? "1" : "0";
++   s += ((bits & 1)  != 0) ? "1" : "0";
++   return s;
++}
++
++bool R40Start()
++{
++   r40_file = INVALID_HANDLE;
++   r40_path = "";
++   r40_rows = 0;
++   r40_accepted = 0;
++   r40_rejected = 0;
++   r40_blocked  = 0;
++   r40_skipped_m0 = 0;
++   r40_fallback_count = 0;
++
++   if(g_tf[TF_IDX_M15].handle_bb == INVALID_HANDLE)
++      Print("R40_WARNING|M15 handle_bb is INVALID_HANDLE; Modes 4/5/6/7/8 will fail-closed");
++
++   if(!inp_r40_log_csv)
++   {
++      Print("R40_START|ver=",R40_VERSION,"|mode=",(int)inp_r40_mode,"|name=",R40ModeName((int)inp_r40_mode),
++            "|ta_cdf=",R40CdfMethodName(),"|ta_m2=",DoubleToString(inp_r40_ta_thr_m2,10),
++            "|ta_m3=",DoubleToString(inp_r40_ta_thr_m3,10),"|m9_h1di=",DoubleToString(inp_r40_m9_h1_di_min,8),
++            "|fallback=",inp_r40_allow_bar_close_fallback,"|csv=DISABLED|compute=",
++            (R40ShouldCompute() ? "ENABLED" : "SKIPPED_M0_FAST"));
++      return true;
++   }
++
++   string stamp = TimeToString(TimeLocal(), TIME_DATE|TIME_SECONDS);
++   StringReplace(stamp, ".", "");
++   StringReplace(stamp, ":", "");
++   StringReplace(stamp, " ", "_");
++   r40_path = "FAM_R40_Fix1_" + _Symbol + "_M" + IntegerToString((int)inp_r40_mode) + "_" + stamp + "_" + IntegerToString((long)GetMicrosecondCount()) + ".csv";
++   r40_file = FileOpen(r40_path, FILE_WRITE|FILE_TXT|FILE_ANSI|FILE_COMMON, 0, CP_UTF8);
++   if(r40_file == INVALID_HANDLE)
++   {
++      Print("R40_CSV_OPEN_FAILED|path=",r40_path,"|err=",GetLastError());
++      return false;
++   }
++
++   string hdr = "";
++   hdr += "SignalBar,DecisionTime,Side,SetupID,ActiveMode,ActiveModeName,TA_CDF_Method,ActiveFilterPassed,Outcome,RejectReason,TradeOpened,";
++   hdr += "Bid,Ask,ValidTickQuote,PreOrderPrice,PreOrderPriceSource,UsedPriceFallback,ValidPrePx,";
++   hdr += "PrimaryATR,ValidPrimaryATR,RawD,ValidRawD,D_bps,LogDbps,ValidD,";
++   hdr += "M1_Close,M1_EMA200,M1_ATR4,M1_EMA200DistATR,M1_EMA200Dist_Dir,ValidM1EMA,";
++   hdr += "M15_RSI,M15_RSI_Dir,M15_RSI_Signed,ValidM15RSI,";
++   hdr += "M30_RSI,M30_RSI_Dir,ValidM30RSI,";
++   hdr += "M30_CCI,M30_CCI_Signed,ValidM30CCI,";
++   hdr += "M15_Close,M15_BBUpper,M15_BBLower,M15_BBPos,M15_BBPos_Signed,ValidM15BB,";
++   hdr += "H1_DIPlus,H1_DIMinus,H1_DI_Aligned,ValidH1DI,";
++   hdr += "DI_AgainstCount,DI_ValidTFs,TrendAgainstCount,Trend_ValidTFs,";
++   hdr += "TA_CDF_Dbps,TA_CDF_H1DI,TA_CDF_M1EMA,TA_CDF_M15RSI,TRENDALIGN_Score_Exact,TRENDALIGN_Score_21pt,TRENDALIGN_Score,ValidTRENDALIGN,";
++   hdr += "Logit_Eta,Logit_P_Step4Plus,ValidLogit,";
++   hdr += "Hybrid_BadFlags,Hybrid_FlagsMask,ValidHybrid,";
++   hdr += "PassM0,PassM1,PassM2,PassM3,PassM4,PassM5,PassM6,PassM7,PassM8,PassM9,PassM10\r\n";
++   FileWriteString(r40_file, hdr);
++   Print("R40_START|ver=",R40_VERSION,"|mode=",(int)inp_r40_mode,"|name=",R40ModeName((int)inp_r40_mode),
++         "|ta_cdf=",R40CdfMethodName(),"|ta_m2=",DoubleToString(inp_r40_ta_thr_m2,10),
++         "|ta_m3=",DoubleToString(inp_r40_ta_thr_m3,10),"|m9_h1di=",DoubleToString(inp_r40_m9_h1_di_min,8),
++         "|fallback=",inp_r40_allow_bar_close_fallback,"|file=",r40_path);
++   return true;
++}
++
++void R40Log(const R40Snapshot &x, const bool captured, const datetime bar_time, const string outcome, const string reason, const bool opened, const int setup_id)
++{
++   if(!captured)
++   {
++      r40_skipped_m0++;
++      return;
++   }
++   if(outcome == "FILTER_REJECT") r40_rejected++;
++   else if(outcome == "OPEN_RETURN_TRUE") r40_accepted++;
++   else r40_blocked++;
++
++   if(r40_file == INVALID_HANDLE) return;
++   int mode = (int)inp_r40_mode;
++   bool active_pass = (mode >= 0 && mode <= 10) ? x.pass_mode[mode] : false;
++
++   string line =
++      TimeToString(bar_time, TIME_DATE|TIME_SECONDS) + "," +
++      TimeToString(x.decision_time, TIME_DATE|TIME_SECONDS) + "," +
++      (x.bullish ? "BUY" : "SELL") + "," +
++      (setup_id > 0 ? IntegerToString(setup_id) : "") + "," +
++      IntegerToString(mode) + "," +
++      R40ModeName(mode) + "," +
++      R40CdfMethodName() + "," +
++      (active_pass ? "true" : "false") + "," +
++      outcome + "," +
++      reason + "," +
++      (opened ? "true" : "false") + "," +
++      R40Fmt(x.bid > 0.0, x.bid, _Digits) + "," +
++      R40Fmt(x.ask > 0.0, x.ask, _Digits) + "," +
++      (x.valid_tick_quote ? "true" : "false") + "," +
++      R40Fmt(x.valid_pre_px, x.pre_px, _Digits) + "," +
++      R40PxSrcName(x.pre_px_src) + "," +
++      (x.used_price_fallback ? "true" : "false") + "," +
++      (x.valid_pre_px ? "true" : "false") + "," +
++      R40Fmt(x.valid_primary_atr, x.primary_atr, 10) + "," +
++      (x.valid_primary_atr ? "true" : "false") + "," +
++      R40Fmt(x.valid_raw_d, x.raw_d, 10) + "," +
++      (x.valid_raw_d ? "true" : "false") + "," +
++      R40Fmt(x.valid_d, x.d_bps, 8) + "," +
++      R40Fmt(x.valid_d, x.log_dbps, 8) + "," +
++      (x.valid_d ? "true" : "false") + "," +
++      R40Fmt(x.valid_m1_ema, x.m1_close, _Digits) + "," +
++      R40Fmt(x.valid_m1_ema, x.m1_ema200, _Digits + 2) + "," +
++      R40Fmt(x.valid_m1_ema, x.m1_atr4, _Digits + 4) + "," +
++      R40Fmt(x.valid_m1_ema, x.m1_ema_dist_atr, 6) + "," +
++      R40Fmt(x.valid_m1_ema, x.m1_ema_dist_dir, 6) + "," +
++      (x.valid_m1_ema ? "true" : "false") + "," +
++      R40Fmt(x.valid_m15_rsi, x.m15_rsi, 6) + "," +
++      R40Fmt(x.valid_m15_rsi, x.m15_rsi_dir, 6) + "," +
++      R40Fmt(x.valid_m15_rsi, x.m15_rsi_signed, 6) + "," +
++      (x.valid_m15_rsi ? "true" : "false") + "," +
++      R40Fmt(x.valid_m30_rsi, x.m30_rsi, 6) + "," +
++      R40Fmt(x.valid_m30_rsi, x.m30_rsi_dir, 6) + "," +
++      (x.valid_m30_rsi ? "true" : "false") + "," +
++      R40Fmt(x.valid_m30_cci, x.m30_cci, 6) + "," +
++      R40Fmt(x.valid_m30_cci, x.m30_cci_signed, 6) + "," +
++      (x.valid_m30_cci ? "true" : "false") + "," +
++      R40Fmt(x.valid_m15_bb, x.m15_close, _Digits) + "," +
++      R40Fmt(x.valid_m15_bb, x.m15_bb_upper, _Digits + 2) + "," +
++      R40Fmt(x.valid_m15_bb, x.m15_bb_lower, _Digits + 2) + "," +
++      R40Fmt(x.valid_m15_bb, x.m15_bb_pos, 6) + "," +
++      R40Fmt(x.valid_m15_bb, x.m15_bb_pos_signed, 6) + "," +
++      (x.valid_m15_bb ? "true" : "false") + "," +
++      R40Fmt(x.valid_h1_di, x.h1_di_plus, 6) + "," +
++      R40Fmt(x.valid_h1_di, x.h1_di_minus, 6) + "," +
++      R40Fmt(x.valid_h1_di, x.h1_di_aligned, 6) + "," +
++      (x.valid_h1_di ? "true" : "false") + "," +
++      IntegerToString(x.di_against_count) + "," +
++      IntegerToString(x.di_valid_tfs) + "," +
++      IntegerToString(x.trend_against_count) + "," +
++      IntegerToString(x.trend_valid_tfs) + "," +
++      R40Fmt(x.valid_trendalign, x.ta_cdf_dbps, 8) + "," +
++      R40Fmt(x.valid_trendalign, x.ta_cdf_h1di, 8) + "," +
++      R40Fmt(x.valid_trendalign, x.ta_cdf_m1ema, 8) + "," +
++      R40Fmt(x.valid_trendalign, x.ta_cdf_m15rsi, 8) + "," +
++      R40Fmt(x.valid_trendalign, x.trendalign_score_exact, 10) + "," +
++      R40Fmt(x.valid_trendalign, x.trendalign_score_21pt, 10) + "," +
++      R40Fmt(x.valid_trendalign, x.trendalign_score, 10) + "," +
++      (x.valid_trendalign ? "true" : "false") + "," +
++      R40Fmt(x.valid_logit, x.logit_eta, 8) + "," +
++      R40Fmt(x.valid_logit, x.logit_p, 10) + "," +
++      (x.valid_logit ? "true" : "false") + "," +
++      (x.valid_hybrid ? IntegerToString(x.hybrid_bad_flags) : "") + "," +
++      R40FlagsMaskStr(x.valid_hybrid, x.hybrid_flag_bits) + "," +
++      (x.valid_hybrid ? "true" : "false");
++
++   for(int m = 0; m < 11; m++)
++      line += (x.pass_mode[m] ? ",true" : ",false");
++   line += "\r\n";
++
++   if(FileWriteString(r40_file, line) > 0) r40_rows++;
++   else Print("R40_WRITE_ERROR|", GetLastError());
++}
++
++void R40End()
++{
++   if(r40_file != INVALID_HANDLE)
++   {
++      FileClose(r40_file);
++      r40_file = INVALID_HANDLE;
++   }
++   Print("R40_END|ver=",R40_VERSION,"|mode=",(int)inp_r40_mode,"|name=",R40ModeName((int)inp_r40_mode),
++         "|ta_cdf=",R40CdfMethodName(),"|rows=",r40_rows,"|accepted=",r40_accepted,
++         "|rejected=",r40_rejected,"|other_blocked=",r40_blocked,"|skipped_m0=",r40_skipped_m0,
++         "|price_fallbacks=",r40_fallback_count);
++}
++
+ void ReferenceHandleSignal(const bool bullish,const SReferencePattern &pattern,const MqlRates &bar,const datetime next_open)
+ {
+    R33Snapshot r33;
+    R33Capture(bullish,pattern,r33);
++   R40Snapshot r40;
++   bool r40_captured = R40ShouldCompute();
++   if(r40_captured) R40Capture(bullish,bar,r40);
++   else             r40.Reset();
+    R34Observe("SIGNAL_OBS",0,0,0,bullish,bar.time);
+    string source = "DIVERGENCE_TXT_" + ReferenceScaleName(pattern.scale);
+    if(inp_gann_research_export && inp_gann_enable)
+@@ -18043,12 +18915,14 @@
+    if(!(bullish ? inp_trade_long_positions : inp_trade_short_positions))
+    {
+       R33Log(r33,bar.time,"DIRECTION");
++      R40Log(r40,r40_captured,bar.time,"BLOCKED_DIRECTION","DIRECTION",false,0);
+       Print("DIVERGENCE_TXT_SIGNAL_BLOCKED|Reason=DIRECTION|Side=", bullish ? "BUY" : "SELL");
+       return;
+    }
+    if(!IsSessionActive())
+    {
+       R33Log(r33,bar.time,"SESSION_FILTER");
++      R40Log(r40,r40_captured,bar.time,"BLOCKED_SESSION","SESSION_FILTER",false,0);
+       Print("DIVERGENCE_TXT_SIGNAL_BLOCKED|Reason=SESSION_FILTER|Side=", bullish ? "BUY" : "SELL",
+             "|Hint=inp_use_session_filter");
+       return;
+@@ -18057,6 +18931,7 @@
+    if(!ReferenceCanOpenNewSetup(bullish, gate_reason))
+    {
+       R33Log(r33,bar.time,"GATE_"+gate_reason);
++      R40Log(r40,r40_captured,bar.time,"BLOCKED_GATE","GATE_"+gate_reason,false,0);
+       Print("DIVERGENCE_TXT_SIGNAL_BLOCKED|Reason=", gate_reason, "|Side=", bullish ? "BUY" : "SELL",
+             gate_reason == "NETTING_ACCOUNT" ? "|Hint=HEDGING_ACCOUNT_REQUIRED" : "");
+       return;
+@@ -18064,6 +18939,14 @@
+    if(!R33Pass(r33,inp_r33_mode))
+    {
+       R33Log(r33,bar.time,"FILTER_REJECT");
++      R40Log(r40,r40_captured,bar.time,"BLOCKED_R33_FILTER","R33_FILTER_REJECT",false,0);
++      return;
++   }
++   if((int)inp_r40_mode != 0 && !R40PassMode(r40,(int)inp_r40_mode))
++   {
++      string r40_reason = R40RejectReason(r40,(int)inp_r40_mode);
++      R33Log(r33,bar.time,"R40_REJECT_"+r40_reason);
++      R40Log(r40,r40_captured,bar.time,"FILTER_REJECT",r40_reason,false,0);
+       return;
+    }
+    // Publish only the selected geometry to passive exports and Stop-Signal PNG snapshots.
+@@ -18092,8 +18975,11 @@
+    g_live_div_geometry_ready = true;
+    // Immediate entry FIRST (zero delay before chart object creation); render
+    // the BUY/SELL chart label only after the market order is submitted.
++   int r40_pre_next_id = g_next_setup_id;
+    bool opened = OpenReferenceTrade(bullish, bar, source);
++   int r40_real_setup_id = (g_next_setup_id > r40_pre_next_id) ? r40_pre_next_id : 0;
+    R33Log(r33,bar.time,opened ? "OPEN_RETURN_TRUE" : "OPEN_RETURN_FALSE");
++   R40Log(r40,r40_captured,bar.time,opened ? "OPEN_RETURN_TRUE" : "OPEN_RETURN_FALSE",opened ? "ACCEPTED" : "OPEN_FAILED",opened,r40_real_setup_id);
+    if(opened && (!g_testing || g_visual) && (bullish ? inp_reference_show_bull : inp_reference_show_bear))
+    {
+       string sigName = "DIVSIG_" + (bullish ? "BUY_" : "SELL_") + TimeToString(bar.time, TIME_DATE | TIME_MINUTES | TIME_SECONDS);
+@@ -47122,10 +48008,18 @@
+ int OnInit()
+ {
+    if(!MQLInfoInteger(MQL_TESTER) || _Period!=PERIOD_M1 || inp_r33_mode<0 || inp_r33_mode>6 ||
+-      inp_mtf_minutes_1!=5 || inp_mtf_minutes_2!=15 || inp_mtf_minutes_3!=30 || inp_mtf_minutes_4!=60 ||
+-      inp_rsi_period!=14 || inp_adx_period!=14)
+-   {
+-      Print("R33 requires Strategy Tester M1, mode 0..6, TFs 5/15/30/60, RSI and ADX 14");
++      (int)inp_r40_mode<0 || (int)inp_r40_mode>10 ||
++      (int)inp_r40_ta_cdf_method<0 || (int)inp_r40_ta_cdf_method>1 ||
++      inp_r40_m10_dbps_min > inp_r40_m10_dbps_max ||
++      inp_mtf_minutes_1!=5 || inp_mtf_minutes_2!=15 || inp_mtf_minutes_3!=30 || inp_mtf_minutes_4!=60 || inp_mtf_minutes_5!=240 ||
++      inp_rsi_period!=14 || inp_adx_period!=14 || inp_cci_period!=14 || inp_atr_period!=4)
++   {
++      Print("R40 Fix1 requires Strategy Tester M1, r40_mode 0..10, ta_cdf_method 0..1, r33_mode 0..6, TFs 5/15/30/60/240, RSI=14, ADX=14, CCI=14, ATR=4");
++      return INIT_PARAMETERS_INCORRECT;
++   }
++   if(inp_r33_mode!=0 && (int)inp_r40_mode!=0)
++   {
++      Print("R40_CONFIG_ERROR|Do not stack inp_r33_mode=",inp_r33_mode," with inp_r40_mode=",(int)inp_r40_mode," (set inp_r33_mode=0)");
+       return INIT_PARAMETERS_INCORRECT;
+    }
+    g_symbol_name = _Symbol;
+@@ -47447,6 +48341,11 @@
+    if(!R33Start())
+    {
+       Print("R33 audit file creation failed ",GetLastError());
++      return INIT_FAILED;
++   }
++   if(!R40Start())
++   {
++      Print("R40 audit file creation failed ",GetLastError());
+       return INIT_FAILED;
+    }
+    return INIT_SUCCEEDED;
+@@ -47747,6 +48646,7 @@
+       r33_file=INVALID_HANDLE;
+       Print("R33_END|mode=",inp_r33_mode,"|rows=",r33_rows);
+    }
++   R40End();
+    EventKillTimer();
+    FlushPendingStopShots(true);
+    Print("=== OnDeinit START ===");
