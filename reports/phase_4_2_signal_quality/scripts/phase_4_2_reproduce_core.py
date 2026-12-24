@@ -12,7 +12,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-ROOT = Path(__file__).resolve().parents[4]
+ROOT = Path(__file__).resolve().parents[3]
 CSV = ROOT / "exports/backtest_new_20261223/csv"
 OUT = ROOT / "reports/phase_4_2_signal_quality/results"
 ATLAS = ROOT / "reports/phase_4_2_signal_quality/stop_atlas"
@@ -60,16 +60,15 @@ def main():
     f["SetupID"] = f.SetupID.astype(str)
     d = f.merge(l, on="SetupID", suffixes=("", "_label"), validate="one_to_one")
     d["Year"] = pd.to_datetime(d.SignalTime).dt.year
+    r["SignalBar"] = r.SignalBar.astype(str)
+    r["Side"] = r.Side.astype(str)
+    r["JoinKey"] = r.SignalBar + "|" + r.Side
+    d["JoinKey"] = d.SignalTime.astype(str) + "|" + d.Direction.astype(str)
     d["ReachedStep4"] = d.ReachedStep4.astype(int)
     d["ReachedStep5"] = d.ReachedStep5.astype(int)
     train = d[d.Year <= 2018].copy()
     test = d[d.Year >= 2019].copy()
 
-    r["SignalBar"] = r.SignalBar.astype(str)
-    r["Side"] = r.Side.astype(str)
-    r["JoinKey"] = r.SignalBar + "|" + r.Side
-    d["JoinKey"] = d.SignalTime + "|" + d.Direction
-    joined = d.merge(r, on="JoinKey", how="left", suffixes=("", "_r33"), validate="one_to_one")
     rows = []
     for name, flag in [("M0_BASELINE", None)] + [(f"R33_Pass{i}", f"Pass{i}") for i in range(1, 7)]:
         for period, frame in [("TRAIN_2014_2018", train), ("TEST_2019_2026", test)]:
