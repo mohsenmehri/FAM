@@ -1,0 +1,65 @@
+{
+  "generated_utc": "2026-12-25T15:38:07Z",
+  "project_status": "RESEARCH_BACKTEST_GO / LIVE_NO_GO",
+  "audit_scope": "CONTROL_ONLY_P54_T01_CONTROL (NO 3-way candidate comparison fabricated)",
+  "source_archive": "https://github.com/mohsenmehri/FAM/tree/main/New5 (commit 470d74ebd1efa0a93313993c5857963916e57af9)",
+  "official_verdict": "CONTROL_FAIL",
+  "allow_h5a_and_h4a_to_start": false,
+  "blocking_failures": [
+    {
+      "id": "BLOCK-01",
+      "severity": "CRITICAL_FAIL_CLOSED_GATE1",
+      "gate": "validator_audit_v4 Gate 1: pinned_release_not_debug_build",
+      "evidence": [
+        {
+          "line": 2,
+          "text": "LQ\t3\t17:12:49.343\tTester\tdebug version of \"FAM_P54_T01_CONTROL.ex5\" detected"
+        },
+        {
+          "line": 27,
+          "text": "CH\t2\t17:12:57.472\tCore 1\tdebug version of 'FAM_P54_T01_CONTROL.ex5', please recompile it"
+        }
+      ],
+      "impact": "validator_audit_v4 deterministically exits with code 1 (FAIL_CLOSED_BLOCKED) because is_debug_build=True. Recompiling in true Release mode (without debug symbols) and re-running P54_T01_CONTROL is MANDATORY before running H5a and H4a."
+    },
+    {
+      "id": "BLOCK-02",
+      "severity": "HIGH_PROVENANCE_GAP",
+      "gate": "Required Archive Provenance Checklist",
+      "missing_files": [
+        "has_ex5_binary",
+        "has_compile_log",
+        "has_archived_set_file",
+        "has_mt5_html_report",
+        "has_mt5_xml_report"
+      ],
+      "impact": "New5 omits FAM_P54_T01_CONTROL.ex5 (binary SHA-256 unprovable), compile log, archived .set (verified indirectly via 227/227 journal inputs), and MT5 HTML/XML report (tick-by-tick Maximal Equity Drawdown unprovable; only R34B lower bound $1,129.07 verified)."
+    }
+  ],
+  "independent_sub_verdicts": {
+    "01_Archive_CRC32_SHA256_48_Files": "PASS",
+    "02_Gate1_Environment_15_of_16_Checks": "PASS (15/16) \u2014 FAILED ONLY ON pinned_release_not_debug_build",
+    "02b_SET_227_of_227_Inputs_Parity": "PASS (227/227, 0 diffs)",
+    "03_Gate2_Nine_Metrics_Plus_Total_Net_PnL": "PASS (10/10 exact 0.00 diff vs Phase 5.1 & Journal)",
+    "04_RowByRow_7637_Signals_Labels_R35D_R34B": "PASS (0 diffs on 7,372 non-BYPASSED signals, 0 diffs on 2,152 Labels, 0 diffs on 2,152 R35D, 0.0 diff on 135,876 R34B rows; 265 BYPASSED rows upgraded from P5.1 NaN to full P5.4 causal features)",
+    "05_Gate3_45Col_6TF_DI_RSI_Gann_ZeroLookahead": "PASS (14/14 checks, 0 lookahead violations, 12,882/12,882 exact DI match vs RX_Features, 7,637/7,637 exact Gann M15 match vs GannSignal.csv)",
+    "06_FiveWay_SetupID_Bijection_And_8498_Deals": "PASS (2,152/2,152 5-way bijection, 0 orphans, 8,498 journal deals = 2 x 4,249 R35C legs)",
+    "07_Equity_Margin_Steps1to5_EOT_OPEN": "PASS_WITH_HTML_CAVEAT (Realized MaxDD=$1,080.89, R34B Obs Equity MaxDD=$1,129.07, Min Margin Level=90,518.49%, 0 margin calls/stop outs, EOT_OPEN=-$151.41 exact 3-leg match; native MT5 HTML/XML report missing)"
+  },
+  "first_divergence_vs_phase51_t01": {
+    "non_bypassed_7372_rows_first_divergence": null,
+    "all_7637_rows_first_divergence": {
+      "Row_Index_0Based": 10,
+      "SignalID": 11,
+      "SignalTime": "2014.01.09 13:27:00",
+      "GateDecision": "BYPASSED",
+      "Column": "RSI_M5_Shift1",
+      "New5_P54_Value": "61.582198",
+      "Phase51_T01_Value": "nan"
+    },
+    "labels_2152_diff_columns": {},
+    "r35d_2152_diff_columns": {},
+    "r34b_135876_equity_max_diff": 0.0,
+    "root_cause": "ZERO trading or execution divergence. The sole difference across all 7,637 SignalGate rows is the intentional Phase 5.4 logging upgrade on the 265 BYPASSED (concurrency-blocked) rows (first at SignalID=11, 2014.01.09 13:27:00), where Phase 5.1 logged NaN and Phase 5.4 logs complete causal features (RSI, Gann, ATR, 6-TF DI, WouldAllowIfSlotFree)."
+  }
+}
