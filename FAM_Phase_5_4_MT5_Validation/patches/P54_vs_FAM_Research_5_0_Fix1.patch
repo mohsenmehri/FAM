@@ -1,0 +1,293 @@
+--- FAM_Research_5_0_Fix1.mq5
++++ FAM_P54_Isolated.mq5
+@@ -1306,7 +1306,9 @@
+ {
+    P5_MODE_OFF               = 0, // OFF (100% Baseline Execution Parity)
+-   P5_MODE_RSI_M5            = 1, // B1: RSI_M5 (Allow if S <= Threshold)
++   P5_MODE_RSI_M5            = 1, // B1: T01_CONTROL RSI_M5 (Allow if RSI_M5_Slope5 <= Threshold)
+    P5_MODE_RSI_GANN_M15      = 2, // B3: RSI_GANN_M15 (Allow if Z <= Threshold)
+-   P5_MODE_RSI_GANN_NORM_ATR = 3  // B4: RSI_GANN_NORM_ATR (Allow if Z <= Threshold)
++   P5_MODE_RSI_GANN_NORM_ATR = 3, // B4: RSI_GANN_NORM_ATR (Allow if Z <= Threshold)
++   P5_MODE_H5A_DI_LE5        = 4, // Phase 5.4 H5a: T01 AND (DI_AgainstCount <= 5) [Pre-OrderSend]
++   P5_MODE_H4A_CONDGANN      = 5  // Phase 5.4 H4a: T01 AND ((RSI_M5_Slope5 <= -1.60) OR (Gann_M15_Aligned == 1)) [Pre-OrderSend]
+ };
+ enum ENUM_P5_GANN_CALC_MODE
+@@ -18134,4 +18136,12 @@
+    string   atr_reason;
+ 
++   bool     di_evaluated;
++   bool     di_valid;
++   int      di_valid_tfs;
++   int      di_against_count;
++   int      di_with_count;
++   string   di_tf_mask;
++   string   di_reason;
++
+    bool     score_valid;
+    double   risk_score;
+@@ -18150,4 +18160,6 @@
+       atr_evaluated      = false; atr_valid  = false; atr_m1 = 0.0; ref_price = 0.0; log_atr_pct = 0.0;
+       atr_t1             = 0;     atr_reason = "NOT_EVALUATED";
++      di_evaluated       = false; di_valid   = false; di_valid_tfs = 0;
++      di_against_count   = -1;    di_with_count = -1; di_tf_mask = ""; di_reason = "NOT_EVALUATED";
+       score_valid        = false; risk_score = 0.0;
+       req_valid          = true;  allow      = true;
+@@ -18163,4 +18175,6 @@
+    if(mode == P5_MODE_RSI_GANN_M15)      return "RSI_GANN_M15";
+    if(mode == P5_MODE_RSI_GANN_NORM_ATR) return "RSI_GANN_NORM_ATR";
++   if(mode == P5_MODE_H5A_DI_LE5)        return "H5A_DI_LE5";
++   if(mode == P5_MODE_H4A_CONDGANN)      return "H4A_CONDGANN";
+    return "OFF";
+ }
+@@ -18219,10 +18233,12 @@
+ 
+ bool P5_ReqRsi()  { return (inp_p5_filter_mode != P5_MODE_OFF); }
+-bool P5_ReqGann() { return (inp_p5_filter_mode == P5_MODE_RSI_GANN_M15 || inp_p5_filter_mode == P5_MODE_RSI_GANN_NORM_ATR); }
++bool P5_ReqGann() { return (inp_p5_filter_mode == P5_MODE_RSI_GANN_M15 || inp_p5_filter_mode == P5_MODE_RSI_GANN_NORM_ATR || inp_p5_filter_mode == P5_MODE_H4A_CONDGANN); }
+ bool P5_ReqAtr()  { return (inp_p5_filter_mode == P5_MODE_RSI_GANN_NORM_ATR); }
++bool P5_ReqDi()   { return (inp_p5_filter_mode == P5_MODE_H5A_DI_LE5); }
+ 
+ bool P5_NeedRsiHandle() { return (P5_ReqRsi()  || (inp_p5_log_gate_csv && inp_p5_log_all_feats)); }
+ bool P5_NeedGannEval()  { return (P5_ReqGann() || (inp_p5_log_gate_csv && inp_p5_log_all_feats)); }
+ bool P5_NeedAtrHandle() { return (P5_ReqAtr()  || (inp_p5_log_gate_csv && inp_p5_log_all_feats)); }
++bool P5_NeedDiEval()    { return (P5_ReqDi()   || (inp_p5_log_gate_csv && inp_p5_log_all_feats)); }
+ 
+ bool P5_Init()
+@@ -18301,5 +18317,9 @@
+                 "FeatureAsOfTime", "ConcurrencyStatus", "ExecutionStatus", "SetupID",
+                 "RunID", "DecisionTime", "RSI_M5_Shift1_Time", "RSI_M5_Shift6_Time",
+-                "ATR_M1_Shift1_Time", "Gann_M15_LastBarTime", "Gann_M15_BarsUsed");
++                "ATR_M1_Shift1_Time", "Gann_M15_LastBarTime", "Gann_M15_BarsUsed",
++                "DI_AgainstCount", "DI_WithCount", "DI_ValidTFs", "DI_Valid", "DI_TFMask",
++                "WouldAllowIfSlotFree", "ActiveSetupsTotal", "ActiveSameDirSetups", "ActiveOppDirSetups", "ActiveSetupIDs",
++                "AccountBalance", "AccountEquity", "AccountMargin", "AccountFreeMargin", "AccountMarginLevel",
++                "AccountFloatingPnL", "SpreadPoints");
+          if(hdr_written == 0)
+          {
+@@ -18660,4 +18680,73 @@
+ }
+ 
++// Phase 5.4: Read-only 6-TF closed-bar DI_AgainstCount computation (100% parity with RX_CaptureStep1Snapshot; ZERO buffer mutation!)
++void P5_ComputeDiAgainst6TF(const bool bullish, SP5GateEval &ev)
++{
++   ev.di_evaluated     = true;
++   ev.di_valid         = false;
++   ev.di_valid_tfs     = 0;
++   ev.di_against_count = -1;
++   ev.di_with_count    = -1;
++   ev.di_tf_mask       = "";
++   ev.di_reason        = "NOT_EVALUATED";
++
++   int against_cnt = 0;
++   int with_cnt    = 0;
++   int valid_cnt   = 0;
++   string mask     = "";
++
++   for(int t = 0; t < TF_COUNT; t++)
++   {
++      if(g_tf[t].handle_adx == INVALID_HANDLE) { mask += "?"; continue; }
++      double pdi_buf[1];
++      double mdi_buf[1];
++      int cp = CopyBuffer(g_tf[t].handle_adx, PLUSDI_LINE,  RX_FEATURE_SHIFT, 1, pdi_buf);
++      int cm = CopyBuffer(g_tf[t].handle_adx, MINUSDI_LINE, RX_FEATURE_SHIFT, 1, mdi_buf);
++      if(cp < 1 || cm < 1) { mask += "?"; continue; }
++      double pdi = pdi_buf[0];
++      double mdi = mdi_buf[0];
++      if(!MathIsValidNumber(pdi) || !MathIsValidNumber(mdi) || pdi == EMPTY_VALUE || mdi == EMPTY_VALUE)
++         { mask += "?"; continue; }
++      valid_cnt++;
++      bool di_with    = (bullish ? (pdi > mdi) : (mdi > pdi));
++      bool di_against = (bullish ? (pdi < mdi) : (mdi < pdi));
++      if(di_with)         { with_cnt++;    mask += "W"; }
++      else if(di_against) { against_cnt++; mask += "A"; }
++      else                {                mask += "0"; }
++   }
++
++   ev.di_valid_tfs     = valid_cnt;
++   ev.di_against_count = against_cnt;
++   ev.di_with_count    = with_cnt;
++   ev.di_tf_mask       = mask;
++
++   if(valid_cnt < TF_COUNT)
++   {
++      ev.di_valid  = false;
++      ev.di_reason = "INVALID_DI_INCOMPLETE_TF";
++      return;
++   }
++   ev.di_valid  = true;
++   ev.di_reason = "VALID";
++}
++
++void P5_CaptureConcurrencySnapshot(const bool bullish, int &tot_act, int &same_act, int &opp_act, string &ids_str)
++{
++   tot_act  = 0;
++   same_act = 0;
++   opp_act  = 0;
++   ids_str  = "";
++   for(int i = 0; i < g_setup_cnt; i++)
++   {
++      if(!g_setups[i].is_active) continue;
++      tot_act++;
++      if(g_setups[i].is_bullish == bullish) same_act++;
++      else                                  opp_act++;
++      if(ids_str != "") ids_str += ";";
++      ids_str += IntegerToString(g_setups[i].setup_id) + ":" + (g_setups[i].is_bullish ? "B" : "S")
++               + ":St" + IntegerToString(g_setups[i].current_step);
++   }
++}
++
+ void P5_EvaluateSignal(const bool bullish, const datetime asof_time, SP5GateEval &ev)
+ {
+@@ -18666,9 +18755,11 @@
+    const bool req_gann = P5_ReqGann();
+    const bool req_atr  = P5_ReqAtr();
++   const bool req_di   = P5_ReqDi();
+ 
+-   // Lazy evaluation: compute ONLY required features unless diagnostic log_all_feats is explicitly enabled
++   // Evaluate all required features (and diagnostic features when inp_p5_log_all_feats == true)
+    if(P5_NeedRsiHandle()) P5_ComputeRsiM5(bullish, asof_time, ev);
+    if(P5_NeedGannEval())  P5_ComputeGannM15(bullish, asof_time, inp_p5_gann_mode, ev);
+    if(P5_NeedAtrHandle()) P5_ComputeAtrM1AndRefPrice(bullish, asof_time, ev);
++   if(P5_NeedDiEval())    P5_ComputeDiAgainst6TF(bullish, ev);
+ 
+    if(inp_p5_filter_mode == P5_MODE_OFF)
+@@ -18676,5 +18767,5 @@
+       ev.req_valid     = true;
+       ev.allow         = true;
+-      ev.validity      = (inp_p5_log_all_feats ? ((ev.rsi_valid && ev.gann_valid && ev.atr_valid) ? "VALID" : "DIAG_PARTIAL_INVALID") : "NOT_EVALUATED");
++      ev.validity      = (inp_p5_log_all_feats ? ((ev.rsi_valid && ev.gann_valid && ev.atr_valid && ev.di_valid) ? "VALID" : "DIAG_PARTIAL_INVALID") : "NOT_EVALUATED");
+       ev.gate_decision = "PASS_OFF";
+       ev.reject_reason = "NONE";
+@@ -18698,4 +18789,9 @@
+       ev.validity  = ev.atr_reason;
+    }
++   else if(req_di && !ev.di_valid)
++   {
++      ev.req_valid = false;
++      ev.validity  = ev.di_reason;
++   }
+    else
+    {
+@@ -18717,4 +18813,49 @@
+          ev.gate_decision = "ALLOW_INVALID";
+          ev.reject_reason = "NONE";
++      }
++      return;
++   }
++
++   // Phase 5.4 Candidate Pre-OrderSend Gates (frozen from Phase 5.2 / 5.3; ZERO post-hoc tuning!)
++   if(inp_p5_filter_mode == P5_MODE_H5A_DI_LE5)
++   {
++      ev.risk_score  = ev.rsi_slope;
++      ev.score_valid = MathIsValidNumber(ev.risk_score);
++      bool pass_t01  = (ev.rsi_slope <= inp_p5_threshold);
++      bool pass_h5a  = (ev.di_against_count <= 5);
++      if(pass_t01 && pass_h5a)
++      {
++         ev.allow         = true;
++         ev.gate_decision = "ALLOW";
++         ev.reject_reason = "NONE";
++      }
++      else
++      {
++         ev.allow         = false;
++         ev.gate_decision = "REJECT_FILTER";
++         if(!pass_t01 && !pass_h5a) ev.reject_reason = "T01_RSI_AND_H5A_DI_GT5";
++         else if(!pass_t01)         ev.reject_reason = "T01_RSI_ABOVE_THRESHOLD";
++         else                       ev.reject_reason = "H5A_DI_AGAINST_GT_5";
++      }
++      return;
++   }
++   if(inp_p5_filter_mode == P5_MODE_H4A_CONDGANN)
++   {
++      ev.risk_score  = ev.rsi_slope;
++      ev.score_valid = MathIsValidNumber(ev.risk_score);
++      bool pass_t01  = (ev.rsi_slope <= inp_p5_threshold);
++      bool pass_h4a  = ((ev.rsi_slope <= -1.60) || (ev.gann_aligned == 1));
++      if(pass_t01 && pass_h4a)
++      {
++         ev.allow         = true;
++         ev.gate_decision = "ALLOW";
++         ev.reject_reason = "NONE";
++      }
++      else
++      {
++         ev.allow         = false;
++         ev.gate_decision = "REJECT_FILTER";
++         if(!pass_t01) ev.reject_reason = "T01_RSI_ABOVE_THRESHOLD";
++         else          ev.reject_reason = "H4A_BORDERLINE_GANN_MISALIGNED";
+       }
+       return;
+@@ -18774,4 +18915,24 @@
+    string thr_str = (inp_p5_filter_mode == P5_MODE_OFF ? "" : DoubleToString(inp_p5_threshold, 6));
+    string gbars   = (ev.gann_evaluated ? IntegerToString(ev.gann_bars_used) : "");
++   string di_ag   = (ev.di_evaluated && ev.di_against_count >= 0) ? IntegerToString(ev.di_against_count) : "";
++   string di_wi   = (ev.di_evaluated && ev.di_with_count >= 0)    ? IntegerToString(ev.di_with_count)    : "";
++   string di_vtfs = (ev.di_evaluated) ? IntegerToString(ev.di_valid_tfs) : "";
++   string di_v    = (ev.di_evaluated) ? (ev.di_valid ? "1" : "0") : "";
++   string would_allow = (ev.rsi_evaluated || ev.di_evaluated || ev.gann_evaluated) ? (ev.allow ? "1" : "0") : "";
++
++   int tot_act = 0, same_act = 0, opp_act = 0;
++   string act_ids = "";
++   P5_CaptureConcurrencySnapshot(bullish, tot_act, same_act, opp_act, act_ids);
++
++   double acc_bal   = AccountInfoDouble(ACCOUNT_BALANCE);
++   double acc_eq    = AccountInfoDouble(ACCOUNT_EQUITY);
++   double acc_mgn   = AccountInfoDouble(ACCOUNT_MARGIN);
++   double acc_fmgn  = AccountInfoDouble(ACCOUNT_MARGIN_FREE);
++   double acc_mlvl  = AccountInfoDouble(ACCOUNT_MARGIN_LEVEL);
++   double acc_fpnl  = AccountInfoDouble(ACCOUNT_PROFIT);
++   long   sprd_pts  = SymbolInfoInteger(_Symbol, SYMBOL_SPREAD);
++
++   // Preserve BYPASSED GateDecision label when blocked before gate (concurrency/direction/session/r33) while preserving WouldAllowIfSlotFree!
++   string logged_gate_dec = (override_reject_reason != "" && exec_status == "NOT_ATTEMPTED" ? "BYPASSED" : ev.gate_decision);
+ 
+    uint written = FileWrite(g_p5_gate_file,
+@@ -18790,5 +18951,5 @@
+              P5_OptNum(ev.score_valid, ev.risk_score, 6),
+              thr_str,
+-             ev.gate_decision,
++             logged_gate_dec,
+              rej,
+              ev.validity,
+@@ -18803,5 +18964,22 @@
+              P5_OptTime(ev.atr_t1),
+              P5_OptTime(ev.gann_last_bar_time),
+-             gbars);
++             gbars,
++             di_ag,
++             di_wi,
++             di_vtfs,
++             di_v,
++             ev.di_tf_mask,
++             would_allow,
++             IntegerToString(tot_act),
++             IntegerToString(same_act),
++             IntegerToString(opp_act),
++             act_ids,
++             DoubleToString(acc_bal, 2),
++             DoubleToString(acc_eq, 2),
++             DoubleToString(acc_mgn, 2),
++             DoubleToString(acc_fmgn, 2),
++             DoubleToString(acc_mlvl, 2),
++             DoubleToString(acc_fpnl, 2),
++             IntegerToString(sprd_pts));
+    if(written == 0)
+    {
+@@ -18841,4 +19019,6 @@
+       g_p5_raw_signals++;
+       if(inp_p5_log_gate_csv) p5_pkeys = P5_BuildPivotKeys(pattern);
++      // Phase 5.4: Read-only pre-evaluation on EVERY raw signal BEFORE early returns -> closes NOT_LOGGED_FOR_UNOPENED!
++      P5_EvaluateSignal(bullish, asof_time, p5_ev);
+    }
+    if(!(bullish ? inp_trade_long_positions : inp_trade_short_positions))
+@@ -18896,8 +19076,7 @@
+       return;
+    }
+-   // --- Phase 5.0 Fix1 Pre-Entry Risk Gate (strictly before mutable setup/geometry state!) ---
++   // --- Phase 5.4 Pre-OrderSend Risk Gate (already evaluated read-only above; strictly before mutable setup/geometry state!) ---
+    if(p5_active)
+    {
+-      P5_EvaluateSignal(bullish, asof_time, p5_ev);
+       if(!p5_ev.allow)
+       {
