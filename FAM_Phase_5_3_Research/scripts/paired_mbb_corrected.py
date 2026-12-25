@@ -86,8 +86,8 @@ def paired_mbb_test(monthly_a: dict[str, np.ndarray],
     delta = delta[finite]
     if len(delta) < 0.95 * n_boot:
         raise ValueError("Too many non-finite bootstrap replicates; inspect denominator stability")
-    # Center bootstrap errors under H0. Do NOT count tails around zero directly.
-    centered_error = delta - float(np.mean(delta))
+    # Shift the bootstrap distribution to the null value 0: delta* - delta_hat.
+    centered_error = delta - observed
     k = int(np.count_nonzero(np.abs(centered_error) >= abs(observed)))
     p_value = (k + 1.0) / (len(centered_error) + 1.0)
     lo, hi = np.percentile(delta, [2.5, 97.5])
