@@ -1,0 +1,56 @@
+TestID,AuditItem,Description,Passed,Detail
+T01,Item_01,MT5 log accepts pinned 2014.01.01..2026.08.21 & ForwardMode=0,True,[]
+T02,Item_01,MT5 log REJECTS old Stage 4 window 2014.01.03..2026.07.31,True,"['FROM_DATE_MISMATCH:got=2014.01.03,exp=2014.01.01', 'TO_DATE_MISMATCH:got=2026.07.31,exp=2026.08.21']"
+T03,Item_01,MT5 log REJECTS ForwardMode=1 (Forward!=No),True,['FORWARD_MODE_NOT_ZERO:1']
+T04,Item_01,MT5 log REJECTS Debug EX5 build (Validator v4 Gate 1),True,['DEBUG_BUILD_DETECTED_IN_MT5_LOG']
+T05,Item_02,compute_realized_maxdd orders by CloseDT+SetupID ($200 vs open-order $100),True,"{'realized_maxdd_usd': 200.0, 'peak_usd': 100.0, 'trough_usd': -100.0, 'peak_close_time': '2020.01.01 10:00:00', 'trough_close_time': '2020.01.03 10:00:00', 'ordering': 'CloseDT_ASC_then_SetupID_ASC_mergesort'}"
+T06,Item_02,compute_realized_maxdd breaks CloseDT ties deterministically by SetupID,True,"{'realized_maxdd_usd': 80.0, 'peak_usd': 0.0, 'trough_usd': -80.0, 'peak_close_time': 'INITIAL_EQUITY_0', 'trough_close_time': '2020.01.01 10:00:00', 'ordering': 'CloseDT_ASC_then_SetupID_ASC_mergesort'}"
+T07,Item_03,EOT_OPEN with IsFinalized=1 & IsCensored=1 strictly excluded from realized,True,[]
+T08,Item_03,Missing mandatory label column (CensorReason) fails closed,True,"[""LABELS_MISSING_MANDATORY_COLUMNS:['CensorReason']""]"
+T09,Item_03,EOT_OPEN with IsCensored=0 fails closed (cross-consistency guard),True,['LABELS_EOT_OPEN_WITH_IS_CENSORED_0:count=1']
+T10,Item_04_05,"TRUE PreservedWins=1 (matched Sig1), CandidateOwnWins=2, FreedSlotWin=1 (Sig2), EOT_OPEN excluded",True,"{'signal_universe_total': 4, 'signal_identity_verified_100pct': True, 'control_bypassed_total': 1, 'freed_slot_opened_total': 1, 'freed_slot_realized_count': 1, 'freed_slot_censored_count': 0, 'freed_slot_tp_count': 1, 'freed_slot_stop_count': 0, 'freed_slot_profit_wins_gt0': 1, 'freed_slot_profit_losses_lt0': 0, 'freed_slot_realized_net_usd': 15.0, 'control_realized_profit_wins_total': 1, 'control_realized_tp_total': 2, 'candidate_own_realized_profit_wins_total': 2, 'candidate_own_realized_tp_total': 2, 'preserved_profit_wins_matched_to_control': 1, 'preserved_profit_wins_pct_of_control': 100.0, 'preserved_tp_matched_to_control': 1, 'preserved_tp_pct_of_control': 50.0, 'matched_opened_outcome_flips': 0, 'control_censored_count': 0, 'candidate_censored_count': 1}"
+T11,Item_04,PivotKeys mismatch on matched SignalID fails closed,True,['SIGNAL_IDENTITY_MISMATCH_PIVOT_KEYS:count=1']
+T12,Item_04,Duplicate SignalID fails closed,True,['DupTest:DUPLICATE_SIGNAL_ID:[3]']
+T13,Item_05,"Negative-net TP separated: TP=2, ProfitWins=1, ProfitLosses=2 (1 STOP + 1 neg-net TP)",True,"{'TP_Count': 2, 'STOP_Count': 1, 'ProfitWins_GT0': 1, 'ProfitLosses_LT0': 2, 'TP_WithNegativeNetProfit_Count': 1}"
+T14,Item_06,Orphan SetupID between SignalGate/Labels and Features fails closed,True,"['ORPHAN_MISMATCH_SG_VS_FEATURES:only_in_sg=1,only_in_features=0', 'ORPHAN_MISMATCH_FEATURES_VS_LABELS:only_in_features=0,only_in_labels=1']"
+T15,Item_06,Missing/NaN FinalProfit fails closed (NEVER fillna(0.0)!),True,['LABELS_MISSING_OR_NONFINITE_FINAL_PROFIT:count=1']
+T16,Item_07,Missing both symbol_digits & exported_rounded_d raises ValueError (no hardcoded digits=2),True,
+T17,Item_07,Dynamic symbol_digits=3 (JPY) differs cleanly from digits=2 (0.334 -> 22.267bps REJECT vs 22.0bps),True,"d3=22.267, d2=22.000"
+T18,Item_07,MQL5-exported S4_PreEntry_RoundedD (5-digit FX) used directly without rounding to 2 decimals,True,dbps=22.1000
+T19,Item_07,parse_binary_flag_fail_closed rejects ALL blank/NaN/garbage tokens (never false PASS),True,
+T20,Item_07,evaluate_real_mt5_run FAILS CLOSED on blank S4_WouldPass_R1,True,['INVALID_OR_BLANK_S4_WOULDPASS_R1_FLAGS:1']
+T21,Item_08,Official MT5 HTML Report parses EquityDD=$512.88 & BalanceDD=$345.26 cleanly,True,"eq_dd=512.88, bal_dd=345.26, net=2907.44"
+T22,Item_08,Missing Official MT5 report returns None & NOT_PROVIDED_PENDING_REAL_MT5 (never conflated with Est EqDD),True,
+T23,Item_11,Archive contamination detector CATCHES identical overwritten RX_XAUUSD_Labels.csv across runs,True,['CROSS_RUN_OVERWRITE_LABELS_SHA256:R1_M14==R0_CONTROL']
+T24,Item_11,Archive contamination detector PASSES properly isolated distinct build archives,True,[]
+T53,Item_08,Official MT5 XML SpreadsheetML Report parses EquityDD=$498.75 & BalanceDD=$345.26,True,"eq_dd=498.75, bal_dd=345.26"
+T54,Item_06,SignalGate OPENED row with SetupID=0 fails closed,True,"['SignalGate:OPENED_WITH_NONPOSITIVE_SETUP_ID:1', 'ORPHAN_MISMATCH_SG_VS_FEATURES:only_in_sg=0,only_in_features=1', 'ORPHAN_MISMATCH_SG_VS_LABELS:only_in_sg=0,only_in_labels=1']"
+T55,Item_01_11,"End-to-end GREEN evaluate_real_mt5_run passes with pinned log, HTML EqDD ($512.88), zero-orphan join & matched PreservedWins=1",True,[]
+T25,Item_12,R1 exact boundaries PASS,True,"got=(True,ALLOW,NONE)"
+T26,Item_12,R1 T01 > -1.318500 REJECT,True,"got=(False,REJECT_FILTER,T01_RSI_M5_GT_THR)"
+T27,Item_12,R1 M15_ADX_Ag > 30 REJECT,True,"got=(False,REJECT_FILTER,M15_ADX_AG_GT_MAX)"
+T28,Item_12,R1 M30_Slope5 > 0.50 REJECT,True,"got=(False,REJECT_FILTER,M30_ADX_SLOPE5_GT_MAX)"
+T29,Item_12,R1 D_bps > 22 REJECT,True,"got=(False,REJECT_FILTER,DBPS_GT_MAX)"
+T30,Item_12,BUY high ADX WITH trend PASS,True,"got=(True,ALLOW,NONE)"
+T31,Item_12,SELL high ADX WITH trend PASS,True,"got=(True,ALLOW,NONE)"
+T32,Item_12,SELL high ADX AGAINST trend REJECT,True,"got=(False,REJECT_FILTER,M15_ADX_AG_GT_MAX)"
+T33,Item_12,BUY DI tie gives 0 PASS,True,"got=(True,ALLOW,NONE)"
+T34,Item_12,SELL DI tie gives 0 PASS,True,"got=(True,ALLOW,NONE)"
+T35,Item_12,Negative M30 slope PASS,True,"got=(True,ALLOW,NONE)"
+T36,Item_12,All 4 clauses fail -> logs all 4 reasons,True,"got=(False,REJECT_FILTER,T01_RSI_M5_GT_THR|M15_ADX_AG_GT_MAX|M30_ADX_SLOPE5_GT_MAX|DBPS_GT_MAX)"
+T37,Item_12,R0_CONTROL ignores high Stage 4 features,True,"got=(True,ALLOW,NONE)"
+T38,Item_12,R0_CONTROL ignores invalid Stage 4 features,True,"got=(True,ALLOW,NONE)"
+T39,Item_12,R2_M14_NO_DBPS ignores invalid D_bps,True,"got=(True,ALLOW,NONE)"
+T40,Item_12,R3_S01 ignores invalid M30 slope,True,"got=(True,ALLOW,NONE)"
+T41,Item_12,R4_M15_ADX_ONLY ignores invalid M30 & D_bps,True,"got=(True,ALLOW,NONE)"
+T42,Item_12,M15 warmup history fail-closed,True,"got=(False,REJECT_INVALID,INVALID_M15_ADX_WARMUP_HISTORY)"
+T43,Item_12,M15 BarsCalculated fail-closed,True,"got=(False,REJECT_INVALID,INVALID_M15_ADX_NOT_CALCULATED)"
+T44,Item_12,M30 warmup history fail-closed,True,"got=(False,REJECT_INVALID,INVALID_M30_ADX_WARMUP_HISTORY)"
+T45,Item_12,M30 BarsCalculated fail-closed,True,"got=(False,REJECT_INVALID,INVALID_M30_ADX_NOT_CALCULATED)"
+T46,Item_12,M15 ADX > 100 fail-closed,True,"got=(False,REJECT_INVALID,INVALID_M15_ADX_OUT_OF_RANGE)"
+T47,Item_12,M30 ADX < 0 fail-closed,True,"got=(False,REJECT_INVALID,INVALID_M30_ADX_OUT_OF_RANGE)"
+T48,Item_12,D_bps zero ref_price fail-closed,True,"got=(False,REJECT_INVALID,INVALID_DBPS_REF_PRICE)"
+T49,Item_12,M15 exact closed-bar timestamp PASS,True,"got=(True,ALLOW,NONE)"
+T50,Item_12,M15 forming-bar lookahead BLOCKED,True,"got=(False,REJECT_INVALID,INVALID_M15_LOOKAHEAD_GUARD)"
+T51,Item_12,M30 forming-bar lookahead BLOCKED,True,"got=(False,REJECT_INVALID,INVALID_M30_LOOKAHEAD_GUARD)"
+T52,Item_12,Fail-Open still rejects valid T01 violation,True,"got=(False,REJECT_FILTER,T01_RSI_M5_GT_THR)"
