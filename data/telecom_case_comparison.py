@@ -43,9 +43,12 @@
    نمایش شیت دوم دقیقاً با فرمت خود فایل ماست (درخواست کاربر): ردیف‌ها به‌ازای
    هر شیت مبدأ گروه‌بندی شده‌اند؛ زیر عنوان هر گروه، ردیف عنوان همان شیت و بعد
    ردیف‌های داده عیناً سلول‌به‌سلول (همان ستون‌ها، همان ترتیب، همان مقادیر)
-   کپی می‌شوند و فقط چهار ستون توضیحی ثابت در انتهای شیت (AG:AJ) به هر گروه
+   کپی می‌شوند و فقط چهار ستون توضیحی ثابت در انتهای شیت (AH:AK) به هر گروه
    اضافه شده است (نام شیت مبدأِ همان ردیف در فایل ما، شماره‌های یافت‌نشده همان
-   ردیف، ردیف در شیت مبدأ، وضعیت هم‌سلول). هر ردیف مبدأ فقط یک بار می‌آید.
+   ردیف، ردیف در شیت مبدأ، وضعیت هم‌سلول). علاوه بر آن، ستون «نام شیت» بلافاصله
+   بعد از ستون شاخص (و در شیت‌های بدون شاخص، بعد از ردیف) در هر گروه درج شده
+   است تا نام شیت کنار ردیف/شاخص، در اولین ستون‌های سمت راست، دیده شود.
+   هر ردیف مبدأ فقط یک بار می‌آید.
    ستون‌های انتهایی کاملاً خالی هر
    شیت مبدأ (فقط قالب‌بندی بدون داده) کپی نشده‌اند؛ هیچ سلول داده‌ای حذف نشده.
    ردیف‌هایی که فقط توکن دومِ هم‌سلولِ مطابق دارند (مدل خط‌تیره‌ای) در بخش
@@ -371,11 +374,12 @@ ws1.column_dimensions[get_column_letter(idx_karvan + 1)].width = 18
 # ----- Sheet 2: فایل-ما-نه-در-مخابرات -----
 # دقیقاً مثل فرمت خودمان: به‌ازای هر شیت مبدأ یک گروه؛ ردیف عنوان همان شیت
 # عیناً و بعد ردیف‌های داده عیناً سلول‌به‌سلول (همان ستون‌ها و ترتیب) کپی می‌شوند.
-# فقط چهار ستون توضیحی ثابت در AG:AJ (ستون‌های ۳۳ تا ۳۶) به هر گروه اضافه شده است؛
-# ستون AF (۳۲) جداکننده خالی است. ستون‌های انتهایی کاملاً خالی مبدأ برش خورده‌اند.
-# ستون AG همان ستونی است که می‌گوید هر ردیف در کدام شیت فایل ما بوده است.
+# فقط چهار ستون توضیحی ثابت در AH:AK (ستون‌های ۳۴ تا ۳۷) به هر گروه اضافه شده است؛
+# ستون AG (۳۳) جداکننده خالی است. ستون‌های انتهایی کاملاً خالی مبدأ برش خورده‌اند.
+# ستون AH همان ستونی است که می‌گوید هر ردیف در کدام شیت فایل ما بوده است.
+# علاوه بر آن ستون «نام شیت» بلافاصله بعد از شاخص/ردیف (ابتدای هر گروه) درج می‌شود.
 ws2 = wb.create_sheet("فایل-ما-نه-در-مخابرات")
-EXTRA_COLS = (33, 34, 35, 36)  # AG, AH, AI, AJ
+EXTRA_COLS = (34, 35, 36, 37)  # AH, AI, AJ, AK
 EXTRA_HEADERS = [
     "نام شیت در فایل ما (شیت مبدأ این ردیف) — اضافه‌شده (جزو فرمت اصلی نیست)",
     "شماره پرونده(های) یافت‌نشده در مخابرات — اضافه‌شده (جزو فرمت اصلی نیست)",
@@ -385,7 +389,8 @@ EXTRA_HEADERS = [
 SECTION_FILL = PatternFill("solid", fgColor="D9E2F3")
 COMPANION_FILL = PatternFill("solid", fgColor="FCE4D6")
 EXTRA_FILL = PatternFill("solid", fgColor="FFF2CC")
-N_COLS2 = 36
+N_COLS2 = 37
+INSERTED_SHEET_COL_HEADER = "نام شیت"
 
 
 def _last_nonempty_col(row):
@@ -419,7 +424,23 @@ def write_reverse_section(ws, entries, companion=False):
         trim = _last_nonempty_col(src_rows[hr])
         for e in group:
             trim = max(trim, _last_nonempty_col(src_rows[e["row"] - 1]))
-        trim = min(trim, 31)  # ستون‌های توضیحی از AG شروع می‌شوند (۳۳)
+        trim = min(trim, 31)  # ستون‌های توضیحی از AH شروع می‌شوند (۳۴)
+        # جای درج ستون «نام شیت»: بلافاصله بعد از «شاخص»، وگرنه بعد از «ردیف»
+        _hdr = src_rows[hr]
+
+        def _find_col(name):
+            for _i, _v in enumerate(_hdr):
+                if _v is not None and str(_v).strip() == name:
+                    return _i
+            return None
+
+        _idx_shakhes = _find_col("شاخص")
+        _idx_radif = _find_col("ردیف")
+        insert_at = (
+            _idx_shakhes + 1
+            if _idx_shakhes is not None
+            else (_idx_radif + 1 if _idx_radif is not None else 0)
+        )
 
         # عنوان گروه
         ws.append(
@@ -436,17 +457,20 @@ def write_reverse_section(ws, entries, companion=False):
         ws.merge_cells(start_row=r, start_column=1, end_row=r, end_column=N_COLS2)
         ws.cell(row=r, column=1).alignment = Alignment(vertical="center", wrap_text=True)
 
-        # ردیف عنوان عینیِ شیت مبدأ
+        # ردیف عنوان عینیِ شیت مبدأ (+ ستون درج‌شده «نام شیت» کنار ردیف/شاخص)
         header_src = src_rows[hr]
         vals = [None] * N_COLS2
         for i in range(trim):
-            vals[i] = header_src[i] if i < len(header_src) else None
+            vals[i if i < insert_at else i + 1] = (
+                header_src[i] if i < len(header_src) else None
+            )
+        vals[insert_at] = INSERTED_SHEET_COL_HEADER
         for j, c in enumerate(EXTRA_COLS):
             vals[c - 1] = EXTRA_HEADERS[j]
         ws.append(vals)
         r = ws.max_row
         _style_row(
-            ws, r, list(range(1, trim + 1)) + list(EXTRA_COLS),
+            ws, r, list(range(1, trim + 2)) + list(EXTRA_COLS),
             fill=HEADER_FILL, font=HEADER_FONT,
             alignment=Alignment(horizontal="center", vertical="center", wrap_text=True),
         )
@@ -457,7 +481,8 @@ def write_reverse_section(ws, entries, companion=False):
             src = src_rows[e["row"] - 1]
             vals = [None] * N_COLS2
             for i in range(trim):
-                vals[i] = src[i] if i < len(src) else None
+                vals[i if i < insert_at else i + 1] = src[i] if i < len(src) else None
+            vals[insert_at] = sheet  # نام شیت کنار ردیف/شاخص (درخواست کاربر)
             missing_tokens = list(
                 dict.fromkeys(e["true_tokens"] + e["companion_tokens"])
             )
@@ -482,6 +507,7 @@ def write_reverse_section(ws, entries, companion=False):
             ws.append(vals)
             r = ws.max_row
             _style_row(ws, r, EXTRA_COLS, fill=EXTRA_FILL)
+            ws.cell(row=r, column=insert_at + 1).fill = EXTRA_FILL
             ws.cell(row=r, column=EXTRA_COLS[1]).number_format = "@"
             ws.cell(row=r, column=EXTRA_COLS[3]).alignment = Alignment(
                 vertical="top", wrap_text=True
@@ -497,7 +523,7 @@ ws2.append(
     [
         "فایل ما — ردیف‌هایی که شمارۀ پرونده‌شان در فایل مخابرات نیست؛ "
         "هر گروه عیناً با فرمت شیت مبدأی خودش (همان عنوان و همان ستون‌ها) آمده و "
-        "فقط چهار ستون توضیحی AG تا AJ (از جمله ستون AG: نام شیت مبدأ هر ردیف در فایل ما) به انتهای هر گروه اضافه شده است. "
+        "علاوه بر ستون «نام شیت» کنار ردیف/شاخص در ابتدای هر گروه، فقط چهار ستون توضیحی AH تا AK به انتهای هر گروه اضافه شده است. "
         "بخش پایانی: ردیف‌های هم‌سلولِ مطابق که مغایرت نیستند."
     ]
     + [None] * (N_COLS2 - 1)
@@ -528,11 +554,14 @@ if companion_reverse_rows:
 
 ws2.freeze_panes = "A2"
 ws2.sheet_properties.pageSetUpPr.fitToPage = True
-for col in range(1, 32):
+for col in range(1, 33):
     ws2.column_dimensions[get_column_letter(col)].width = 16
 ws2.column_dimensions["A"].width = 12
-ws2.column_dimensions[get_column_letter(32)].width = 3
-ws2.column_dimensions[get_column_letter(EXTRA_COLS[0])].width = 34  # AG: نام شیت مبدأ
+# ستون درج‌شده «نام شیت» بسته به گروه در B، C یا D می‌نشیند؛ هر سه را پهن می‌گذاریم تا نام شیت خوانا باشد
+for _c in ("B", "C", "D"):
+    ws2.column_dimensions[_c].width = 34
+ws2.column_dimensions[get_column_letter(33)].width = 3  # AG: جداکننده
+ws2.column_dimensions[get_column_letter(EXTRA_COLS[0])].width = 34  # AH: نام شیت مبدأ
 ws2.column_dimensions[get_column_letter(EXTRA_COLS[1])].width = 28
 ws2.column_dimensions[get_column_letter(EXTRA_COLS[2])].width = 16
 ws2.column_dimensions[get_column_letter(EXTRA_COLS[3])].width = 62
@@ -612,9 +641,12 @@ summary = [
         "ردیف‌ها به‌ازای هر شیت مبدأ گروه‌بندی شده‌اند (به ترتیب شیت‌ها در فایل اصلی، و داخل هر گروه به ترتیب "
         "شماره ردیف اصلی). زیر عنوان هر گروه، ردیف عنوان همان شیت و بعد ردیف‌های داده عیناً سلول‌به‌سلول — "
         "همان ستون‌ها، همان ترتیب و همان مقادیر شیت مبدأ — کپی شده‌اند؛ پیش‌نمایش چسبیده حذف شده است. "
-        "فقط چهار ستون توضیحی ثابت در انتهای شیت (AG تا AJ، با پس‌زمینه زرد کم‌رنگ) اضافه شده: ستون AG نام شیت در فایل "
-        "ما (شیت مبدأ همان ردیف — هم در عنوان گروه و هم برای هر ردیف جداگانه در این ستون آمده تا با کپی یا مرتب‌سازی "
-        "ردیف‌ها هم معلوم باشد هر ردیف از کدام شیت ما آمده)، بعد شماره‌های یافت‌نشده همان ردیف، ردیف در شیت مبدأ و "
+        "علاوه بر آن یک ستون «نام شیت» بلافاصله بعد از شاخص (و در شیت‌های بدون شاخص، بعد از ردیف) در ابتدای هر گروه "
+        "درج شده تا نام شیت کنار ردیف/شاخص دیده شود (سلول‌هایش زرد کم‌رنگ‌اند و ستون‌های اصلی بعد از آن یک خانه جابه‌جا "
+        "شده‌اند). فقط چهار ستون توضیحی ثابت در انتهای شیت (AH تا AK، با پس‌زمینه زرد کم‌رنگ) اضافه شده: ستون AH نام شیت "
+        "در فایل ما (شیت مبدأ همان ردیف — هم در عنوان گروه، هم کنار ردیف/شاخص و هم برای هر ردیف جداگانه در این ستون آمده "
+        "تا با کپی یا مرتب‌سازی ردیف‌ها هم معلوم باشد هر ردیف از کدام شیت ما آمده)، بعد شماره‌های یافت‌نشده همان ردیف، "
+        "ردیف در شیت مبدأ و "
         "وضعیت هم‌سلول/مقدار سلول پرونده. هر ردیف مبدأ فقط یک بار می‌آید (اگر در یک ردیف دو "
         "شماره یافت‌نشده باشد، هر دو در ستون توضیحی همان ردیف ذکر می‌شوند). ستون‌های انتهایی کاملاً خالیِ قالب‌بندیِ "
         "شیت مبدأ (بدون داده) کپی نشده‌اند؛ هیچ سلول داده‌ای حذف نشده است. چون هر گروه عنوان خودش را دارد، روی کل "
