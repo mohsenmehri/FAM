@@ -1,0 +1,23 @@
+TestID,Category,Description,Verdict,Detail
+UT01_CLEAN_ALLOW_ALL11,UNIT_RULE,Clean benign signal passes all 11 builds,PASS,all_11_allow=True
+UT02_T01_SOFT_ISOLATION,UNIT_RULE,RSI_M5_Slope5=-1.00 rejected by #1..#10 and allowed ONLY by S7_HB5_T01_SOFT,PASS,"base10_any=False, soft=True"
+UT03_DIR_AWARE_RESCUE,UNIT_RULE,With-trend M15 (DIAligned>=0) + M30_Slope=+1.80 rescued by HC1/HB1/HB5 while blocked by R1,PASS,"R1=False, HC1=True, HB1=True, HB5=True"
+UT04_HC4_EMA_EXHAUSTION,UNIT_RULE,Zone B1 ADX=35: HC4 rescues EMAs_Ag24=18 and rejects EMAs_Ag24=22; HB1 accepts both,PASS,pass=True
+UT05_DBPS_BOUNDARIES_22_26_ABLATION,UNIT_RULE,D_bps=24.0 separates HB1(<=22) from HB5(<=26); D_bps=27.5 blocks HB5(proving HB5 is NOT NoDBps!) & passes ONLY R0 + HB1_NO_DBPS,PASS,pass=True
+UT06_HHR2_TOXIC_CORE,UNIT_RULE,"HHR2 blocks ToxicCore (ADX>30 & Slope>0.5) and ADX>40, allows ADX=28 & Slope=0.9",PASS,pass=True
+UT07_STEAMROLLER_VETO_BOTH,UNIT_RULE,Both S7_HB4_STEAM (Gann) and S7_HC6_STEAM (Pure-MT5) veto full macro steamroller inside R1,PASS,pass=True
+AT08_R0_IMMUNITY_ALL_NANS,ADVERSARIAL_NAN,S7_R0_CONTROL 100% unaffected when M15/M30/DBps/EMAs/H4/Gann are ALL NaN; all others fail-closed REJECT_INVALID,PASS,"R0=ALLOW, others_failclosed=True"
+AT09_EMA_WARMUP_NAN_FAILCLOSED,ADVERSARIAL_NAN,"EMA warmup NaN causes REJECT_INVALID on HC4/HC6/HB4 (never treated as 0<=20), ZERO impact on HB5",PASS,"HC4=REJECT_INVALID, HC6=REJECT_INVALID, HB4=REJECT_INVALID, HB5=ALLOW"
+AT10_GANN_NAN_ISOLATION_NO_GANN_HC6,ADVERSARIAL_NAN,Gann_H4 NaN triggers REJECT_INVALID ONLY on S7_HB4_STEAM; S7_HC6_STEAM/HC4/HB5 unaffected (zero Gann dependency),PASS,"HB4=REJECT_INVALID, HC6=ALLOW, HC4=ALLOW, HB5=ALLOW"
+AT11_DBPS_NAN_ABLATION_ISOLATION,ADVERSARIAL_NAN,D_bps NaN fails closed on HB1/HB5 while leaving R0 & S7_HB1_NO_DBPS 100% unaffected,PASS,pass=True
+AT12_H4_ADX_NAN_ISOLATION,ADVERSARIAL_NAN,H4_ADX NaN fails closed ONLY on steamroller builds; HC4/HB5 unaffected,PASS,pass=True
+AT13_UTF16LE_JOURNAL_CLEAN,ADVERSARIAL_IO,Streaming UTF-16LE MT5 journal with Forward=No & matching RunID passes,PASS,"enc=utf-16, passed=True"
+AT14_UTF16LE_FORWARD_VIOLATION_CAUGHT,ADVERSARIAL_IO,UTF-16LE MT5 journal with Forward=1/3 is caught & rejected fail-closed,PASS,fwd_violation=True
+AT15_JOURNAL_RUNID_MISMATCH_CAUGHT,ADVERSARIAL_IO,Journal RunID mismatch (S7_HB5 log checked as S7_HB1) is rejected,PASS,runid_match=False
+AT16_TIMESTAMPED_AND_EXACT_BOUNDARY,ADVERSARIAL_IO,Timestamped files discovered cleanly AND S7_HB1 never falsely matches S7_HB1_NO_DBPS,PASS,"hb1_no=True, hb1_collision=False, rx_ts=True"
+AT17_OFFICIAL_MT5_HTML_EQDD_PARSE,ADVERSARIAL_REPORT,"UTF-16LE Official MT5 HTML report parses Net, PF, BalDD, Official EqDD ($ & %) & Forward=No separately from CSV",PASS,"Net=4165.66, OffEqDD=648.9 (5.51%)"
+AT18_OFFICIAL_HTML_FORWARD_CAUGHT,ADVERSARIAL_REPORT,Official MT5 HTML report with Forward=1/4 flags forward_violation fail-closed,PASS,"forward_field=1/4 (2023.01.01), violation=True"
+AT19_CSV_VS_OFFICIAL_EQDD_INVARIANT,ADVERSARIAL_REPORT,Enforces CSV Observed EqDD <= Official MT5 Full-Tick EqDD (never conflates sparse CSV DD with Official HTML DD),PASS,"CSV_Obs=590.0 <= Official=648.9 (OK), vs corrupted Official=450.0 (CAUGHT)"
+AT20_PREREGISTERED_FAMILY_GATES,ADVERSARIAL_GATES,Pre-registered Balanced gate PASSES compliant HB5 and FAILS HB5 when Official MT5 EqDD breaches $750 cap,PASS,"compliant=True, high_dd_caught=True"
+UT21_INDEPENDENT_PARITY_AUDIT_CSV,PARITY_AUDIT,Independent Pre-Entry vs RX_Features / GannSignal parity audit (8/8 checks) passes with 0.000000 diff on ADX/DI/M30_Slope & 100.000% Gann M15 parity,PASS,"rows=8, all_ok=True"
+UT22_MANDATORY_ERRATA_LOGGED,GOVERNANCE,"All 4 mandatory narrative/terminology errata (3/4 OOS folds, HB5 D_bps<=26, Stress Proxy, CSV vs Official EqDD) formally logged",PASS,"found=['CORR_01_OOS_FOLD_WIN_COUNT', 'CORR_02_HB5_NAMING_DBPS26', 'CORR_03_900USD_STRESS_PROXY', 'CORR_04_CSV_VS_OFFICIAL_MT5_EQDD']"
