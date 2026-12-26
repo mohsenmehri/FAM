@@ -37,6 +37,10 @@
    اگر سلولی چند توکن داشته باشد و دست‌کم یکی از آن‌ها در مخابرات باشد،
    بقیهٔ توکن‌های همان سلول «هم‌سلولِ مطابق» علامت‌گذاری می‌شوند
    (مدل خط‌تیره‌ای مثل 661840-960111434479 مغایرت خدمتی محسوب نمی‌شود).
+   اصلاح بعدی (فقط جهت دوم/شیت دوم): بعضی شماره پرونده‌های ما در ستون
+   «شماره درخواست» مخابرات هم هست؛ پس برای تطبیق معکوس، توکن‌های آن ستون هم
+   «یافت‌شده در مخابرات» محسوب می‌شوند و از شیت دوم حذف می‌شوند. شیت اول
+   بدون تغییر بر اساس صمصام/کاروان است.
    دلیل اینکه جهت دوم روی همهٔ توکن‌های همهٔ سلول‌ها نیست: آن مجموعه شامل
    مبالغ، شناسه‌های قبض/پرداخت، شماره تجمیع صورتحساب‌های قدیمی و تکه‌های IP
    می‌شود و «شماره پرونده» نیست.
@@ -155,6 +159,21 @@ for r in telecom_data:
     telecom_number_set.update(s_nums)
     telecom_number_set.update(k_nums)
 
+# ستون «شماره درخواست» مخابرات: فقط برای جهت دوم (شیت «فایل-ما-نه-در-مخابرات»)
+# در نظر گرفته می‌شود؛ شیت اول همچنان فقط بر اساس صمصام/کاروان است.
+idx_request = None
+for i, h in enumerate(telecom_header):
+    if h and "درخواست" in str(h):
+        idx_request = i
+assert idx_request is not None and "درخواست" in str(telecom_header[idx_request])
+
+telecom_request_set = set()
+for r in telecom_data:
+    telecom_request_set.update(t for t in tokens_of(r[idx_request]) if t != "0")
+
+# دامنه تطبیق معکوس = صمصام/کاروان + شماره درخواست
+telecom_reverse_set = telecom_number_set | telecom_request_set
+
 # ---------------------------------------------------------------- load ours
 wb_o = openpyxl.load_workbook(OUR_FILE, read_only=True, data_only=True)
 our_rows_by_sheet = {}          # sheet -> list of rows (values)
@@ -257,9 +276,9 @@ for sheet, rows in our_rows_by_sheet.items():
             if not toks:
                 continue
             candidate_tokens.update(toks)
-            same_cell_matched = [t for t in toks if t in telecom_number_set]
+            same_cell_matched = [t for t in toks if t in telecom_reverse_set]
             for t in toks:
-                if t in telecom_number_set:
+                if t in telecom_reverse_set:
                     continue
                 reverse_occurrences.append(
                     {
@@ -277,8 +296,11 @@ for sheet, rows in our_rows_by_sheet.items():
 reverse_companion_count = sum(1 for o in reverse_occurrences if o["same_cell_matched"])
 reverse_true_count = len(reverse_occurrences) - reverse_companion_count
 reverse_unique = {o["token"] for o in reverse_occurrences}
-candidate_in_telecom = len(candidate_tokens & telecom_number_set)
-candidate_not_in_telecom = len(candidate_tokens - telecom_number_set)
+candidate_in_telecom = len(candidate_tokens & telecom_reverse_set)
+candidate_not_in_telecom = len(candidate_tokens - telecom_reverse_set)
+candidate_only_via_request = sorted(
+    (candidate_tokens & telecom_request_set) - telecom_number_set
+)
 
 # تجمیع به‌ازای ردیف مبدأ: هر ردیف فایل ما در شیت دوم فقط یک بار می‌آید
 # (عیناً با فرمت خودمان)؛ شماره‌های یافت‌نشدهٔ همان ردیف در ستون توضیحی کنارش می‌آیند.
@@ -637,6 +659,18 @@ summary = [
         "تکه‌های IP هم وارد می‌شدند و فهرست بی‌معنی می‌شد؛ به همین دلیل تعریف بالا مستند شده است.",
     ),
     (
+        "ستون «شماره درخواست» مخابرات (فقط برای شیت ۲)",
+        "بعضی از شماره پرونده‌های ما در ستون «شماره درخواست» فایل مخابرات هم هست؛ پس برای تطبیق معکوس، "
+        "توکن‌های آن ستون هم «یافت‌شده در مخابرات» محسوب می‌شوند و شماره‌ای که آنجا باشد از شیت ۲ حذف می‌شود. "
+        f"در این ستون {len(telecom_request_set)} شماره یکتا هست که {len(telecom_request_set - telecom_number_set)} تای آن "
+        "در صمصام/کاروان نیست و به دامنه تطبیق شیت ۲ اضافه شد. از شماره پرونده‌های ما، "
+        f"فقط {len(candidate_only_via_request)} شماره فقط از طریق «شماره درخواست» یافت شد و از فهرست یافت‌نشده‌ها کنار رفت: "
+        + ("، ".join(candidate_only_via_request) if candidate_only_via_request else "—")
+        + " (در ردیف ۴ شیت «شبکه SIP ملل وفام»؛ آن ردیف به‌خاطر توکن هم‌سلولِ دیگرش در بخش پایانی هم‌سلول می‌ماند). "
+        "بقیهٔ شماره‌هایی که در «شماره درخواست» هم بودند، در صمصام/کاروان هم بودند و قبلاً هم یافت‌شده محسوب می‌شدند. "
+        "شیت ۱ بدون تغییر و همچنان فقط بر اساس صمصام/کاروان است.",
+    ),
+    (
         "فرمت نمایش در شیت ۲ (دقیقاً مثل فرمت خودمان)",
         "ردیف‌ها به‌ازای هر شیت مبدأ گروه‌بندی شده‌اند (به ترتیب شیت‌ها در فایل اصلی، و داخل هر گروه به ترتیب "
         "شماره ردیف اصلی). زیر عنوان هر گروه، ردیف عنوان همان شیت و بعد ردیف‌های داده عیناً سلول‌به‌سلول — "
@@ -653,7 +687,7 @@ summary = [
         "شیت ۲ فیلتر سراسری گذاشته نشده؛ هر گروه را جداگانه می‌توان فیلتر/کپی کرد.",
     ),
     ("تعداد شماره یکتای پرونده در فایل ما (دامنه شیت ۲)", len(candidate_tokens)),
-    ("— از این تعداد در فایل مخابرات هست", candidate_in_telecom),
+    ("— از این تعداد در فایل مخابرات هست (صمصام/کاروان یا شماره درخواست)", candidate_in_telecom),
     ("— از این تعداد در مخابرات نیست (یکتا)", candidate_not_in_telecom),
     (
         "تعداد ردیف داده در بخش اصلی شیت ۲ (مغایرت واقعی، هر ردیف مبدأ یک بار)",
@@ -677,6 +711,10 @@ summary = [
     ("SECTION", "آمار مبنا"),
     ("تعداد ردیف‌های داده فایل مخابرات", len(telecom_data)),
     ("تعداد شماره یکتای مخابرات (صمصام/کاروان، بدون 0)", len(telecom_number_set)),
+    (
+        "تعداد شماره یکتای ستون «شماره درخواست» مخابرات (فقط برای تطبیق شیت ۲)",
+        len(telecom_request_set),
+    ),
     (
         "تعداد شماره مخابرات که در فایل ما یافت شد (همه سلول‌ها)",
         len(telecom_number_set) - len(missing_telecom_numbers),
