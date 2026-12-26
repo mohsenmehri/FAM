@@ -40,6 +40,16 @@
    دلیل اینکه جهت دوم روی همهٔ توکن‌های همهٔ سلول‌ها نیست: آن مجموعه شامل
    مبالغ، شناسه‌های قبض/پرداخت، شماره تجمیع صورتحساب‌های قدیمی و تکه‌های IP
    می‌شود و «شماره پرونده» نیست.
+   نمایش شیت دوم دقیقاً با فرمت خود فایل ماست (درخواست کاربر): ردیف‌ها به‌ازای
+   هر شیت مبدأ گروه‌بندی شده‌اند؛ زیر عنوان هر گروه، ردیف عنوان همان شیت و بعد
+   ردیف‌های داده عیناً سلول‌به‌سلول (همان ستون‌ها، همان ترتیب، همان مقادیر)
+   کپی می‌شوند و فقط سه ستون توضیحی ثابت در انتهای شیت (AG:AI) به هر گروه
+   اضافه شده است (شماره‌های یافت‌نشده همان ردیف، ردیف در شیت مبدأ، وضعیت
+   هم‌سلول). هر ردیف مبدأ فقط یک بار می‌آید. ستون‌های انتهایی کاملاً خالی هر
+   شیت مبدأ (فقط قالب‌بندی بدون داده) کپی نشده‌اند؛ هیچ سلول داده‌ای حذف نشده.
+   ردیف‌هایی که فقط توکن دومِ هم‌سلولِ مطابق دارند (مدل خط‌تیره‌ای) در بخش
+   پایانی جداگانهٔ همان شیت آمده‌اند تا هیچ توکنی پنهان نماند، ولی مغایرت
+   خدمتی محسوب نمی‌شوند.
 """
 
 import re
@@ -216,6 +226,7 @@ missing_telecom_numbers = sorted(
 reverse_occurrences = []  # dict per occurrence
 candidate_tokens = set()
 candidate_sheets_used = []
+candidate_header_row = {}  # sheet -> row index (0-based) ردیف عنوان در شیت مبدأ
 
 for sheet, rows in our_rows_by_sheet.items():
     if sheet in EXCLUDE_REVERSE_SHEETS:
@@ -228,6 +239,7 @@ for sheet, rows in our_rows_by_sheet.items():
     if not headers:
         continue
     candidate_sheets_used.append(sheet)
+    candidate_header_row[sheet] = headers[0][0]
     for hr, hc, hname in headers:
         for ri, row in enumerate(rows):
             if ri <= hr or hc >= len(row):
@@ -245,12 +257,6 @@ for sheet, rows in our_rows_by_sheet.items():
             for t in toks:
                 if t in telecom_number_set:
                     continue
-                # پیش‌نمایش کل ردیف در شیت مبنا
-                preview = " | ".join(
-                    cell_to_text(x) for x in row if x is not None and str(x).strip() != ""
-                )
-                if len(preview) > 3000:
-                    preview = preview[:3000] + "…"
                 reverse_occurrences.append(
                     {
                         "token": t,
@@ -261,24 +267,59 @@ for sheet, rows in our_rows_by_sheet.items():
                         "cell_value": cell_to_text(v),
                         "all_tokens": toks,
                         "same_cell_matched": same_cell_matched,
-                        "preview": preview,
                     }
                 )
 
-# مرتب‌سازی: اول مغایرت واقعی (هم‌سلول مطابق ندارد)، بعد هم‌سلول‌ها؛ داخل هر گروه بر اساس شماره
-reverse_occurrences.sort(
-    key=lambda o: (
-        1 if o["same_cell_matched"] else 0,
-        o["token"],
-        our_sheet_order[o["sheet"]],
-        o["row"],
-    )
-)
 reverse_companion_count = sum(1 for o in reverse_occurrences if o["same_cell_matched"])
 reverse_true_count = len(reverse_occurrences) - reverse_companion_count
 reverse_unique = {o["token"] for o in reverse_occurrences}
 candidate_in_telecom = len(candidate_tokens & telecom_number_set)
 candidate_not_in_telecom = len(candidate_tokens - telecom_number_set)
+
+# تجمیع به‌ازای ردیف مبدأ: هر ردیف فایل ما در شیت دوم فقط یک بار می‌آید
+# (عیناً با فرمت خودمان)؛ شماره‌های یافت‌نشدهٔ همان ردیف در ستون توضیحی کنارش می‌آیند.
+reverse_rows_by_key = {}
+for o in reverse_occurrences:
+    key = (o["sheet"], o["row"])
+    entry = reverse_rows_by_key.setdefault(
+        key,
+        {
+            "sheet": o["sheet"],
+            "row": o["row"],
+            "true_tokens": [],
+            "companion_tokens": [],
+            "matched_tokens": [],
+            "cell_values": [],
+        },
+    )
+    bucket = entry["companion_tokens"] if o["same_cell_matched"] else entry["true_tokens"]
+    if o["token"] not in bucket:
+        bucket.append(o["token"])
+    for mt in o["same_cell_matched"]:
+        if mt not in entry["matched_tokens"]:
+            entry["matched_tokens"].append(mt)
+    if o["cell_value"] not in entry["cell_values"]:
+        entry["cell_values"].append(o["cell_value"])
+
+
+def _row_sort_key(e):
+    return (our_sheet_order[e["sheet"]], e["row"])
+
+
+# ردیف‌هایی که دست‌کم یک توکنِ واقعاً یافت‌نشده دارند = مغایرت اصلی شیت دوم
+true_reverse_rows = sorted(
+    [e for e in reverse_rows_by_key.values() if e["true_tokens"]], key=_row_sort_key
+)
+# ردیف‌هایی که فقط توکن دومِ هم‌سلولِ مطابق دارند (مدل خط‌تیره‌ای) = مغایرت نیستند؛
+# در بخش پایانی شیت دوم فقط برای شفافیت می‌آیند تا هیچ توکنی پنهان نماند.
+companion_reverse_rows = sorted(
+    [
+        e
+        for e in reverse_rows_by_key.values()
+        if not e["true_tokens"] and e["companion_tokens"]
+    ],
+    key=_row_sort_key,
+)
 
 # ---------------------------------------------------------------- write output
 wb = openpyxl.Workbook()
@@ -327,52 +368,169 @@ ws1.column_dimensions[get_column_letter(idx_samsam + 1)].width = 18
 ws1.column_dimensions[get_column_letter(idx_karvan + 1)].width = 18
 
 # ----- Sheet 2: فایل-ما-نه-در-مخابرات -----
+# دقیقاً مثل فرمت خودمان: به‌ازای هر شیت مبدأ یک گروه؛ ردیف عنوان همان شیت
+# عیناً و بعد ردیف‌های داده عیناً سلول‌به‌سلول (همان ستون‌ها و ترتیب) کپی می‌شوند.
+# فقط سه ستون توضیحی ثابت در AG:AI (ستون‌های ۳۳ تا ۳۵) به هر گروه اضافه شده است؛
+# ستون AF (۳۲) جداکننده خالی است. ستون‌های انتهایی کاملاً خالی مبدأ برش خورده‌اند.
 ws2 = wb.create_sheet("فایل-ما-نه-در-مخابرات")
+EXTRA_COLS = (33, 34, 35)  # AG, AH, AI
+EXTRA_HEADERS = [
+    "شماره پرونده(های) یافت‌نشده در مخابرات — اضافه‌شده (جزو فرمت اصلی نیست)",
+    "ردیف در شیت مبدأ — اضافه‌شده",
+    "وضعیت هم‌سلول / مقدار سلول پرونده — اضافه‌شده",
+]
+SECTION_FILL = PatternFill("solid", fgColor="D9E2F3")
+COMPANION_FILL = PatternFill("solid", fgColor="FCE4D6")
+EXTRA_FILL = PatternFill("solid", fgColor="FFF2CC")
+N_COLS2 = 35
+
+
+def _last_nonempty_col(row):
+    m = 0
+    for i, v in enumerate(row):
+        if v is not None and str(v).strip() != "":
+            m = i + 1
+    return m
+
+
+def _style_row(ws, r, cols, fill=None, font=None, alignment=None):
+    for c in cols:
+        cell = ws.cell(row=r, column=c)
+        if fill is not None:
+            cell.fill = fill
+        if font is not None:
+            cell.font = font
+        if alignment is not None:
+            cell.alignment = alignment
+
+
+def write_reverse_section(ws, entries, companion=False):
+    """گروه‌بندی بر اساس شیت مبدأ؛ هر گروه: عنوان گروه + ردیف عنوان عینی + ردیف‌های عینی."""
+    grouped = {}
+    for e in entries:
+        grouped.setdefault(e["sheet"], []).append(e)
+    for sheet in sorted(grouped, key=lambda s: our_sheet_order[s]):
+        group = sorted(grouped[sheet], key=lambda e: e["row"])
+        src_rows = our_rows_by_sheet[sheet]
+        hr = candidate_header_row[sheet]
+        trim = _last_nonempty_col(src_rows[hr])
+        for e in group:
+            trim = max(trim, _last_nonempty_col(src_rows[e["row"] - 1]))
+        trim = min(trim, 31)  # ستون‌های توضیحی از AG شروع می‌شوند (۳۳)
+
+        # عنوان گروه
+        ws.append(
+            [f"شیت مبدأ: {sheet} — {len(group)} ردیف"
+             + (" (هم‌سلولِ مطابق؛ مغایرت خدمتی نیست)" if companion else "")]
+            + [None] * (N_COLS2 - 1)
+        )
+        r = ws.max_row
+        _style_row(
+            ws, r, range(1, N_COLS2 + 1),
+            fill=COMPANION_FILL if companion else SECTION_FILL,
+            font=Font(bold=True, size=11),
+        )
+        ws.merge_cells(start_row=r, start_column=1, end_row=r, end_column=N_COLS2)
+        ws.cell(row=r, column=1).alignment = Alignment(vertical="center", wrap_text=True)
+
+        # ردیف عنوان عینیِ شیت مبدأ
+        header_src = src_rows[hr]
+        vals = [None] * N_COLS2
+        for i in range(trim):
+            vals[i] = header_src[i] if i < len(header_src) else None
+        for j, c in enumerate(EXTRA_COLS):
+            vals[c - 1] = EXTRA_HEADERS[j]
+        ws.append(vals)
+        r = ws.max_row
+        _style_row(
+            ws, r, list(range(1, trim + 1)) + list(EXTRA_COLS),
+            fill=HEADER_FILL, font=HEADER_FONT,
+            alignment=Alignment(horizontal="center", vertical="center", wrap_text=True),
+        )
+        ws.row_dimensions[r].height = 54
+
+        # ردیف‌های داده عینی
+        for e in group:
+            src = src_rows[e["row"] - 1]
+            vals = [None] * N_COLS2
+            for i in range(trim):
+                vals[i] = src[i] if i < len(src) else None
+            missing_tokens = list(
+                dict.fromkeys(e["true_tokens"] + e["companion_tokens"])
+            )
+            vals[EXTRA_COLS[0] - 1] = "، ".join(missing_tokens)
+            vals[EXTRA_COLS[1] - 1] = e["row"]
+            if e["matched_tokens"]:
+                parts = [
+                    "شماره مطابق هم‌سلول: "
+                    + "، ".join(e["matched_tokens"])
+                    + " در مخابرات یافت شد (مدل خط‌تیره‌ای)"
+                ]
+                if e["companion_tokens"]:
+                    parts.append(
+                        "توکن هم‌سلولِ یافت‌نشده: " + "، ".join(e["companion_tokens"])
+                    )
+                parts.append("مقدار سلول پرونده: " + " | ".join(e["cell_values"]))
+                status = "؛ ".join(parts)
+            else:
+                status = "هیچ شمارۀ هم‌سلولی در مخابرات نیست"
+            vals[EXTRA_COLS[2] - 1] = status
+            ws.append(vals)
+            r = ws.max_row
+            _style_row(ws, r, EXTRA_COLS, fill=EXTRA_FILL)
+            ws.cell(row=r, column=EXTRA_COLS[0]).number_format = "@"
+            ws.cell(row=r, column=EXTRA_COLS[2]).alignment = Alignment(
+                vertical="top", wrap_text=True
+            )
+            # ارتفاع تقریبی برای دیده‌شدن متن وضعیت
+            ws.row_dimensions[r].height = max(16, min(90, 14 + (len(status) // 60) * 14))
+
+        ws.append([None] * N_COLS2)  # جداکننده بین گروه‌ها
+
+
+# ردیف عنوان کلی شیت (ردیف ۱، ثابت می‌ماند)
 ws2.append(
     [
-        "شماره پرونده (یافت‌نشده در مخابرات)",
-        "نام شیت (فایل ما)",
-        "ردیف در شیت",
-        "ستون پرونده",
-        "مقدار کامل سلول پرونده",
-        "سایر شماره‌های همان سلول",
-        "وضعیت شمارۀ هم‌سلول",
-        "پیش‌نمایش کل ردیف (فیلدهای غیرخالی)",
+        "فایل ما — ردیف‌هایی که شمارۀ پرونده‌شان در فایل مخابرات نیست؛ "
+        "هر گروه عیناً با فرمت شیت مبدأی خودش (همان عنوان و همان ستون‌ها) آمده و "
+        "فقط سه ستون توضیحی AG تا AI به انتهای هر گروه اضافه شده است. "
+        "بخش پایانی: ردیف‌های هم‌سلولِ مطابق که مغایرت نیستند."
     ]
+    + [None] * (N_COLS2 - 1)
 )
-for o in reverse_occurrences:
-    others = "، ".join(t for t in o["all_tokens"] if t != o["token"]) or "—"
-    if o["same_cell_matched"]:
-        same_status = (
-            "هم‌سلولِ مطابق دارد: "
-            + "، ".join(o["same_cell_matched"])
-            + " در مخابرات یافت شد (مدل خط‌تیره‌ای؛ مغایرت خدمتی نیست)"
-        )
-    else:
-        same_status = "هیچ شمارۀ هم‌سلولی در مخابرات نیست"
+ws2.merge_cells(start_row=1, start_column=1, end_row=1, end_column=N_COLS2)
+c1 = ws2.cell(row=1, column=1)
+c1.font = Font(bold=True, size=12)
+c1.fill = SECTION_FILL
+c1.alignment = Alignment(vertical="center", wrap_text=True)
+ws2.row_dimensions[1].height = 42
+
+write_reverse_section(ws2, true_reverse_rows, companion=False)
+
+if companion_reverse_rows:
     ws2.append(
         [
-            o["token"],
-            o["sheet"],
-            o["row"],
-            o["header"],
-            o["cell_value"],
-            others,
-            same_status,
-            o["preview"],
+            "بخش پایانی — فقط برای شفافیت: ردیف‌هایی که فقط توکن دومِ هم‌سلولِ مطابق دارند؛ "
+            "طبق مدل خط‌تیره‌ای (مثل 661840-960111434479) مغایرت محسوب نمی‌شوند و در شمارش مغایرت‌های اصلی نیستند."
         ]
+        + [None] * (N_COLS2 - 1)
     )
-style_header(ws2)
-ws2.auto_filter.ref = ws2.dimensions
-widths2 = [24, 26, 13, 16, 30, 30, 52, 110]
-for i, w in enumerate(widths2, start=1):
-    ws2.column_dimensions[get_column_letter(i)].width = w
-for row in ws2.iter_rows(min_row=2, min_col=1, max_col=1):
-    for cell in row:
-        cell.number_format = "@"
-for row in ws2.iter_rows(min_row=2, min_col=8, max_col=8):
-    for cell in row:
-        cell.alignment = Alignment(vertical="top", wrap_text=True)
+    r = ws2.max_row
+    _style_row(ws2, r, range(1, N_COLS2 + 1), fill=COMPANION_FILL, font=Font(bold=True, size=11))
+    ws2.merge_cells(start_row=r, start_column=1, end_row=r, end_column=N_COLS2)
+    ws2.cell(row=r, column=1).alignment = Alignment(vertical="center", wrap_text=True)
+    ws2.row_dimensions[r].height = 36
+    write_reverse_section(ws2, companion_reverse_rows, companion=True)
+
+ws2.freeze_panes = "A2"
+ws2.sheet_properties.pageSetUpPr.fitToPage = True
+for col in range(1, 32):
+    ws2.column_dimensions[get_column_letter(col)].width = 16
+ws2.column_dimensions["A"].width = 12
+ws2.column_dimensions[get_column_letter(32)].width = 3
+ws2.column_dimensions[get_column_letter(EXTRA_COLS[0])].width = 30
+ws2.column_dimensions[get_column_letter(EXTRA_COLS[1])].width = 16
+ws2.column_dimensions[get_column_letter(EXTRA_COLS[2])].width = 62
 
 # ----- Sheet 3: خلاصه -----
 ws3 = wb.create_sheet("خلاصه")
@@ -444,10 +602,29 @@ summary = [
         "اگر جهت دوم روی همه توکن‌های همه سلول‌ها تعریف می‌شد، مبالغ و شناسه‌های قبض/پرداخت و "
         "تکه‌های IP هم وارد می‌شدند و فهرست بی‌معنی می‌شد؛ به همین دلیل تعریف بالا مستند شده است.",
     ),
+    (
+        "فرمت نمایش در شیت ۲ (دقیقاً مثل فرمت خودمان)",
+        "ردیف‌ها به‌ازای هر شیت مبدأ گروه‌بندی شده‌اند (به ترتیب شیت‌ها در فایل اصلی، و داخل هر گروه به ترتیب "
+        "شماره ردیف اصلی). زیر عنوان هر گروه، ردیف عنوان همان شیت و بعد ردیف‌های داده عیناً سلول‌به‌سلول — "
+        "همان ستون‌ها، همان ترتیب و همان مقادیر شیت مبدأ — کپی شده‌اند؛ پیش‌نمایش چسبیده حذف شده است. "
+        "فقط سه ستون توضیحی ثابت در انتهای شیت (AG تا AI، با پس‌زمینه زرد کم‌رنگ) اضافه شده: شماره‌های یافت‌نشده همان "
+        "ردیف، ردیف در شیت مبدأ و وضعیت هم‌سلول/مقدار سلول پرونده. هر ردیف مبدأ فقط یک بار می‌آید (اگر در یک ردیف دو "
+        "شماره یافت‌نشده باشد، هر دو در ستون توضیحی همان ردیف ذکر می‌شوند). ستون‌های انتهایی کاملاً خالیِ قالب‌بندیِ "
+        "شیت مبدأ (بدون داده) کپی نشده‌اند؛ هیچ سلول داده‌ای حذف نشده است. چون هر گروه عنوان خودش را دارد، روی کل "
+        "شیت ۲ فیلتر سراسری گذاشته نشده؛ هر گروه را جداگانه می‌توان فیلتر/کپی کرد.",
+    ),
     ("تعداد شماره یکتای پرونده در فایل ما (دامنه شیت ۲)", len(candidate_tokens)),
     ("— از این تعداد در فایل مخابرات هست", candidate_in_telecom),
     ("— از این تعداد در مخابرات نیست (یکتا)", candidate_not_in_telecom),
-    ("تعداد ردیف‌های شیت ۲ (به‌ازای هر وقوع در فایل ما)", len(reverse_occurrences)),
+    (
+        "تعداد ردیف داده در بخش اصلی شیت ۲ (مغایرت واقعی، هر ردیف مبدأ یک بار)",
+        len(true_reverse_rows),
+    ),
+    (
+        "— بخش پایانی هم‌سلولِ مطابق (فقط توکن دوم مدل خط‌تیره‌ای؛ مغایرت نیست، برای شفافیت)",
+        len(companion_reverse_rows),
+    ),
+    ("تعداد وقوع توکن یافت‌نشده (به‌ازای هر توکن در هر سلول پرونده)", len(reverse_occurrences)),
     (
         "— از این تعداد مغایرت واقعی (هیچ شمارۀ هم‌سلولی در مخابرات نیست)",
         reverse_true_count,
@@ -518,5 +695,9 @@ print(
 )
 print(
     f"Sheet2 occurrences: {len(reverse_occurrences)} (true={reverse_true_count}, companion={reverse_companion_count})"
+)
+print(
+    f"Sheet2 source rows (exact-format groups): main={len(true_reverse_rows)}, "
+    f"companion_section={len(companion_reverse_rows)}"
 )
 print(f"661840 in telecom? {'661840' in telecom_number_set}; in ours? {'661840' in our_token_set}; locations={loc_661840}")
