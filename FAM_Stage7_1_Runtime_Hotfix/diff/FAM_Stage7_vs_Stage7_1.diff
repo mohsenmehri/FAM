@@ -1,0 +1,127 @@
+--- FAM_Stage7_Adaptive_Hybrid.mq5 (commit 0e9c6eb)
++++ FAM_Stage7_1_Adaptive_Hybrid.mq5 (Stage 7.1 Hotfix)
+@@ -18452,6 +18452,14 @@
+ bool P5_NeedS7H4Adx()    { return (P5_ReqS7H4Adx()     || P5_NeedS7Diag()); }
+ bool P5_NeedS7GannHTF4() { return (P5_ReqS7GannHTF4()  || P5_NeedS7Diag()); }
+ 
++// Stage 7.1 Runtime Hotfix: Resolve PERIOD_CURRENT (0) strictly to effective chart period (_Period).
++// Preserves Fail-Closed enforcement: on M1 chart PERIOD_CURRENT -> PERIOD_M1 (PASS);
++// on any non-M1 chart (M5/M15/M30/H1/H4) PERIOD_CURRENT -> non-M1 != PERIOD_M1 (FAIL-CLOSED).
++ENUM_TIMEFRAMES P5_ResolveEffectiveTF(const ENUM_TIMEFRAMES tf)
++{
++   return (tf == PERIOD_CURRENT ? (ENUM_TIMEFRAMES)_Period : tf);
++}
++
+ bool P5_Init()
+ {
+    g_p5_initialized        = false;
+@@ -18518,25 +18526,61 @@
+       Print("PHASE5_INIT_ERROR|Required g_tf[M30].handle_adx is INVALID_HANDLE");
+       return false;
+    }
+-   // Stage 7 required handles verification (strictly per active mode; ZERO impact on R0/R1/HC1/HB1/HB5/HHR2/HB1_NO_DBPS!)
+-   if(P5_ReqS7EMAs())
++   // Stage 7.1 Runtime Hotfix: Resolve effective timeframes (PERIOD_CURRENT -> _Period) & verify ALL 24 EMA handles.
++   // Strictly Fail-Closed for modes where P5_ReqS7EMAs()==true; ZERO init abort impact on R0/R1/HC1/HB1/HB5/HHR2/HB1_NO_DBPS/HB5_T01_SOFT!
++   int s7_ema24_valid_handles = 0;
+    {
+       const ENUM_TIMEFRAMES exp_tfs[6] = {PERIOD_M1, PERIOD_M5, PERIOD_M15, PERIOD_M30, PERIOD_H1, PERIOD_H4};
+       for(int t = 0; t < TF_COUNT; t++)
+       {
+-         if(g_tf[t].timeframe != exp_tfs[t] ||
+-            g_tf[t].handle_ema_20 == INVALID_HANDLE || g_tf[t].handle_ema_50 == INVALID_HANDLE ||
+-            g_tf[t].handle_ema_100 == INVALID_HANDLE || g_tf[t].handle_ema_200 == INVALID_HANDLE)
++         const ENUM_TIMEFRAMES raw_tf = g_tf[t].timeframe;
++         const ENUM_TIMEFRAMES eff_tf = P5_ResolveEffectiveTF(raw_tf);
++         const bool tf_ok   = (eff_tf == exp_tfs[t]);
++         const bool h20_ok  = (g_tf[t].handle_ema_20  != INVALID_HANDLE);
++         const bool h50_ok  = (g_tf[t].handle_ema_50  != INVALID_HANDLE);
++         const bool h100_ok = (g_tf[t].handle_ema_100 != INVALID_HANDLE);
++         const bool h200_ok = (g_tf[t].handle_ema_200 != INVALID_HANDLE);
++         if(tf_ok)
+          {
+-            Print("PHASE5_INIT_ERROR|Required Stage 7 EMA handles or timeframe slot invalid at tf_idx=", t);
+-            return false;
++            if(h20_ok)  s7_ema24_valid_handles++;
++            if(h50_ok)  s7_ema24_valid_handles++;
++            if(h100_ok) s7_ema24_valid_handles++;
++            if(h200_ok) s7_ema24_valid_handles++;
+          }
+-      }
+-   }
+-   if(P5_ReqS7H4Adx() && (g_tf[TF_IDX_H4].timeframe != PERIOD_H4 || g_tf[TF_IDX_H4].handle_adx == INVALID_HANDLE))
+-   {
+-      Print("PHASE5_INIT_ERROR|Required g_tf[H4].handle_adx is INVALID_HANDLE or timeframe mismatch");
+-      return false;
++         if(!tf_ok || !h20_ok || !h50_ok || !h100_ok || !h200_ok)
++         {
++            if(P5_ReqS7EMAs())
++            {
++               Print("PHASE5_INIT_ERROR|Required Stage 7 EMA handles or effective timeframe invalid|tf_idx=", t,
++                     "|RawTF=", EnumToString(raw_tf), "|EffTF=", EnumToString(eff_tf),
++                     "|ExpTF=", EnumToString(exp_tfs[t]), "|ChartPeriod=", EnumToString((ENUM_TIMEFRAMES)_Period),
++                     "|H20=", (h20_ok ? "OK" : "INVALID"), "|H50=", (h50_ok ? "OK" : "INVALID"),
++                     "|H100=", (h100_ok ? "OK" : "INVALID"), "|H200=", (h200_ok ? "OK" : "INVALID"));
++               return false;
++            }
++            else if(P5_NeedS7EMAs())
++            {
++               Print("PHASE5_DIAG_WARN|Stage7_EMA_Slot_Invalid_DiagOnly|tf_idx=", t,
++                     "|RawTF=", EnumToString(raw_tf), "|EffTF=", EnumToString(eff_tf),
++                     "|ExpTF=", EnumToString(exp_tfs[t]), "|TradingUnaffected=YES");
++            }
++         }
++      }
++      if(P5_ReqS7EMAs() && s7_ema24_valid_handles != 24)
++      {
++         Print("PHASE5_INIT_ERROR|Required Stage 7 EMA handle count incomplete|Valid=", s7_ema24_valid_handles, "|Expected=24");
++         return false;
++      }
++   }
++   if(P5_ReqS7H4Adx())
++   {
++      const ENUM_TIMEFRAMES eff_h4 = P5_ResolveEffectiveTF(g_tf[TF_IDX_H4].timeframe);
++      if(eff_h4 != PERIOD_H4 || g_tf[TF_IDX_H4].handle_adx == INVALID_HANDLE)
++      {
++         Print("PHASE5_INIT_ERROR|Required g_tf[H4].handle_adx is INVALID_HANDLE or effective timeframe mismatch|EffTF=",
++               EnumToString(eff_h4), "|ExpTF=PERIOD_H4");
++         return false;
++      }
+    }
+ 
+    // CSV logging is strictly observational: FileOpen failure NEVER aborts OnInit (especially OFF mode)!
+@@ -18583,6 +18627,8 @@
+                "|LogAllFeats=", (inp_p5_log_all_feats ? "true" : "false"),
+                "|S4LogFeats=", (inp_p5_s4_log_features ? "true" : "false"),
+                "|S7LogFeats=", (inp_p5_s7_log_features ? "true" : "false"),
++               "|S7Hotfix=7.1|MainEffTF=", TFToStr(P5_ResolveEffectiveTF(g_tf[0].timeframe)),
++               "|EMA24Handles=", IntegerToString(s7_ema24_valid_handles), "/24",
+                "|CSV=", TerminalInfoString(TERMINAL_COMMONDATA_PATH), "\\Files\\", g_p5_csv_filename);
+       }
+    }
+@@ -19255,8 +19301,9 @@
+ 
+    for(int t = 0; t < TF_COUNT; t++)
+    {
+-      ENUM_TIMEFRAMES tf = exp_tfs[t];
+-      if(g_tf[t].timeframe != tf)
++      const ENUM_TIMEFRAMES tf     = exp_tfs[t];
++      const ENUM_TIMEFRAMES eff_tf = P5_ResolveEffectiveTF(g_tf[t].timeframe);
++      if(eff_tf != tf)
+       {
+          if(first_err == "") first_err = "INVALID_EMA_TF_MISMATCH_" + tf_names[t];
+          tf_summary += (t == 0 ? "" : "|") + "NA";
+@@ -19364,9 +19411,10 @@
+ {
+    ev.s7_h4_evaluated = true;
+    ev.s7_h4_valid     = false;
+-   const int h4       = g_tf[TF_IDX_H4].handle_adx;
+-   const int adx_p    = MathMax(2, inp_adx_period);
+-   if(g_tf[TF_IDX_H4].timeframe != PERIOD_H4 || h4 == INVALID_HANDLE)
++   const int h4                 = g_tf[TF_IDX_H4].handle_adx;
++   const int adx_p              = MathMax(2, inp_adx_period);
++   const ENUM_TIMEFRAMES eff_h4 = P5_ResolveEffectiveTF(g_tf[TF_IDX_H4].timeframe);
++   if(eff_h4 != PERIOD_H4 || h4 == INVALID_HANDLE)
+       { ev.s7_h4_reason = "INVALID_H4_ADX_HANDLE"; return; }
+    if(Bars(_Symbol, PERIOD_H4) <= (P5_S7_CLOSED_SHIFT + adx_p))
+       { ev.s7_h4_reason = "INVALID_H4_ADX_WARMUP_HISTORY"; return; }
