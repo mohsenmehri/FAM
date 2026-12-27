@@ -1,0 +1,81 @@
+{
+  "Q1_how_many_of_11_actually_ran": {
+    "count": 10,
+    "present_and_completed": [
+      "S7_R0_CONTROL",
+      "S7_R1_REFERENCE",
+      "S7_HC1",
+      "S7_HC4",
+      "S7_HB1",
+      "S7_HB5",
+      "S7_HB4_STEAM",
+      "S7_HC6_STEAM",
+      "S7_HB1_NO_DBPS",
+      "S7_HB5_T01_SOFT"
+    ],
+    "missing_never_uploaded": [
+      "S7_HHR2"
+    ],
+    "note": "10/11 folders exist on origin/main@7f157cce61 and ran to 'Test passed'; S7_HHR2 is completely absent. Note S7_R0_CONTROL ran as a 2-pass Forward split on Machine A, and S7_HB5 log has a user-stopped Run #1 before clean Run #2."
+  },
+  "Q2_how_many_matched_reference_set_exactly": {
+    "count": 10,
+    "detail": "All 10/10 present builds matched 245/245 EA input parameters (233 exact string match + 12 numeric formatting-only diffs such as 30.000000 vs 30.00; 0 real mismatches, 0 missing, 0 extra). However, S7_R0_CONTROL mismatched Strategy Tester config (ToDate=2026.12.24, Forward=1/2 split, Machine A 3,880B XAUUSD)."
+  },
+  "Q3_how_many_valid_for_comparative_scientific_analysis": {
+    "full_stage7_official_gonogo_ready": 0,
+    "valid_for_internal_machine_b_trade_balance_stop_comparison": 9,
+    "valid_with_full_stage7_1_ema24_diagnostics": 8,
+    "detail": "0/11 are ready for full Stage 7 pre-registered Official Equity DD Go/No-Go certification because ALL 10 archives lack Official MT5 HTML/XML reports (no Official Equity DD, no Delays confirmation) and EX5/Compile logs. 9/11 (all Machine B runs: S7_R1_REFERENCE + 8 Stage 7.1 builds) share 100% identical Machine B environment (3,720B XAUUSD, Forward=No, 2014.01.01-2026.08.21, 0 session inconsistencies across 2,447 ALLOW signals) and are internally comparable on realized Balance/Stops/TP/PF/Signal metrics; 8/11 of those also have 100% valid Stage 7.1 EMA24 diagnostics. S7_R0_CONTROL is INVALID for comparative analysis against the 9 Machine B builds (Machine A 3,880B XAUUSD + Forward=1/2 + mid-test $100k reset + FILE_COMMON overwrite + Stage 7.0 EMA bug)."
+  },
+  "Q4_which_must_be_rerun_and_why": {
+    "mandatory_reruns_on_machine_b_with_stage_7_1": [
+      {
+        "BuildID": "S7_R0_CONTROL",
+        "Reason": "Must re-run on Machine B (i5-11400, 3,720B XAUUSD) with Stage 7.1, Forward=No, 2014.01.01->2026.08.21, saving Official MT5 HTML/XML Report. Fixes 5 defects at once: Forward=1/2 mid-test reset, ToDate=2026.12.24, Machine A vs B symbol-session mismatch (120/121 trades), FILE_COMMON Pass-2 overwrite, and Stage 7.0 EMA24 bug."
+      },
+      {
+        "BuildID": "S7_HHR2",
+        "Reason": "Completely MISSING from origin/main. Must run on Machine B (3,720B XAUUSD) with Stage 7.1, Forward=No, 2014.01.01->2026.08.21, saving Official MT5 HTML/XML Report."
+      }
+    ],
+    "recommended_optional_rerun": [
+      {
+        "BuildID": "S7_R1_REFERENCE",
+        "Reason": "Real trading S4_R1_M14 already matches Machine B, so re-run is NOT strictly required for trade metrics if its Official MT5 HTML/XML report already exists; HOWEVER, re-running on Machine B with Stage 7.1 is strongly recommended if Official HTML/XML was not saved OR to unify all 11 archives on Stage 7.1 with valid EMA24 diagnostics."
+      }
+    ],
+    "conditional_reruns_only_if_html_xml_not_saved": [
+      "S7_HC1",
+      "S7_HC4",
+      "S7_HB1",
+      "S7_HB5",
+      "S7_HB4_STEAM",
+      "S7_HC6_STEAM",
+      "S7_HB1_NO_DBPS",
+      "S7_HB5_T01_SOFT"
+    ]
+  },
+  "Q5_what_files_or_backtests_user_must_still_upload": [
+    "1. Full backtest archive + Official MT5 HTML/XML report for S7_R0_CONTROL (re-run on Machine B with Stage 7.1, Forward=No, 2014.01.01->2026.08.21).",
+    "2. Full backtest archive + Official MT5 HTML/XML report for S7_HHR2 (new run on Machine B with Stage 7.1, Forward=No, 2014.01.01->2026.08.21).",
+    "3. Official MT5 Strategy Tester HTML (or XML) Reports for all 9 existing Machine B runs (S7_R1_REFERENCE, S7_HC1, S7_HC4, S7_HB1, S7_HB5, S7_HB4_STEAM, S7_HC6_STEAM, S7_HB1_NO_DBPS, S7_HB5_T01_SOFT) \u2014 mandatory for Official Equity DD and Delays: Zero latency verification.",
+    "4. Compiled Stage 7.1 binary (FAM_Stage7_1_Adaptive_Hybrid.ex5 / exact EX5 run on Machine B), source .mq5, and MetaEditor Compile Log (0 errors) for cryptographic SHA-256 binary provenance.",
+    "5. Optional but clean: Stage 7.1 re-run of S7_R1_REFERENCE on Machine B (if its HTML report was not saved, or to fix its broken Stage 7.0 EMA24 diagnostic columns)."
+  ],
+  "Q6_is_R0_dataset_complete_for_future_research_across_all_11_filters": {
+    "answer": "NO",
+    "reasons": [
+      "1. S7_EMAs_Valid = 0/7,637 (0.00%, INVALID_EMA_TF_MISMATCH_M1) due to Stage 7.0 PERIOD_CURRENT bug -> S7_EMAs_Ag24 is blank on all 7,637 rows, and S7_WouldPass_HC4 (1,382 diffs), S7_WouldPass_HB4_STEAM (1,227 diffs), and S7_WouldPass_HC6_STEAM (1,118 diffs) are completely broken (all 0).",
+      "2. Forward=1/2 split at 2020.06.28 with mid-test $100,000 reset broke continuous equity/balance/drawdown trajectories and restarted SetupIDs at 1 in Pass 2.",
+      "3. FILE_COMMON Pass-2 overwrite destroyed all 936 Pass-1 setups (2014-2020) in PositionOpenDataset_XAUUSD.csv, StepPlacementResearch_XAUUSD.csv, Step1_OutcomeComparison_XAUUSD.csv, ProfileStats_XAUUSD_D_FULL.csv, and PositionOpenSummary_XAUUSD.txt.",
+      "4. Machine A 3,880-byte XAUUSD symbol spec does not match Machine B's 3,720-byte XAUUSD spec (120/121 Machine-B-blocked rollover signals were opened in R0), so R0 cannot serve as a matched control baseline for the 9 Machine B runs.",
+      "NOTE: Even without re-running R0, the 8 Stage 7.1 SignalGate CSVs already contain identical, 100% valid pre-entry features & 11-filter counterfactuals for all 7,637 signals \u2014 BUT they do NOT contain realized trade outcomes for signals filtered out by those tighter filters, so a fresh Machine B Stage 7.1 Forward=No single-pass S7_R0_CONTROL run is strictly mandatory as the complete 11-filter master outcome dataset!"
+    ]
+  },
+  "verdict_distribution": {
+    "CONFIG_MISMATCH": 1,
+    "PASS_WITH_DIAGNOSTIC_LIMITATIONS": 9,
+    "MISSING": 1
+  }
+}
