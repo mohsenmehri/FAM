@@ -1,0 +1,2 @@
+# Publication status
+This GitHub commit contains the report, scripts and compact audit tables only. The complete 35-file archive (including PDF, 7637-signal matrix and large run/outcome ledgers, full SHA256 manifest) was delivered separately as FAM_Stage14_1_Complete.zip because direct Git push was not authenticated. Full package local Git commit: b04991b79af80b528201c10360cd372a4532b0f1. Do not interpret this branch as a complete copy of the package.
