@@ -1,0 +1,104 @@
+--- FAM_Stage13_Adaptive_Recovery_MT5_Builds/src/FAM_Stage13_Adaptive_Filter.mq5	2026-12-28 14:44:05.835450589 +0000
++++ FAM_Stage13_1_PreBacktest_Hotfix/src/FAM_Stage13_Adaptive_Filter.mq5	2026-12-28 14:44:45.639906545 +0000
+@@ -18304,6 +18304,9 @@
+    bool     s11_wp_b9;
+    bool     s11_wp_d6;
+    bool     s11_wp_d8;
++   bool     s13_wp_con_b9_emagann;
++   bool     s13_wp_bal_b2_both;
++   bool     s13_wp_rec_d8_no_badsoft;
+ 
+    bool     score_valid;
+    double   risk_score;
+@@ -18376,6 +18379,7 @@
+       s11_wp_soft             = false; s11_wp_b2         = false;
+       s11_wp_c2               = false; s11_wp_b9         = false;
+       s11_wp_d6               = false; s11_wp_d8         = false;
++      s13_wp_con_b9_emagann   = false; s13_wp_bal_b2_both = false; s13_wp_rec_d8_no_badsoft = false;
+ 
+       score_valid        = false; risk_score = 0.0;
+       req_valid          = true;  allow      = true;
+@@ -18701,7 +18705,7 @@
+          hdr += ",S7_Gann_HTF4_Valid,S7_Gann_HTF4_Reason,S7_Gann_M15,S7_Gann_M30,S7_Gann_H1,S7_Gann_H4,S7_Gann_HTF4_Aligned";
+          hdr += ",S7_WouldPass_R0,S7_WouldPass_R1,S7_WouldPass_HC1,S7_WouldPass_HC4,S7_WouldPass_HB1,S7_WouldPass_HB5,S7_WouldPass_HHR2,S7_WouldPass_HB4_STEAM,S7_WouldPass_HC6_STEAM,S7_WouldPass_HB1_NO_DBPS,S7_WouldPass_HB5_T01_SOFT";
+          hdr += ",S11_M5_E200_Valid,S11_M5_E200_Reason,S11_M5_BarTime,S11_M5_EMA200,S11_M5_ATR,S11_M5_AgEMA200_ATR";
+-         hdr += ",S11_WouldPass_R0,S11_WouldPass_HB5,S11_WouldPass_SOFT,S11_WouldPass_B2,S11_WouldPass_C2,S11_WouldPass_B9,S11_WouldPass_D6,S11_WouldPass_D8";
++         hdr += ",S11_WouldPass_R0,S11_WouldPass_HB5,S11_WouldPass_SOFT,S11_WouldPass_B2,S11_WouldPass_C2,S11_WouldPass_B9,S11_WouldPass_D6,S11_WouldPass_D8,S13_WouldPass_CON_B9_EMAGANN,S13_WouldPass_BAL_B2_BOTH,S13_WouldPass_REC_D8_NO_BADSOFT";
+          uint hdr_written = FileWriteString(g_p5_gate_file, hdr + "\r\n");
+          if(hdr_written == 0)
+          {
+@@ -20169,11 +20173,10 @@
+    else if(mode == P5_MODE_S13_CON_B9_EMAGANN)
+    {
+       bool b9_ok = false, d8_ok = false;
+-      string dummy_d = "", dummy_r = "";
+-      double dummy_t = 0.0;
+-      P5_EvaluateStage11Mode(P5_MODE_S11_B9, ev, b9_ok, dummy_d, dummy_r, dummy_t);
+-      P5_EvaluateStage11Mode(P5_MODE_S11_D8, ev, d8_ok, dummy_d, dummy_r, dummy_t);
+-      const bool soft_band = (!orig_band && ev.rsi_slope5 > -1.3185 && ev.rsi_slope5 <= -0.80);
++      string dummy_d = "", dummy_r = "", dummy_v = "";
++      P5_EvalStage11Rule(P5_MODE_S11_B9, ev, b9_ok, dummy_d, dummy_r, dummy_v);
++      P5_EvalStage11Rule(P5_MODE_S11_D8, ev, d8_ok, dummy_d, dummy_r, dummy_v);
++      const bool soft_band = (ev.rsi_valid && !orig_band && ev.rsi_slope > -1.3185 && ev.rsi_slope <= -0.80);
+       const bool rec_ok = d8_ok && soft_band && ev.s7_emas_valid && ev.s7_gann_htf4_valid && (ema24 >= 21) && (gann4 >= 1);
+       pass_mode = (b9_ok || rec_ok);
+       if(!pass_mode) fail_tag = "S13_CON_B9_EMAGANN_FAIL";
+@@ -20181,11 +20184,10 @@
+    else if(mode == P5_MODE_S13_BAL_B2_BOTH)
+    {
+       bool b2_ok = false, d8_ok = false;
+-      string dummy_d = "", dummy_r = "";
+-      double dummy_t = 0.0;
+-      P5_EvaluateStage11Mode(P5_MODE_S11_B2, ev, b2_ok, dummy_d, dummy_r, dummy_t);
+-      P5_EvaluateStage11Mode(P5_MODE_S11_D8, ev, d8_ok, dummy_d, dummy_r, dummy_t);
+-      const bool soft_band = (!orig_band && ev.rsi_slope5 > -1.3185 && ev.rsi_slope5 <= -0.80);
++      string dummy_d = "", dummy_r = "", dummy_v = "";
++      P5_EvalStage11Rule(P5_MODE_S11_B2, ev, b2_ok, dummy_d, dummy_r, dummy_v);
++      P5_EvalStage11Rule(P5_MODE_S11_D8, ev, d8_ok, dummy_d, dummy_r, dummy_v);
++      const bool soft_band = (ev.rsi_valid && !orig_band && ev.rsi_slope > -1.3185 && ev.rsi_slope <= -0.80);
+       const bool gann_rec = ev.s7_gann_htf4_valid && (gann4 >= 2);
+       const bool ema_gann_rec = ev.s7_emas_valid && ev.s7_gann_htf4_valid && (ema24 >= 21) && (gann4 >= 1);
+       pass_mode = (b2_ok || (d8_ok && soft_band && (gann_rec || ema_gann_rec)));
+@@ -20194,10 +20196,9 @@
+    else if(mode == P5_MODE_S13_REC_D8_NO_BADSOFT)
+    {
+       bool d8_ok = false;
+-      string dummy_d = "", dummy_r = "";
+-      double dummy_t = 0.0;
+-      P5_EvaluateStage11Mode(P5_MODE_S11_D8, ev, d8_ok, dummy_d, dummy_r, dummy_t);
+-      const bool soft_band = (!orig_band && ev.rsi_slope5 > -1.3185 && ev.rsi_slope5 <= -0.80);
++      string dummy_d = "", dummy_r = "", dummy_v = "";
++      P5_EvalStage11Rule(P5_MODE_S11_D8, ev, d8_ok, dummy_d, dummy_r, dummy_v);
++      const bool soft_band = (ev.rsi_valid && !orig_band && ev.rsi_slope > -1.3185 && ev.rsi_slope <= -0.80);
+       const bool bad_soft = soft_band && (!ev.s7_emas_valid || !ev.s7_gann_htf4_valid || (ema24 <= 20 && gann4 == 0));
+       pass_mode = (d8_ok && !bad_soft);
+       if(!pass_mode) fail_tag = "S13_REC_D8_NO_BADSOFT_FAIL";
+@@ -20228,6 +20229,9 @@
+    P5_EvalStage11Rule(P5_MODE_S11_B9, ev, ev.s11_wp_b9, td, tr, tv);
+    P5_EvalStage11Rule(P5_MODE_S11_D6, ev, ev.s11_wp_d6, td, tr, tv);
+    P5_EvalStage11Rule(P5_MODE_S11_D8, ev, ev.s11_wp_d8, td, tr, tv);
++   P5_EvalStage11Rule(P5_MODE_S13_CON_B9_EMAGANN, ev, ev.s13_wp_con_b9_emagann, td, tr, tv);
++   P5_EvalStage11Rule(P5_MODE_S13_BAL_B2_BOTH, ev, ev.s13_wp_bal_b2_both, td, tr, tv);
++   P5_EvalStage11Rule(P5_MODE_S13_REC_D8_NO_BADSOFT, ev, ev.s13_wp_rec_d8_no_badsoft, td, tr, tv);
+    ev.s11_cf_computed = true;
+ }
+ 
+@@ -20489,6 +20493,9 @@
+    string s11_b9    = (ev.s11_cf_computed ? (ev.s11_wp_b9   ? "1" : "0") : "");
+    string s11_d6    = (ev.s11_cf_computed ? (ev.s11_wp_d6   ? "1" : "0") : "");
+    string s11_d8    = (ev.s11_cf_computed ? (ev.s11_wp_d8   ? "1" : "0") : "");
++   string s13_con   = (ev.s11_cf_computed ? (ev.s13_wp_con_b9_emagann   ? "1" : "0") : "");
++   string s13_bal   = (ev.s11_cf_computed ? (ev.s13_wp_bal_b2_both      ? "1" : "0") : "");
++   string s13_rec   = (ev.s11_cf_computed ? (ev.s13_wp_rec_d8_no_badsoft? "1" : "0") : "");
+ 
+    int tot_act = 0, same_act = 0, opp_act = 0;
+    string act_ids = "";
+@@ -20636,7 +20643,7 @@
+       s11_c2 + "," +
+       s11_b9 + "," +
+       s11_d6 + "," +
+-      s11_d8;
++      s11_d8 + "," + s13_con + "," + s13_bal + "," + s13_rec;
+ 
+    uint written = FileWriteString(g_p5_gate_file, row + "\r\n");
+    if(written == 0)
