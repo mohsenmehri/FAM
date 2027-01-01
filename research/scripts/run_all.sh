@@ -20,3 +20,7 @@ python3 research/scripts/15_package_reproduction.py
 python3 research/scripts/16_stage34_forensics.py
 python3 research/scripts/17_stage34_divergence_indicators.py
 python3 research/scripts/18_stage34_verdicts_and_workbook.py
+# Stage 35 - divergence engine audit and pivot research
+python3 research/scripts/19_stage35_engine_audit.py
+python3 research/scripts/20_stage35_pivot_algorithms.py
+python3 research/scripts/21_stage35_verdicts_and_workbook.py

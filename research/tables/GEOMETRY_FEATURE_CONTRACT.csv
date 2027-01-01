@@ -1,0 +1,15 @@
+feature,unit,formula,source_line,pre_entry,measured_stat
+P1/P2/P3 time,bar index / datetime,ReferenceAddPair: price pivot centre + latest RSI pivot within inp_reference_match_bars=3,16772-16791,True,gap12 median 19 bars
+price prominence,USD,Prom1..3 from S18_RecordCandidate,50371,True,median 1.4924 / 1.4950 / 1.4157
+ATR-normalised price distance,x ATR14,"D_bps = |p3-p1|/ATR14*1e4 (DBps), step distance D = ATR14*2.5","17177, 16900",True,ATR14 median 0.4553
+time separation,bars,"gap12 = P2index-P1index, gap23 = P3index-P2index, span = P3-P1",17088-17090,True,"gap12 8-82, gap23 8-81, span 16-90"
+price slope (normalised),USD/bar,"(p2-p1)/gap12 and (p3-p2)/gap23, sign-flipped for SELL",derived,True,see per-signal ledger
+RSI slope (normalised),RSI points/bar,(r2-r1)/gap12 and (r3-r2)/gap23,derived,True,see per-signal ledger
+slope ratio,dimensionless,((p3-p1)/span) / ((r3-r1)/span) = dP/dRSI,derived,True,see per-signal ledger
+line clearance margin,USD (price) or RSI points,"ReferenceLineClear: every bar strictly between x1 and x2 must stay on the correct side of the interpolated line, tolerance pt=ATR14*inp_reference_price_tolerance_atr=0",16793-16806,True,LineCheckEnabled=1 in 8056/8056
+segment clearance,boolean,"ReferenceSegmentClear = LineClear(P1,P2) AND LineClear(P2,P3) on price AND RSI with tolerance rt=inp_reference_rsi_tolerance=0",16807-16812,True,enabled in all candidates (inp_reference_check_line=true)
+zone configuration,enum,CheckZoneConfig PIVOT_DONT_CARE for P1/P2/P3 (shipped),"20959, 1105-1107",True,no zone restriction in this run
+active end,bar index,a.pi <= state.active_end rejects reused pivots,17080,True,state.active_end updated at 17054
+confirmation delay,bars,"pivot confirmed only when center + inp_reference_pivot_right == g_ref_index, right=1",16756,True,RightBars=1 for all candidates -> 1 bar delay
+score / ranking,points,Score = PriceScore+RSIScore+PromScore+SymScore+ZoneScore; ReferenceFindPattern returns the first valid (longest span) triple,"16893-17011, 17068",True,"Score median 60.04, rank1 7637 of 8056"
+RSI/price synchronisation error,bars,centre_rsi <= centre_price and centre_price-centre_rsi <= inp_reference_match_bars,16778,True,enforced at 3 bars maximum

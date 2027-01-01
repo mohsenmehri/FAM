@@ -1,0 +1,30 @@
+test,expectation,observed,result,note
+valid bullish divergence detected - A_fixed,detect the true pivot,pivot at 40 -> found,PASS,
+valid bullish divergence detected - B_prominence,detect the true pivot,pivot at 40 -> found,PASS,
+valid bullish divergence detected - C_adaptive,detect the true pivot,pivot at 40 -> found,PASS,
+valid bullish divergence detected - D_multiscale,detect the true pivot,pivot at 40 -> found,PASS,
+valid bullish divergence detected - E_swing,detect the true pivot,pivot at 40 -> found,PASS,
+valid bullish divergence detected - F_noise,detect the true pivot,pivot at 40 -> missed,FAIL,
+valid bullish divergence detected - G_sync,detect the true pivot,pivot at 40 -> found,PASS,
+valid bearish divergence detected - A_fixed,detect the true pivot,pivot at 15 -> found,PASS,
+valid bearish divergence detected - B_prominence,detect the true pivot,pivot at 15 -> found,PASS,
+valid bearish divergence detected - C_adaptive,detect the true pivot,pivot at 15 -> found,PASS,
+valid bearish divergence detected - D_multiscale,detect the true pivot,pivot at 15 -> found,PASS,
+valid bearish divergence detected - E_swing,detect the true pivot,pivot at 15 -> found,PASS,
+valid bearish divergence detected - F_noise,detect the true pivot,pivot at 15 -> missed,FAIL,
+valid bearish divergence detected - G_sync,detect the true pivot,pivot at 15 -> found,PASS,
+hidden divergence is not labelled regular,price higher low + RSI lower low,"found hidden pair (30, 34)",PASS,the engine has no explicit switch; classification is implicit
+perfectly flat series (tick-quantised) produces no pivot,0 pivots,0 pivots,PASS,strict comparison + newest-tie rule; no tolerance is needed when quotes are flat
++-1 tick jitter around one level: pivots appear,A creates micro-pivots,"A=99, B(with 0.25 ATR prominence)=0",PASS,"with price_tolerance_atr=0 and rsi_tolerance=0 the engine has no minimum prominence guard, so comment-level noise can create candidate pivots"
+equal-price pivots counted once,no duplicate index,80 unique indices,PASS,
+flat RSI yields no synchronised pair (G),0 pairs,0 pairs,PASS,
+strong opposite trend still yields pivots,> 0 pivots,221 highs,PASS,
+heavy noise: does D remove any pivot that A keeps,D must differ from A to add information,"A=225, D=225",FAIL,
+price rescale x100 keeps the pivot indices,identical index set,189 vs 189,PASS,
+ATR regime change does not crash B,B returns a list in both regimes,"low=131, high=214",PASS,
+unconfirmed last bar cannot be a pivot,no pivot at the final bar,pivot at last bar: False,PASS,
+appending future bars never changes past pivots,identical past index set,"188 vs 188, symmetric difference 0",PASS,
+missing block does not raise,no exception,206 pivots with 20 NaN bars,PASS,"NaN turns any comparison false, so the engine silently rejects those windows"
+multiple candidates in one state are enumerable,>1 candidate,the shipped engine keeps rank 1 only; 419 rank>1 constructions were dropped,PASS,see MULTISCALE_DIVERGENCE_RESEARCH.csv
+LONG/SHORT symmetry of the pivot detector,counts within 20% of each other on a symmetric series,A_fixed:189/209; B_prominence:188/207; C_adaptive:236/261; D_multiscale:189/209; E_swing:146/170; F_noise:128/121; G_sync:176/199,PASS,asymmetry beyond noise would indicate a directional bias in the detector
+ranking disagreement between algorithms,"documented, not hidden","A/D/G return different pivot sets, so their rank-1 candidate can differ",PASS,any multi-engine comparison must report the rank-1 mismatch rate
