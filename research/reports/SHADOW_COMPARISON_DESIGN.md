@@ -5,7 +5,15 @@ Stage 35.1 · extends `SHADOW_OBSERVER_SPECIFICATION.md`
 
 ---
 
-## 0. Why three paths and not one
+## 0. Architectures preserved for offline comparison
+
+A0 (Control), A1a (post-selection prominence filter), A1b (in-loop continuation),
+A1c (score ranking) and A1d (prominence ranking) are kept as **offline research
+architectures only**. None of them is promoted to a trading engine in this stage, and none
+may send an order. Their measured effect sizes are in `A1_SUBSTITUTION_CHANNELS.csv`;
+A2 (alternative-candidate selection) additionally requires the Stage-19 package.
+
+## 0.1 Why three paths and not one
 
 The question "is the divergence engine good?" is not one question. Three separable
 questions exist, and they must be measured on the **same** candidate population:
@@ -16,10 +24,15 @@ questions exist, and they must be measured on the **same** candidate population:
 | **A1** Normalised geometry | does an ATR-normalised prominence decision add information? | the **signal set** (and, in A1c/A1d form, the executed identity) |
 | **A2** Alternative-candidate selection | should the engine trade a rival triple instead of the first-valid one? | the executed **identity**, chosen from the 419-rival pool |
 
-A2 is **not admissible** today: it requires sufficient Stage-19 evidence, and no Stage-19
-package exists in this repository or in the delivery channel (`Div/` contains stage18 and
-stage20 only; `find` returns nothing for `*stage19*`). Recording the slot and its
-preconditions is legitimate; running the path is not.
+A2 is **PENDING**, not rejected. Stage 19 has already been performed and its package is held
+separately by the user; it is not in this repository (`Div/` contains stage18 and stage20
+only) nor in the delivery channel, so its evidence cannot be read here. Consequences:
+
+* the 402-state / 419-alternate / 103-rank-change findings must **not** be described as new
+  until that package is compared with `ALTERNATIVE_419_CANDIDATES.csv`;
+* A2's preconditions are **pending**, not unmet;
+* A2 may not be executed in an observer run until the package has been read and the
+  comparison recorded.
 
 ## 1. Compile-time no-order guard
 
@@ -122,4 +135,4 @@ of M1 (~6.0 M bars) budget ~18 M rows; rotate files monthly and validate the sch
 | 2 | deal-level fills for matched outcomes (M2/M3) | **MISSING** — blocks every A1/A2 profit statement |
 | 3 | A0 self-reproduction against `stage18_cand.tsv` | not attempted (needs a run) |
 | 4 | A1 parameters pre-registered | specified, not yet frozen in a config file |
-| 5 | A2 Stage-19 evidence | **MISSING** — A2 stays a reserved slot |
+| 5 | A2 Stage-19 evidence | **PENDING** — Stage 19 exists and is held by the user; A2 stays a reserved slot until it is read |

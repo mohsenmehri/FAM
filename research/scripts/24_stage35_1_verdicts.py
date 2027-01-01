@@ -59,17 +59,19 @@ VERDICTS = [
      "419 rival triples + 7,637 executed = 8,056 constructions; 419 are distinct signals that were "
      "never executed, 0 of which can be priced today"),
     ("419-6", "This analysis duplicates Stage 34/35 findings",
-     "PARTLY - 3 duplicates, 3 new",
+     "PENDING STAGE-19 PACKAGE - NOT FINAL",
      "DUPLICATE: the 419 count and the rank distribution (Stage 34/35); the 'discarded silently' "
      "statement (Stage 35); the lag/match_bars rejection, already instrumented by Stage 20's "
      "LagExceeded = 1211 of 8,363 price pivots. NEW: the exact P1/P2/P3 comparison showing 419/419 "
      "share P3; the scan-order proof with span advantage; the score inversion (104/419) and the "
      "BestRank != 1 count (103 events)"),
-    ("S19-1", "Stage 19 research exists and can support A2",
-     "MISSING",
-     "No Stage-19 package exists in the repository (Div/ has stage18 and stage20 only) nor in the "
-     "delivery channel. A2 (alternative-candidate selection) therefore stays a reserved slot with "
-     "unmet preconditions; it is not admissible"),
+    ("S19-1", "Stage 19 research status for A2",
+     "PENDING - PACKAGE HELD BY USER",
+     "Stage 19 has already been performed; its package is held separately by the user and is not in "
+     "this repository (Div/ contains stage18 and stage20 only) nor in the delivery channel. "
+     "Therefore: (a) no claim that Stage 19 is missing, and (b) no novelty verdict on the 402 / 419 / "
+     "103 findings until that package is read. A2 (alternative-candidate selection) stays a reserved "
+     "slot with preconditions that are PENDING, not unmet."),
     ("A1-1", "price_tolerance_atr = 0 equals a zero minimum pivot prominence",
      "REFUTED",
      "A1_FORMAL_SPECIFICATION.md §0: the tolerance has exactly four call sites (monotonicity at "
@@ -145,7 +147,9 @@ def main() -> None:
             "research/reports/HISTORICAL_DATA_CONTRACT.md",
             "research/reports/DATA_EXPORT_GUIDE_FA.md",
             "research/excel/STAGE35*.xlsx",
-            "research/mq5/*.mq5"]
+            "research/mq5/*.mq5",
+            "research/scripts/verify_historical_export.py",
+            "research/scripts/25_exporter_selftest.py"]
     files, seen, lines = [], set(), []
     for p in pats:
         files.extend(glob.glob(os.path.join(REPO, p)))

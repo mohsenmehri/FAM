@@ -28,3 +28,5 @@ python3 research/scripts/21_stage35_verdicts_and_workbook.py
 python3 research/scripts/22_stage35_1_alternates.py
 python3 research/scripts/23_stage35_1_a1_feasibility.py
 python3 research/scripts/24_stage35_1_verdicts.py
+# Stage 35.2 - exporter self-test (verifier only; the MQL5 script needs MetaEditor)
+python3 research/scripts/25_exporter_selftest.py
