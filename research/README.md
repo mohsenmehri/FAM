@@ -2,25 +2,46 @@
 
 ## Stage 32 — statistical reconciliation + execution forensics
 
-- The four 2026 packages (Stage 24 CoreRisk/Final, Stage 25, Stage 26) are now **listed** in the
-  Drive folder (public sharing fixed on 2027-01-01; ids and sizes in
-  `research/tables/PACKAGE_SOURCE_INVENTORY.csv`) but the bytes cannot be transferred: this sandbox's
-  egress allowlist rejects every `*.google.com` and `*.dropbox.com` host at TLS ClientHello
-  (`000 / SSL_ERROR_SYSCALL`, while `github.com` and `pypi.org` return `200`), and `fetch_page`
-  returns HTTP 500 for a ZIP download URL. `research/scripts/14_verify_packages.py` is ready and
-  reports all four as `NOT_RECEIVED`. See `research/reports/ACCESS_REQUEST_FA.md`.
-- Without raw files, the ten Stage-24 reference metrics were tested as statistical hypotheses against
-  the independent local reference run: 5 CONSISTENT, 1 CONSISTENT-if-open-setup, 1 **INCONSISTENT**
-  (profitable share 2023/2072 vs 1870/1881, p=5e-6), 1 BLOCKED. See
-  `research/tables/STATISTICAL_RECONCILIATION_STAGE24.csv`.
+- With no package bytes available at the time, the ten Stage-24 reference metrics were tested as
+  statistical hypotheses against the independent local reference run. The one flag raised
+  (**profitable share 97.635% vs 99.415%, p=5e-6**) was later **withdrawn in Stage 33 as a definition
+  error** — see below. See `research/tables/STATISTICAL_RECONCILIATION_STAGE24.csv`.
 - 378 approved-but-not-executed signals quantified: 192 have recovered observed outcomes, all TP,
   0 STOP, **+$607.66 forgone (13.4% of realised net)**. This is an execution gap, not a signal-quality gap.
   See `research/tables/STAGE32_EXECUTION_FORENSICS*.csv`.
-- Arithmetic correction carried in this round: the derived gross profit / gross loss of Stage 24 are
-  **$7,542.86 / $1,764.41** (so the 44 small non-profitable completions absorb ~$113.00 total, ~$2.57
-  each). The values `$7,540.86 / $1,762.41 / $111.00` in an earlier version of
-  `FINAL_CORRECTIVE_REPORT_FA.md` were a transcription slip and `$7,550.31 / $1,771.86` quoted in chat
-  was never reproducible; both are withdrawn. `7542.86/1764.41 = 4.2749` rounds to the stated PF 4.275.
+- The gross profit / gross loss figures quoted here (`$7,542.86 / $1,764.41`) were **wrong** and are
+  superseded by Stage 33: the correct values are **$7,740.35 / $1,810.49**.
+
+## Stage 33 — the four packages received, verified and reproduced
+
+- **Transport.** Google Drive is public but unreachable from this sandbox (every `*.google.com` /
+  `*.dropbox.com` host is reset at TLS ClientHello while `github.com` and `pypi.org` return `200`).
+  The same four archives are committed on `main` at `Div/stage26`, which *is* reachable: all four were
+  downloaded through `api.github.com` raw media and match the API byte counts exactly (13,403,887 B).
+- **Integrity.** SHA256 + CRC32 recorded for all four archives; **92/92 members** pass CRC32 against
+  the central directory; `zipfile.testzip()` clean on all four; the internal `SHA256_MANIFEST.csv` of
+  the three packages that ship one verifies 79/79 files. Tables: `PACKAGE_HASH_VERIFICATION.csv`,
+  `PACKAGE_MEMBER_INVENTORY.csv`, `PACKAGE_MANIFEST_VERIFICATION.csv`.
+- **Stage 24 reproduced, not estimated.** Eight of ten reference metrics recomputed from the package's
+  own `annual.csv` and ledger: opened 2073, completed 2072, wins 2023, stops 5, Step4+ 190, Step5 56,
+  completed profit $5,929.86, PF 4.2753 — all **EXACT**. `Net $5,778.45` and `Equity DD $661.24` come
+  only from the broker report block and stay `REPORTED_ONLY`. Set identity verified: 2,103 − 33 + 3 =
+  2,073 with +$434.51 / +$6.69.
+- **GP/GL corrected to $7,740.35 / $1,810.49** by three independent paths (PF identity on realised,
+  sum of 13 annual reconstructions, ledger decomposition). `GL = 1,810.49` is exactly the 5 stops
+  ($1,504.35) plus the 44 losing "TP" exits ($306.14).
+- **New finding: 44 of 2,091 TP exits (2.104%) lost money**, total −$306.14, mean −$6.96, min −$40.73,
+  29 of 44 at Step 4–5 — the ladder's average entry ends up worse than the fixed TP. Logged as a
+  research question only; no change to TP, lots, steps or exits.
+- **Stage 25 5/5 and Stage 26 5/5 targets reproduced exactly** from the package CSVs (14,034 / 3,388 /
+  57,102 / 95 / 468 and 3,361 / 6,592 / 26 / 510,048 / 0). The 468 variants decompose as
+  48 + 174 + 150 + 96.
+- **Stage 32's only INCONSISTENT flag is withdrawn:** `wins` means `Profit > 0`, not `FinalEvent == TP`;
+  like-for-like 1,834/1,881 = 97.5013% vs 2,023/2,072 = 97.6351%, `z = 0.2729`, `p = 0.7849`.
+- **Raw archives still BLOCKED**, now against exact targets: the packages publish SHA256 for their
+  input `Files.z01…z03 + Files.zip` (two distinct sets); no split group in the repo matches by size or
+  hash. See `RAW_ARCHIVE_HASH_CHAIN.csv`.
+- Full report: `research/reports/STAGE33_PACKAGE_REPRODUCTION_FA.md`; verdicts `STAGE33_VERDICTS.csv`.
 
 ## Verdict: NO-GO (confirmed after corrective audit 31.1)
 
@@ -92,6 +113,7 @@ The script runs the offline, read-only analyses in order:
 12. `12_divergence_geometry_and_manifest.py`
 13. `13_stage32_reconciliation_and_execution.py`
 14. `14_verify_packages.py`
+15. `15_package_reproduction.py`
 
 Required Python packages: `pandas`, `numpy`, `scipy`, `scikit-learn`, `matplotlib`, `openpyxl`.
 

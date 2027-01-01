@@ -73,11 +73,14 @@ def archive_level(path: str) -> dict:
     """SHA256/CRC32 of the whole file plus zip signature sanity checks."""
     with open(path, "rb") as fh:
         head = fh.read(4)
-        fh.seek(-4, os.SEEK_END)
-        tail = fh.read(4)
+        # EOCD record = 22 bytes + optional comment (<=65535); scan for its
+        # signature inside the legal tail window rather than at a fixed offset.
+        size = os.fstat(fh.fileno()).st_size
+        fh.seek(max(0, size - 65557))
+        tail = fh.read()
     ok_sig = head[:2] == b"PK"
-    ok_eocd = tail == b"PK\x05\x06"
-    return dict(sha256=sha256_file(path), crc32=f"{crc32_file(path):08x}",
+    ok_eocd = b"PK\x05\x06" in tail
+    return dict(sha256=sha256_file(path), crc32=crc32_file(path),
                 size=os.path.getsize(path), local_header_ok=ok_sig,
                 eocd_ok=ok_eocd)
 
@@ -134,7 +137,11 @@ def main() -> None:
             arc = archive_level(path)
         except Exception as exc:  # noqa: BLE001
             ver_rows.append(dict(package=meta["name"], status=f"UNREADABLE: {exc}"[:80],
-                                 local_path=os.path.relpath(path, REPO)))
+                                 local_path=os.path.relpath(path, REPO),
+                                 size_bytes=None, size_matches_drive=None, sha256="",
+                                 crc32="", local_header_ok=None, eocd_ok=None,
+                                 n_members=None, members_crc_failed=None,
+                                 testzip_clean=None, note=""))
             continue
 
         try:
