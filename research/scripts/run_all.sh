@@ -15,3 +15,4 @@ python3 research/scripts/10_rejected_pool_subset.py
 python3 research/scripts/11_source_availability_and_reconciliation.py
 python3 research/scripts/12_divergence_geometry_and_manifest.py
 python3 research/scripts/13_stage32_reconciliation_and_execution.py
+python3 research/scripts/14_verify_packages.py

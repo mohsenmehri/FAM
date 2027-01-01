@@ -2,18 +2,55 @@
 
 ## وضعیت دسترسی به بسته‌های جدید
 
-پوشه Drive `1L8GcRLq9BIYYw653VxZAK__gnjtrKnIP` در تاریخ ۲۰۲۷-۰۱-۰۱ با دو فرم لینک آزمایش شد:
+پوشه Drive `1L8GcRLq9BIYYw653VxZAK__gnjtrKnIP` دو بار در ۲۰۲۷-۰۱-۰۱ آزمایش شد. نتیجه در دو مرحله تغییر کرد:
 
-| لینک | نتیجه |
+| تلاش | نتیجه |
 |---|---|
 | `?usp=drive_link` | صفحه ورود Google (`accounts.google.com/v3/signin`) |
-| `?usp=sharing` | همان صفحه ورود |
+| `?usp=sharing` (اول) | همان صفحه ورود |
+| `?usp=sharing` (پس از تغییر تنظیمات کاربر) | **فهرست پوشه قابل مشاهده شد** — اشتراک‌گذاری عمومی اکنون فعال است |
 
-یعنی اشتراک‌گذاری «Anyone with the link» فعال نیست. جست‌وجوی Dropbox در پنج مسیر (ریشه، `FAM_Backtest_New_Export`، `FAM_Research_4_0_Fix1_Results_Common`، `Per_Mode_Zips`، `R40_Fix1_CSVs`) هم هیچ‌کدام از چهار بسته را نشان نداد. مخزن git نیز فقط تا Stage20 را دارد.
+**فهرست پوشه (خوانده‌شده از صفحه عمومی، ۲۰۲۷-۰۱-۰۱):**
 
-بنابراین **۹ مورد همچنان BLOCKED** است و هیچ SHA256/CRC32 برای این چهار فایل قابل محاسبه نیست، چون فایل‌ها دریافت نشدند. هیچ ادعایی درباره محتوای آن‌ها مطرح نمی‌شود.
+| فایل | حجم اعلامی Drive | Drive file id |
+|---|---:|---|
+| `FAM_Stage24_CoreRisk_Research.zip` | 3.8 MB | `1-jDi-W3bGnf0K__exrA8HTreRFUs11LL` |
+| `FAM_Stage24_Final_Audit.zip` | 15 KB | `1gW_6nQzqX-PLAfSitaHLysZT8iS1lwW4` |
+| `FAM_Stage25_Ladder_Risk_Research.zip` | 1.9 MB | `18nS-0dRBoBVc9xQ7URUWbxke5hN10qbH` |
+| `FAM_Stage26_Adaptive_Ladder_Risk_Research (1).zip` | 7.1 MB | `1Eek-SWw8KzHQmxf4lnlrbbBlxvIfd5-6` |
 
-درخواست مشخص دسترسی در فایل `ACCESS_REQUEST_FA.md` آمده است.
+این فهرست در `research/tables/PACKAGE_SOURCE_INVENTORY.csv` ثبت شده است.
+
+**اما انتقال فایل‌ها انجام نشد و دلیل آن فنی است، نه مربوط به اشتراک‌گذاری.** محیط اجرای این پژوهش
+دسترسی خروجی آزاد به اینترنت ندارد؛ فقط `github.com`، `codeload.github.com`، `api.github.com`،
+`registry.npmjs.org`، `pypi.org` و `files.pythonhosted.org` مجازند. آزمون انجام‌شده:
+
+| مقصد | نتیجه curl |
+|---|---|
+| `https://github.com` | `200` |
+| `https://pypi.org/simple/` | `200` |
+| `https://drive.google.com` | `000` — `OpenSSL SSL_connect: SSL_ERROR_SYSCALL` در مرحله ClientHello (اتصال TCP برقرار می‌شود، TLS توسط دیواره آتش قطع می‌شود) |
+| `https://www.googleapis.com` | `000` |
+| `https://drive.usercontent.google.com` | `000` |
+| `https://www.dropbox.com` / `dl.dropboxusercontent.com` / `content.dropboxapi.com` | `000` |
+
+تلاش برای دریافت بایت‌ها از مسیرهای جایگزین هم شکست خورد: `fetch_page` روی
+`https://drive.google.com/uc?export=download&id=…` خطای `HTTP 500` می‌دهد (ابزار فقط متن را
+تبدیل می‌کند و ZIP دودویی را نمی‌تواند برگرداند). پس **حجم فایل‌ها دیده می‌شود ولی بایت‌ها در دسترس
+نیست**.
+
+بنابراین وضعیت دقیق این است:
+
+- **اشتراک‌گذاری:** برقرار شد ✅
+- **دریافت فایل:** مسدود ❌ → هیچ SHA256/CRC32 محاسبه نشد و هیچ ادعایی درباره محتوای بسته‌ها مطرح نیست.
+- **۹ مورد Stage 31.1:** همچنان BLOCKED (نه FAILED).
+
+**تنها مسیر باقی‌مانده:** پیوست کردن چهار فایل به همین گفتگو (جمعاً ≈ ۱۲.۸ مگابایت، بسیار کمتر از
+سقف ۱۰۰ مگابایت). به‌محض رسیدن بایت‌ها، اسکریپت `research/scripts/14_verify_packages.py` اجرا می‌شود و
+SHA256 و CRC32 سطح آرشیو، CRC32 هر عضو از فهرست مرکزی در مقابل بایت‌های باز‌فشرده‌شده،
+`zipfile.testzip()` و تطابق حجم با عدد Drive را می‌سازد و در
+`PACKAGE_HASH_VERIFICATION.csv` و `PACKAGE_MEMBER_INVENTORY.csv` می‌نویسد. تا آن لحظه، هر چهار ردیف
+`NOT_RECEIVED` است.
 
 ## بخش A — بازتولید آماری Stage 24 بدون فایل خام
 
