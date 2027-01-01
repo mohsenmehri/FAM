@@ -8,3 +8,9 @@ python3 research/scripts/04_stage28_family_analysis.py
 python3 research/scripts/05_stage29_modeling.py
 python3 research/scripts/06_stage30_margin_tailrisk.py
 python3 research/scripts/07_stage31_deliverables.py
+# Stage 27-31.1 corrective audit
+python3 research/scripts/08_snap_coverage_corrected.py
+python3 research/scripts/09_recovery_outcome_ledger.py
+python3 research/scripts/10_rejected_pool_subset.py
+python3 research/scripts/11_source_availability_and_reconciliation.py
+python3 research/scripts/12_divergence_geometry_and_manifest.py
