@@ -39,8 +39,9 @@
 - **Stage 32's only INCONSISTENT flag is withdrawn:** `wins` means `Profit > 0`, not `FinalEvent == TP`;
   like-for-like 1,834/1,881 = 97.5013% vs 2,023/2,072 = 97.6351%, `z = 0.2729`, `p = 0.7849`.
 - **Raw archives still BLOCKED**, now against exact targets: the packages publish SHA256 for their
-  input `Files.z01…z03 + Files.zip` (two distinct sets); no split group in the repo matches by size or
-  hash. See `RAW_ARCHIVE_HASH_CHAIN.csv`.
+  input `Files.z01…z03 + Files.zip` (two distinct sets). All 45 first parts (`*.z01`) of the repo's
+  split groups were hashed and none match, and no group has the published size pattern, so the raw
+  archive is genuinely absent. See `RAW_ARCHIVE_HASH_CHAIN.csv`.
 - Full report: `research/reports/STAGE33_PACKAGE_REPRODUCTION_FA.md`; verdicts `STAGE33_VERDICTS.csv`.
 
 ## Verdict: NO-GO (confirmed after corrective audit 31.1)

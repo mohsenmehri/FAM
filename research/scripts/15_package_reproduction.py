@@ -379,16 +379,35 @@ def hash_chain() -> pd.DataFrame:
                 declared.append((parts[1], parts[0], None))
             elif len(parts) == 3 and parts[1].isdigit():
                 declared.append((parts[0], parts[2], int(parts[1])))
-    man = pd.read_csv(os.path.join(TAB, "archive_manifest.csv"))
+    # Every split group in the repo starts with a *.z01 part: hashing all of them
+    # is decisive for both archive sets, whose first-part hashes are published.
+    repo_parts = {}
+    cache = "/tmp/fam_z01_cache.json"
+    if os.path.exists(cache):
+        try:
+            repo_parts = json.load(open(cache))
+        except Exception:  # noqa: BLE001
+            repo_parts = {}
+    z01 = sorted(glob.glob(os.path.join(REPO, "Div", "**", "*.z01"), recursive=True))
+    for f in z01:
+        key = os.path.relpath(f, REPO)
+        if key not in repo_parts:
+            repo_parts[key] = sha256_file(f)
+    if z01:
+        json.dump(repo_parts, open(cache, "w"))
+    by_hash = {v: k for k, v in repo_parts.items()}
+
     rows = []
     for name, sha, size in declared:
-        hit = man[man.SHA256.astype(str).str.lower() == sha.lower()]
+        hit = by_hash.get(sha.lower(), "")
         rows.append(dict(archive=os.path.basename(name), declared_sha256=sha,
-                         declared_bytes=size,
-                         found_in_repo=bool(len(hit)),
-                         repo_path=hit.iloc[0].Archive if len(hit) else "",
-                         verdict="PRESENT" if len(hit) else "NOT_PRESENT"))
-    return w("RAW_ARCHIVE_HASH_CHAIN.csv", pd.DataFrame(rows))
+                         declared_bytes=size, found_in_repo=bool(hit),
+                         repo_path=hit, matched_part="",
+                         verdict="PRESENT" if hit else "NOT_PRESENT"))
+        rows[-1]["matched_part"] = os.path.basename(hit) if hit else ""
+    df = pd.DataFrame(rows)
+    df["repo_z01_scanned"] = len(repo_parts)
+    return w("RAW_ARCHIVE_HASH_CHAIN.csv", df)
 
 
 def main() -> None:
