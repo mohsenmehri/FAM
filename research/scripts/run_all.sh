@@ -24,3 +24,7 @@ python3 research/scripts/18_stage34_verdicts_and_workbook.py
 python3 research/scripts/19_stage35_engine_audit.py
 python3 research/scripts/20_stage35_pivot_algorithms.py
 python3 research/scripts/21_stage35_verdicts_and_workbook.py
+# Stage 35.1 - data completion and architecture readiness
+python3 research/scripts/22_stage35_1_alternates.py
+python3 research/scripts/23_stage35_1_a1_feasibility.py
+python3 research/scripts/24_stage35_1_verdicts.py

@@ -243,7 +243,7 @@ ReferenceNetBreakEven L17203 / ReferenceActiveTarget L17221
 
 ## ۱۱. دادهٔ لازم (خلاصهٔ مانیفست)
 
-`REQUIRED_DATA_MANIFEST.csv` (۹ قلم). مسدودکننده‌ها:
+`REQUIRED_DATA_MANIFEST.csv` (۹ قلم؛ M9 در §۱۱.۱ با شواهد کامل ثبت شده است). مسدودکننده‌ها:
 
 | # | قلم | برای |
 |---|---|---|
@@ -256,6 +256,42 @@ ReferenceNetBreakEven L17203 / ReferenceActiveTarget L17221
 | M7 | bid/ask در لحظهٔ پرکردن ۴۴ مورد | اسپرد سمت بستن |
 | M8 | لاگ کاندید MID_MAJOR و MAJOR | تنها راه اندازه‌گیری ۳۵.۶ |
 | M9 | *نبودِ* آرشیو قیمت در کل کانال تحویل — مانیفست CRC32/SHA256 دراپ‌باکس (`research/packages/DROPBOX_ARCHIVE_MANIFEST.txt`) همهٔ آرشیوها را فهرست می‌کند: ۲۲ فایل غیرتصویری (CSV کاندید، لاگ گیت، دیتاست ویژگی/برچسب، یک `.log`، یک گزارش `.html`) و **صفر** سری OHLC | تأیید می‌کند که BLOCKED بودن M1 ناشی از این مخزن نیست |
+
+### ۱۱.۱ یافتهٔ M9 — نبودِ آرشیو قیمت در کل کانال تحویل
+
+**متن یافته (دقیق):** در هیچ‌جای کانال تحویل (چهار آرشیو دراپ‌باکس + بسته‌های داخل مخزن) یک
+سری قیمت OHLC/کندل/تیک وجود ندارد. این نبود، ویژگیِ **کانال تحویل** است، نه محدودیت این
+کارپوشه؛ بنابراین جست‌وجوی محلی نمی‌تواند آن را برطرف کند.
+
+**شواهد:** فایل `research/packages/DROPBOX_ARCHIVE_MANIFEST.txt` — مانیفست CRC32 و SHA-256
+چهار آرشیو تحویلی. فهرست فایل‌به‌فایل آن **۲۲ فایل غیرتصویری** دارد:
+
+* CSV کاندید: `..._DivergenceCandidates.csv`، `..._GannSignal.csv`
+* لاگ گیت: `FAM_R33`، `FAM_R34B`، `FAM_R35C`، `FAM_R35D`، `FAM_R36B_FIX2`، `Limits_FAM_R35C`، `..._Phase5_SignalGate...`
+* دیتاست‌های ویژگی/برچسب: `RX_XAUUSD_*_Features.csv`، `RX_XAUUSD_*_Labels.csv`، `RX_XAUUSD_*_SetupLifecycleEvents.csv`، `RX_XAUUSD_*_Manifest.json`
+* سایر: `PositionOpenDataset`، `PositionOpenIndicatorStats`، `PositionOpenSummary`، `ProfileStats_XAUUSD_D_FULL`، `Step1_OutcomeComparison`، `StepPlacementResearch`، `MarketEdge_*`، `20261223.log`، `RX_*_DatasetQualityReport.html`
+
+و **صفر** فایل OHLC / bar / tick / price-series.
+
+**مسیر فایل:** `research/packages/DROPBOX_ARCHIVE_MANIFEST.txt` (۲۸ کیلوبایت، کپیِ
+byte-identical از `dropbox/CRC32_SHA256_Manifest.txt` در کارپوشه).
+
+**محدودیت‌ها:**
+1. مانیفست اثبات می‌کند **چه چیزی تحویل داده شده**، نه چه چیزی در اختیار بروکر یا تستر بوده است.
+2. مانیفست دربارهٔ دادهٔ تیک (M7) چیزی بیش از همین نبود نمی‌گوید؛ نبودِ تیک هم اثبات نمی‌شود،
+   فقط «در کانال نبودن» اثبات می‌شود.
+3. مانیفست هش فایل‌هاست، نه محتوای آن‌ها؛ یک فایل می‌تواند در آرشیو باشد و در استخراج خراب شود.
+
+**اثر بر رأی نهایی — سه نکتهٔ صریح:**
+1. BLOCKED بودن M1 **به‌خاطر این مخزن نیست**؛ استدلال «داده را در جای دیگری نگه داشته‌ام» با این
+   شاهد باطل می‌شود و «جست‌وجوی بیشتر در مخزن» هم بی‌فایده است.
+2. M1 فقط از دو راه بسته می‌شود: اجرای `FAM_Historical_Data_Exporter.mq5` در ترمینال (که
+   **کندل ترمینال** می‌دهد، نه کندل تستر)، یا تأمین سری از بیرونِ کانال.
+3. رأی **NO-GO** تغییر نمی‌کند. حتی اگر M1 کامل برسد، برای علت ۴۴ TP منفی و برای هر ادعای
+   سود/زیان، M2/M3 (Deals و Positions) هم لازم است که آن هم در کانال نیست.
+
+**رأی ثبت‌شده:** `STAGE35_VERDICTS.csv` ردیف `M9` = **REPRODUCED AS ABSENT**؛
+`REQUIRED_DATA_MANIFEST.csv` ردیف `M9` = *«CONFIRMS the BLOCKED verdict for M1 — it is not an oversight»*.
 
 ---
 
