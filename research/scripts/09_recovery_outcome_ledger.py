@@ -96,7 +96,7 @@ def main():
             gates[run_tag(rel)]=gate
         print('loaded',rel,len(df),flush=True)
     allr=pd.concat(frames,ignore_index=True)
-    allr.to_csv(os.path.join(TAB,'cross_run_setup_outcomes.csv'),index=False)
+    allr.to_csv(os.path.join(TAB,'cross_run_setup_outcomes.csv.gz'),index=False,compression='gzip')
     print('total run-setup rows',len(allr),'unique identities',allr.Identity.nunique())
 
     # ---- cross-run consistency of identical identities ----
@@ -124,7 +124,7 @@ def main():
         gate_rows.append(gdf[['Identity','GateDecision','RejectReason','SetupID']].assign(Run=tag))
     gt=pd.concat(gate_rows,ignore_index=True) if gate_rows else pd.DataFrame()
     if len(gt):
-        gt.to_csv(os.path.join(TAB,'cross_run_gate_decisions.csv'),index=False)
+        gt.to_csv(os.path.join(TAB,'cross_run_gate_decisions.csv.gz'),index=False,compression='gzip')
         print('gate rows',len(gt),'unique identities in gates',gt.Identity.nunique())
 
     rec_tag='Stage15__S151_REC_ON__Files'

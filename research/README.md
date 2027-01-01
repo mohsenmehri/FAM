@@ -24,6 +24,10 @@ Stage 24/25/26 packages were never provided and are recorded as **BLOCKED**, not
 | `research/tables/CORRECTIVE_VERDICTS.csv` | C01–C10 corrections |
 | `research/SHA256SUMS.txt` | `sha256sum`-compatible manifest of all research artefacts |
 
+Large per-run intermediates are stored gzipped to keep the repository light:
+`research/tables/cross_run_setup_outcomes.csv.gz` (83,385 run-setup rows) and
+`research/tables/cross_run_gate_decisions.csv.gz` (309,550 gate rows).
+
 ## Verdict: NO-GO (original Stage 27–31 pass)
 
 No new divergence-engine filter, MQ5 research EA, or SET file is approved by the available evidence. Stage 24 remains frozen as reference. No backtest was run and no trading logic was changed.
