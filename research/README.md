@@ -1,5 +1,18 @@
 # FAM Stage 27–31 Research Deliverables
 
+## Stage 32 — statistical reconciliation + execution forensics
+
+- The four 2026 packages (Stage 24 CoreRisk/Final, Stage 25, Stage 26) are still **not reachable**:
+  the Drive folder returns the Google sign-in page for both `usp=drive_link` and `usp=sharing`, and
+  none of them exist in Dropbox or the repo. See `research/reports/ACCESS_REQUEST_FA.md`.
+- Without raw files, the ten Stage-24 reference metrics were tested as statistical hypotheses against
+  the independent local reference run: 5 CONSISTENT, 1 CONSISTENT-if-open-setup, 1 **INCONSISTENT**
+  (profitable share 2023/2072 vs 1870/1881, p=5e-6), 1 BLOCKED. See
+  `research/tables/STATISTICAL_RECONCILIATION_STAGE24.csv`.
+- 378 approved-but-not-executed signals quantified: 192 have recovered observed outcomes, all TP,
+  0 STOP, **+$607.66 forgone (13.4% of realised net)**. This is an execution gap, not a signal-quality gap.
+  See `research/tables/STAGE32_EXECUTION_FORENSICS*.csv`.
+
 ## Verdict: NO-GO (confirmed after corrective audit 31.1)
 
 The corrective audit (reports `DIVERGENCE_ENGINE_AUDIT_FA.md`, `OBSERVER_DATA_CONTRACT.md`,
@@ -68,6 +81,7 @@ The script runs the offline, read-only analyses in order:
 10. `10_rejected_pool_subset.py`
 11. `11_source_availability_and_reconciliation.py`
 12. `12_divergence_geometry_and_manifest.py`
+13. `13_stage32_reconciliation_and_execution.py`
 
 Required Python packages: `pandas`, `numpy`, `scipy`, `scikit-learn`, `matplotlib`, `openpyxl`.
 

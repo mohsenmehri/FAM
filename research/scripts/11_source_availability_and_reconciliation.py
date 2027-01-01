@@ -16,10 +16,12 @@ def source_availability():
          ('Stage21_FULL','Google Drive / Dropbox / Repo','NOT_PROVIDED'),
          ('Stage22_FULL','Google Drive / Dropbox / Repo','NOT_PROVIDED'),
          ('Stage24_FULL','Google Drive / Dropbox / Repo','NOT_PROVIDED')]
+    ext += [('Drive folder 1L8GcRLq9BIYYw653VxZAK__gnjtrKnIP (4 packages, 2026 re-upload)','Google Drive','SIGN_IN_REQUIRED')]
     for name,src,st in ext:
         rows.append(dict(Item=name,Source=src,Available='No',IntegrityVerified='n/a',Parsed='No',
                          Reproduced='No',Status='BLOCKED',
-                         Evidence='Not present in Dropbox account (root, FAM_Backtest_New_Export, FAM_Research_4_0_Fix1_Results_Common, Per_Mode_Zips, R40_Fix1_CSVs), not in git repo, not in Div/*.zip; Google Drive links require interactive sign-in'))
+                         Evidence=('Google Drive folder 1L8GcRLq9BIYYw653VxZAK__gnjtrKnIP returned the Google sign-in page for both ?usp=drive_link and ?usp=sharing on 2027-01-01; link is not public. ' if st=='SIGN_IN_REQUIRED' else '')+
+                         'Not present in Dropbox account (root, FAM_Backtest_New_Export, FAM_Research_4_0_Fix1_Results_Common, Per_Mode_Zips, R40_Fix1_CSVs), not in git repo, not in Div/*.zip; Google Drive links require interactive sign-in'))
     # 2) local substitutes actually used
     subs=[('Div/Stage15/S151_REC_ON/Files.zip','Local repo','Stage15 observer telemetry + labels (1,882 setups)'),
           ('Div/Stage15/S151_BAL_ON/Files.zip','Local repo','Stage15 BAL variant (1,748 setups)'),
