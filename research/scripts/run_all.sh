@@ -17,3 +17,6 @@ python3 research/scripts/12_divergence_geometry_and_manifest.py
 python3 research/scripts/13_stage32_reconciliation_and_execution.py
 python3 research/scripts/14_verify_packages.py
 python3 research/scripts/15_package_reproduction.py
+python3 research/scripts/16_stage34_forensics.py
+python3 research/scripts/17_stage34_divergence_indicators.py
+python3 research/scripts/18_stage34_verdicts_and_workbook.py

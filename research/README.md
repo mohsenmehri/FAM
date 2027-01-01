@@ -44,6 +44,43 @@
   archive is genuinely absent. See `RAW_ARCHIVE_HASH_CHAIN.csv`.
 - Full report: `research/reports/STAGE33_PACKAGE_REPRODUCTION_FA.md`; verdicts `STAGE33_VERDICTS.csv`.
 
+## Stage 34 — integrated divergence & ladder-risk forensics
+
+- **Profit decomposition reproduced a fourth time:** GP **$7,740.35** and GL **$1,810.49** come
+  straight out of the completed-setup ledger (2,072 setups). Reconciliation:
+  7,719.07 (2,019 profitable TP) + 21.28 (4 EMA) = GP; 1,504.35 (5 stops) + 306.14 (44 negative TP)
+  = GL; 5,929.86 realised + (−151.41) floating of the one open setup = 5,778.45 balance.
+  Commission / swap / fee / true TP price / equity curve stay **BLOCKED** (no Deals table).
+- **Identity repaired:** joining on time + direction + profit + event matches **2,070 / 2,073 =
+  99.855%** of Stage-24 setups. The "542 mismatches / 28.8% untraceable" figure from Stage 32 was a
+  join-key artefact, not a data defect.
+- **The 44 negative-net TP exits are explained and the leading hypothesis is refuted.** The weighted
+  average entry does **not** worsen: 44/44 are equal-or-better. None of the 44 exits at the reference
+  TP (0/44 reach 0.95 D). They are ladder-rescued deep adverse excursions — median MAE_D 8.91 vs 1.55
+  for winners, MFE_D 0.043 vs 0.700 — and 29/44 close within 0.50 USD/oz of basket breakeven, so entry
+  cost alone can flip them negative. Swap is not the cause (−104.67 against −306.14). Loss scales
+  monotonically with depth: S1 −3.31 → S5 −172.46.
+- **Deep-step audit covers all 190 setups** (134 step-4 + 56 step-5; 34 losses worth −1,362.41), split
+  into four overlapping risk categories: initial geometry 54.21%, post-entry structure flip 37.89%,
+  adverse continuation 40.53%, stop pressure 2.63%; 20% single-factor, 45% two-or-three factors.
+  Only the first is pre-entry; the rest are labelled post-entry diagnostics.
+- **Divergence engine:** 99.99% regular vs 0.00% hidden, confirmation delay median 2 min,
+  zero look-ahead violations in 7,637 candidates. Executed vs rejected differ in gap23 (13 vs 16),
+  RSI prominence (6.98 vs 8.76) and trend-line distance (0.10 vs 0.26 ATR). Mid/Major cannot be
+  evaluated — the shipped engine enables MINOR=3 only.
+- **Indicators:** 4 of 42 pre-entry tests survive BH — H4 ATR bps (q=0.0004), M30 ADX (q=0.0020),
+  M1 ATR bps and M1 EMA200 agreement (q=0.0171). Bollinger, MACD, CCI and Stochastic are recorded in
+  no package → **BLOCKED**. Post-entry RSI change is the strongest separator (q≈2e−127) and is
+  explicitly *not* offered as a filter.
+- **Validation:** walk-forward gains from M30 ADX are modest and unstable; thresholds are stable
+  (0.106–0.120); loss clustering by month is not significant (p=0.26); the 5-stop rate carries a
+  95% Jeffreys interval of 0.0921%–0.5279%.
+- **Targets:** 2 of 4 met — 2,023 profitable and 5 stops pass, Step4+ 9.1699% (<8%) and Step5
+  2.7027% (<2%) fail.
+- Report: `reports/STAGE34_FINAL_REPORT_FA.md`; workbook `excel/STAGE34_COMPLETE_FORENSICS.xlsx`
+  (17 sheets); verdicts `STAGE34_VERDICTS.csv` (22 rows); blocked-data shopping list
+  `REQUIRED_RAW_ARCHIVES_SHA256.csv`.
+
 ## Verdict: NO-GO (confirmed after corrective audit 31.1)
 
 The corrective audit (reports `DIVERGENCE_ENGINE_AUDIT_FA.md`, `OBSERVER_DATA_CONTRACT.md`,
@@ -115,6 +152,9 @@ The script runs the offline, read-only analyses in order:
 13. `13_stage32_reconciliation_and_execution.py`
 14. `14_verify_packages.py`
 15. `15_package_reproduction.py`
+16. `16_stage34_forensics.py`
+17. `17_stage34_divergence_indicators.py`
+18. `18_stage34_verdicts_and_workbook.py`
 
 Required Python packages: `pandas`, `numpy`, `scipy`, `scikit-learn`, `matplotlib`, `openpyxl`.
 
